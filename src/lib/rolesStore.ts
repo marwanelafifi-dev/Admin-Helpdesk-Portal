@@ -15,162 +15,39 @@ export type StoredRole = {
 }
 
 const STORE_PATH = path.join(process.cwd(), "data", "roles.json")
-
-const REQUESTER_SI_WARE = "Requester - Si-Ware"
-const REQUESTER_BUCHI = "Requester - BUCHI"
-const MANAGER_BUCHI = "Manager - BUCHI"
-const SHIPPING_PERMISSIONS = new Set([
-  "page:shipping", "page:shipping-new", "page:shipping-sending", "page:shipping-receiving",
-])
-const SI_WARE_MODULES = ["shipping", "maintenance", "purchase", "event", "travel", "hr", "general"]
-const BUCHI_MODULES = SI_WARE_MODULES.filter((module) => module !== "shipping")
-
-const DEFAULT_ROLES: StoredRole[] = [
-  {
-    id: "role-super-admin",
-    name: "Full Access",
-    description: "Full access to all modules and settings",
-    permissions: ["*"],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: "role-admin",
-    name: "admin",
-    description: "Administrative access to all modules",
-    permissions: [
-      "page:dashboard","page:feedback-reports","page:tasks","page:all-requests",
-      "page:my-requests","page:request-detail","page:shipping","page:shipping-new",
-      "page:shipping-sending","page:shipping-receiving","page:hr","page:hr-new",
-      "page:hr-onboarding","page:hr-offboarding",
-      "page:maintenance","page:maintenance-new","page:purchase","page:purchase-new",
-      "page:event","page:travel","page:admin-users","page:admin-settings",
-      "manage_users","manage_tasks","update_status","cancel_request","edit_request",
-    ],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: "role-manager",
-    name: "manager",
-    description: "Management access to modules and requests",
-    permissions: [
-      "page:dashboard","page:feedback-reports","page:tasks","page:all-requests",
-      "page:my-requests","page:request-detail","page:shipping","page:shipping-new",
-      "page:shipping-sending","page:shipping-receiving","page:hr","page:hr-new",
-      "page:hr-onboarding","page:hr-offboarding",
-      "page:maintenance","page:maintenance-new","page:purchase","page:purchase-new",
-      "page:event","page:travel","manage_tasks","update_status","cancel_request","edit_request",
-    ],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: "role-requester",
-    name: REQUESTER_SI_WARE,
-    description: "Can submit and track their own requests",
-    permissions: [
-      "page:dashboard","page:my-requests","page:request-detail",
-      "page:shipping","page:shipping-receiving","page:purchase","page:purchase-new","page:travel",
-    ],
-    readModules: SI_WARE_MODULES,
-    readAllModules: [],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-  {
-    id: "role-viewer",
-    name: "viewer",
-    description: "Read-only access to dashboard and own requests",
-    permissions: ["page:dashboard","page:my-requests","page:request-detail"],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  },
-]
+let cachedRoles: { modifiedAt: number; roles: StoredRole[] } | null = null
 
 function ensureStore() {
   const dir = path.dirname(STORE_PATH)
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
   if (!fs.existsSync(STORE_PATH)) {
-    fs.writeFileSync(STORE_PATH, JSON.stringify(DEFAULT_ROLES, null, 2), "utf-8")
+    fs.writeFileSync(STORE_PATH, "[]\n", "utf-8")
   }
 }
 
 export function readRoles(): StoredRole[] {
   try {
     ensureStore()
+    const modifiedAt = fs.statSync(STORE_PATH).mtimeMs
+    if (cachedRoles?.modifiedAt === modifiedAt) return cachedRoles.roles
+
     const parsed = JSON.parse(fs.readFileSync(STORE_PATH, "utf-8")) as StoredRole[]
-    const roles = Array.isArray(parsed) ? parsed : [...DEFAULT_ROLES]
-    let changed = false
-
-    for (const role of roles) {
-      const expectedCompany: CompanyId = role.name.toLowerCase().includes("buchi") ? "buchi" : "si_ware"
-      if (!role.companyId) {
-        role.companyId = expectedCompany
-        changed = true
-      }
-    }
-
-    let siWare = roles.find((role) => role.id === "role-requester" || role.name.toLowerCase() === "requester")
-    if (!siWare) {
-      siWare = DEFAULT_ROLES.find((role) => role.id === "role-requester")!
-      roles.push({ ...siWare })
-      changed = true
-    }
-    if (siWare.name !== REQUESTER_SI_WARE) {
-      siWare.name = REQUESTER_SI_WARE
-      changed = true
-    }
-    if (JSON.stringify(siWare.readModules) !== JSON.stringify(SI_WARE_MODULES)) {
-      siWare.readModules = [...SI_WARE_MODULES]
-      siWare.readAllModules = []
-      changed = true
-    }
-
-    if (!roles.some((role) => role.name.toLowerCase() === REQUESTER_BUCHI.toLowerCase())) {
-      roles.push({
-        ...siWare,
-        id: "role-requester-buchi",
-        name: REQUESTER_BUCHI,
-        description: "BUCHI users can submit and track their own requests (Shipping excluded)",
-        permissions: siWare.permissions.filter((permission) => !SHIPPING_PERMISSIONS.has(permission)),
-        readModules: [...BUCHI_MODULES],
-        readAllModules: [],
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        companyId: "buchi",
-      })
-      changed = true
-    }
-
-    if (!roles.some((role) => role.name.toLowerCase() === MANAGER_BUCHI.toLowerCase())) {
-      const sourceManager = roles.find((role) => role.id === "role-manager")
-        ?? roles.find((role) => role.name.toLowerCase() === "manager")
-      const now = new Date().toISOString()
-      roles.push({
-        id: "role-manager-buchi",
-        name: MANAGER_BUCHI,
-        description: "BUCHI management access to team requests (Shipping excluded)",
-        permissions: (sourceManager?.permissions ?? []).filter((permission) => !SHIPPING_PERMISSIONS.has(permission)),
-        readModules: (sourceManager?.readModules ?? BUCHI_MODULES).filter((module) => module !== "shipping"),
-        readAllModules: (sourceManager?.readAllModules ?? BUCHI_MODULES).filter((module) => module !== "shipping"),
-        createdAt: now,
-        updatedAt: now,
-        companyId: "buchi",
-      })
-      changed = true
-    }
-
-    if (changed) writeRoles(roles)
+    const roles = Array.isArray(parsed) ? parsed : []
+    cachedRoles = { modifiedAt, roles }
     return roles
   } catch {
-    return DEFAULT_ROLES
+    return []
   }
 }
 
 function writeRoles(roles: StoredRole[]) {
   ensureStore()
   fs.writeFileSync(STORE_PATH, JSON.stringify(roles, null, 2), "utf-8")
+  try {
+    cachedRoles = { modifiedAt: fs.statSync(STORE_PATH).mtimeMs, roles }
+  } catch {
+    cachedRoles = null
+  }
 }
 
 export function findRoleById(id: string): StoredRole | undefined {

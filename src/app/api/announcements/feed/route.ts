@@ -4,6 +4,7 @@ import { readAnnouncementStore } from "@/lib/announcementStore"
 
 export const runtime = "nodejs"
 
+/** GET /api/announcements/feed — Administration-owned announcements only. */
 export async function GET() {
   const session = await auth()
   if (!session?.user) {

@@ -1,12 +1,14 @@
 node_modules
 npm-debug.log
 .next
+.next-dev
 .git
 .gitignore
 README.md
 CHANGELOG.md
 .env
 .env.local
+.env.docker
 .env.*.local
 .vscode
 .idea

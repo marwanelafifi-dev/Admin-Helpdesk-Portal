@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/auth"
+import { getFunctionEmailSenderName, validateEmailConfig, type EmailFunctionId } from "@/lib/emailConfig"
 
 export const runtime = "nodejs"
 
@@ -7,12 +8,23 @@ export async function POST(req: NextRequest) {
   const session = await auth()
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
-  const { config } = await req.json()
+  const { config, functionId: rawFunctionId } = await req.json()
+  const functionId: EmailFunctionId = ["admin", "hr", "finance"].includes(rawFunctionId)
+    ? rawFunctionId
+    : "admin"
+  if (!config?.method || !config?.values) {
+    return NextResponse.json({ message: "Invalid configuration." }, { status: 400 })
+  }
+  const validationError = validateEmailConfig(functionId, config)
+  if (validationError) {
+    return NextResponse.json({ message: validationError }, { status: 400 })
+  }
   const { method, values } = config
 
   try {
     const toEmail = session.user.email!
-    const fromName = values.smtp_from_name || "Si-Ware Admin Portal"
+    const fromName = getFunctionEmailSenderName(functionId)
+    const subject = `✅ ${fromName} — Email Test`
     const fromEmail = values.smtp_user || "noreply@si-ware.com"
 
     if (method === "sendgrid") {
@@ -25,7 +37,7 @@ export async function POST(req: NextRequest) {
         body: JSON.stringify({
           personalizations: [{ to: [{ email: toEmail }] }],
           from: { email: fromEmail, name: fromName },
-          subject: "✅ Admin Portal — Email Test",
+          subject,
           content: [{ type: "text/html", value: testHtml(fromName) }],
         }),
       })
@@ -46,7 +58,7 @@ export async function POST(req: NextRequest) {
         body: JSON.stringify({
           sender: { email: fromEmail, name: fromName },
           to: [{ email: toEmail }],
-          subject: "✅ Admin Portal — Email Test",
+          subject,
           htmlContent: testHtml(fromName),
         }),
       })
@@ -65,7 +77,7 @@ export async function POST(req: NextRequest) {
       transportConfig = {
         host: "smtp.gmail.com", port: 465, secure: true,
         auth: { user: values.smtp_user, pass: values.smtp_password },
-        tls: { rejectUnauthorized: false },
+        tls: { rejectUnauthorized: true },
       }
     } else if (method === "gmail_oauth2") {
       transportConfig = {
@@ -82,7 +94,7 @@ export async function POST(req: NextRequest) {
       transportConfig = {
         host: "smtp-relay.gmail.com", port: 587, secure: false,
         auth: { user: values.smtp_user, pass: values.smtp_password },
-        tls: { rejectUnauthorized: false },
+        tls: { rejectUnauthorized: true },
       }
     } else if (method === "ses") {
       transportConfig = {
@@ -96,7 +108,7 @@ export async function POST(req: NextRequest) {
     await transporter.sendMail({
       from: `${fromName} <${fromEmail}>`,
       to: toEmail,
-      subject: "✅ Admin Portal — Email Test",
+      subject,
       html: testHtml(fromName),
     })
 
@@ -123,6 +135,6 @@ function testHtml(fromName: string) {
       ✓ Email delivered successfully
     </p>
   </div>
-  <p style="color:#9ca3af;font-size:12px;margin-top:24px;text-align:center;">Si-Ware Systems — Admin Portal</p>
+  <p style="color:#9ca3af;font-size:12px;margin-top:24px;text-align:center;">${fromName}</p>
 </div>`
 }

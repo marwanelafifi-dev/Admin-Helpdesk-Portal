@@ -21,7 +21,6 @@ type Payload = {
   subject?: string
   body?: string
   signature?: string
-  signatureLogo?: string
   to?: string[]
   cc?: string[]
   includeAllCompany?: boolean
@@ -30,12 +29,6 @@ type Payload = {
   scheduleDayOfWeek?: number
   scheduledAt?: string
   attachments?: AnnouncementAttachment[]
-}
-
-function isAdmin(session: any) {
-  const role = session?.user?.role
-  const perms = (session?.user?.permissions as string[] | undefined) ?? []
-  return role === "Full Access" || perms.includes("*") || perms.includes("settings") || perms.includes("page:admin-announcements")
 }
 
 function cleanEmails(values: unknown): string[] {
@@ -56,10 +49,25 @@ function dataUrlToEmailAttachment(att: AnnouncementAttachment) {
   }
 }
 
+function canUseAnnouncements(session: any): boolean {
+  const role = session?.user?.role
+  return role === "Administration Team" || role === "Full Access" || role?.toLowerCase() === "super_admin"
+}
+
 export async function GET() {
   const session = await auth()
-  if (!session?.user || !isAdmin(session)) {
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+  if (!canUseAnnouncements(session)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
+
+  const store = readAnnouncementStore()
+  const data = {
+    sent: store.sent,
+    drafts: store.drafts,
+    templates: store.templates,
   }
 
   const users = readUsers()
@@ -67,22 +75,25 @@ export async function GET() {
     .map((user) => ({ id: user.id, name: user.name, email: user.email, role: user.role }))
     .sort((a, b) => a.name.localeCompare(b.name))
 
-  return NextResponse.json({ data: readAnnouncementStore(), users })
+  return NextResponse.json({ data, users })
 }
 
 export async function POST(req: NextRequest) {
   const session = await auth()
-  if (!session?.user || !isAdmin(session)) {
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+  if (!canUseAnnouncements(session)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
   const body = (await req.json()) as Payload
+
   const now = new Date().toISOString()
   const id = body.id || `ANN-${Date.now()}`
   const subject = (body.subject ?? "").trim()
   const messageBody = (body.body ?? "").trim()
   const signature = (body.signature ?? DEFAULT_ANNOUNCEMENT_SIGNATURE).trim() || DEFAULT_ANNOUNCEMENT_SIGNATURE
-  const signatureLogo = typeof body.signatureLogo === "string" ? body.signatureLogo : undefined
   const attachments = Array.isArray(body.attachments) ? body.attachments : []
 
   if (body.mode === "template") {
@@ -99,7 +110,6 @@ export async function POST(req: NextRequest) {
       subject,
       body: messageBody,
       signature,
-      signatureLogo,
       to: cleanEmails(body.to),
       cc: cleanEmails(body.cc),
       includeAllCompany: Boolean(body.includeAllCompany),
@@ -125,7 +135,6 @@ export async function POST(req: NextRequest) {
     subject,
     body: messageBody,
     signature,
-    signatureLogo,
     to: cleanEmails(body.to),
     cc: cleanEmails(body.cc),
     includeAllCompany: Boolean(body.includeAllCompany),
@@ -156,8 +165,8 @@ export async function POST(req: NextRequest) {
       subject: message.subject,
       body: message.body,
       signature: message.signature,
-      signatureLogo: message.signatureLogo,
       senderName: message.createdBy,
+      functionId: "admin",
       attachments: attachments.map(dataUrlToEmailAttachment).filter(Boolean) as any[],
     })
   } catch (emailError) {
@@ -177,7 +186,10 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   const session = await auth()
-  if (!session?.user || !isAdmin(session)) {
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+  if (!canUseAnnouncements(session)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
@@ -186,6 +198,11 @@ export async function DELETE(req: NextRequest) {
   const id = url.searchParams.get("id")
   if ((type !== "drafts" && type !== "templates") || !id) {
     return NextResponse.json({ error: "Invalid delete request" }, { status: 400 })
+  }
+
+  const recordExists = readAnnouncementStore()[type].some((item) => item.id === id)
+  if (!recordExists) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 })
   }
 
   return NextResponse.json({ success: deleteAnnouncementRecord(type, id) })

@@ -1,12 +1,27 @@
 import { getToken } from "@auth/core/jwt"
 import { NextRequest, NextResponse } from "next/server"
-import { PAGE_PERMISSIONS_BY_PATH } from "@/lib/pageRegistry"
+import { canAccessPath, permissionForPath } from "@/lib/access"
 
 const publicRoutes = ["/login", "/unauthorized", "/feedback-survey", "/system-maintenance"]
 
+// These endpoints have their own authentication mechanism (NextAuth, signed
+// email/approval links, or a deliberately public maintenance/survey view).
+// Every other API endpoint requires a valid session at the edge, preventing
+// accidental exposure when a route handler forgets an auth() check.
+function isPublicApi(pathname: string) {
+  return (
+    pathname.startsWith("/api/auth/") ||
+    pathname === "/api/email/inbound" ||
+    pathname === "/api/email/sync" ||
+    pathname === "/api/email/sync/cron" ||
+    pathname === "/api/maintenance/scheduled" ||
+    /^\/api\/feedback\/survey\/[^/]+(?:\/submit)?$/.test(pathname) ||
+    /^\/api\/requests\/[^/]+\/(approve|reject)$/.test(pathname)
+  )
+}
+
 // Sourced from the central page registry — adding a page in pageRegistry.ts
 // auto-wires its middleware gate (and the Admin > Roles checkbox).
-const pagePermissions: Record<string, string> = PAGE_PERMISSIONS_BY_PATH
 
 // Build redirect URLs from the public base URL instead of request.nextUrl,
 // so Cloudflare Tunnel deployments (where the inbound Host header is the
@@ -21,12 +36,10 @@ function getPublicBase(request: NextRequest): URL {
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
-  if (pathname.startsWith("/api/email/")) {
-    return NextResponse.next()
-  }
   const publicBase = getPublicBase(request)
 
-  const isPublicRoute = publicRoutes.includes(pathname)
+  const isApiRoute = pathname.startsWith("/api/")
+  const isPublicRoute = publicRoutes.includes(pathname) || (isApiRoute && isPublicApi(pathname))
   const token = await getToken({
     req: request,
     secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
@@ -34,6 +47,9 @@ export async function middleware(request: NextRequest) {
   })
 
   if (!token && !isPublicRoute) {
+    if (isApiRoute) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    }
     const loginUrl = new URL("/login", publicBase)
     // callbackUrl uses the path only — never the full request.nextUrl.href,
     // which would carry the wrong host through the auth round-trip.
@@ -53,11 +69,16 @@ export async function middleware(request: NextRequest) {
   }
 
   if (token && pathname === "/login") {
+    // Approval links intentionally force a fresh manager login, even when a
+    // different employee currently has an active portal session.
+    if (request.nextUrl.searchParams.get("approval") === "1") {
+      return NextResponse.next()
+    }
     // If the token is stale, allow them through to login so they can sign in fresh.
     if ((token as any).stale === true) {
       return NextResponse.next()
     }
-    return NextResponse.redirect(new URL("/dashboard", publicBase))
+    return NextResponse.redirect(new URL("/landing", publicBase))
   }
 
   // Credential users with a temporary password may only access Account
@@ -87,16 +108,14 @@ export async function middleware(request: NextRequest) {
   }
 
   // Check permissions for protected pages
-  if (token && pagePermissions[pathname]) {
-    const requiredPermission = pagePermissions[pathname]
+  const requiredPermission = permissionForPath(pathname)
+  if (token && requiredPermission) {
     const userPermissions = (token.permissions as string[]) || []
     const role = token.role as string | undefined
 
-    const isSuperAdmin = role === "super_admin" || role === "Full Access"
-    const hasWildcard = userPermissions.includes("*")
-    const hasPermission = userPermissions.includes(requiredPermission)
-
-    if (!isSuperAdmin && !hasWildcard && !hasPermission) {
+    // Keep direct URL access in lockstep with the Sidebar and server layouts:
+    // an unchecked page permission must neither be visible nor loadable.
+    if (!canAccessPath(pathname, userPermissions, role)) {
       return NextResponse.redirect(new URL("/unauthorized", publicBase))
     }
   }

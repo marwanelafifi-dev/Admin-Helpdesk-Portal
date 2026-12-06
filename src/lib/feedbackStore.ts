@@ -1,5 +1,7 @@
 import fs from "fs"
 import path from "path"
+import crypto from "crypto"
+import { functionForModule, type FunctionId } from "@/lib/functionRegistry"
 
 export interface StoredFeedbackSurvey {
   id: string
@@ -14,6 +16,12 @@ export interface StoredFeedbackSurvey {
   sentAt?: string
   completedAt?: string
   createdAt: string
+  /** Individual request feedback (default) or one response covering a set of requests. */
+  feedbackScope?: "request" | "overall"
+  /** Request IDs covered by an overall-satisfaction response. */
+  coveredRequestIds?: string[]
+  /** Owning support function for an overall-satisfaction response. */
+  functionId?: FunctionId
 }
 
 interface FeedbackData {
@@ -61,7 +69,8 @@ class FeedbackStoreManager {
   createSurvey(input: Omit<StoredFeedbackSurvey, "id" | "status" | "createdAt">): StoredFeedbackSurvey {
     const survey: StoredFeedbackSurvey = {
       ...input,
-      id: `FB-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      // This id is used as the bearer token in a public feedback link.
+      id: `FB-${crypto.randomUUID()}`,
       status: "pending",
       createdAt: new Date().toISOString(),
     }
@@ -95,6 +104,9 @@ class FeedbackStoreManager {
       return null
     }
     const survey = this.data.surveys[idx]
+    // Protect stale email links even if a caller skipped the route-level
+    // guard: an overall response finalizes every request it covers.
+    if (this.findCompletedForRequest(survey.requestId)) return null
     const response: StoredFeedbackSurvey = {
       ...survey,
       rating,
@@ -113,6 +125,50 @@ class FeedbackStoreManager {
     return [...this.data.responses]
   }
 
+  /** Return the completed response that already covers a request. */
+  findCompletedForRequest(requestId: string): StoredFeedbackSurvey | null {
+    return this.data.responses.find((response) =>
+      response.requestId === requestId
+      || (response.feedbackScope === "overall" && response.coveredRequestIds?.includes(requestId)),
+    ) ?? null
+  }
+
+  /**
+   * Store one overall-satisfaction response for a group of completed requests.
+   * It deliberately remains one reportable response rather than cloning the
+   * same rating onto every request in the group.
+   */
+  createOverallResponse(input: {
+    requesterEmail: string
+    requesterName: string
+    functionId: FunctionId
+    coveredRequestIds: string[]
+    rating: number
+    comment: string
+  }): StoredFeedbackSurvey {
+    const id = `FB-${crypto.randomUUID()}`
+    const completedAt = new Date().toISOString()
+    const response: StoredFeedbackSurvey = {
+      id,
+      requestId: `OVERALL-${id}`,
+      requesterEmail: input.requesterEmail,
+      requesterName: input.requesterName,
+      requestTitle: `Overall satisfaction feedback (${input.coveredRequestIds.length} completed request${input.coveredRequestIds.length === 1 ? "" : "s"})`,
+      module: "overall",
+      status: "completed",
+      rating: input.rating,
+      comment: input.comment,
+      completedAt,
+      createdAt: completedAt,
+      feedbackScope: "overall",
+      coveredRequestIds: [...input.coveredRequestIds],
+      functionId: input.functionId,
+    }
+    this.data.responses.push(response)
+    writeToDisk(this.data)
+    return response
+  }
+
   /**
    * Does any survey (pending, sent, or completed) already exist for this request?
    * Used to enforce "one survey email per request" — status changes that re-enter
@@ -120,7 +176,7 @@ class FeedbackStoreManager {
    */
   hasSurveyForRequest(requestId: string): boolean {
     return this.data.surveys.some((s) => s.requestId === requestId)
-        || this.data.responses.some((r) => r.requestId === requestId)
+        || Boolean(this.findCompletedForRequest(requestId))
   }
 
   /** Find an open (not yet completed) survey for a given request, if any. */
@@ -132,6 +188,24 @@ class FeedbackStoreManager {
   clearAll(): void {
     this.data = { surveys: [], responses: [] }
     writeToDisk(this.data)
+  }
+
+  /** Clear only the feedback belonging to one support function. */
+  clearByFunction(functionId: FunctionId): { surveys: number; responses: number } {
+    const before = { surveys: this.data.surveys.length, responses: this.data.responses.length }
+    this.data = {
+      surveys: this.data.surveys.filter((survey) => functionForModule(survey.module) !== functionId),
+      responses: this.data.responses.filter((response) =>
+        response.feedbackScope === "overall"
+          ? response.functionId !== functionId
+          : functionForModule(response.module) !== functionId,
+      ),
+    }
+    writeToDisk(this.data)
+    return {
+      surveys: before.surveys - this.data.surveys.length,
+      responses: before.responses - this.data.responses.length,
+    }
   }
 }
 

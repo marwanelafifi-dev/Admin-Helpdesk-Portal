@@ -1,8 +1,10 @@
 import nodemailer from "nodemailer"
 import fs from "fs"
 import path from "path"
-import { readEmailConfig } from "./emailConfig"
+import { FUNCTION_EMAILS, getFunctionEmailSenderName, readEmailConfig, type EmailFunctionId } from "./emailConfig"
 import { DEFAULT_ANNOUNCEMENT_SIGNATURE } from "./announcementStore"
+import { functionForModule, requestDetailPathForModule, requestModuleLabel } from "./functionRegistry"
+import { logServerAudit } from "./serverAuditLog"
 
 function getLogoBuffer(): Buffer | null {
   try {
@@ -27,8 +29,94 @@ function getLogoBuffer(): Buffer | null {
  * sends through them, throttled by `rateLimit`. The transporter is rebuilt
  * only when the saved config changes.
  */
-let cachedTransporter: any = null
-let cachedTransporterKey: string | null = null
+// One pooled connection per function (admin/hr/finance each have their own
+// account), keyed by functionId — rebuilt only when that function's saved
+// config actually changes.
+const transporterCache = new Map<EmailFunctionId, { transporter: any; key: string }>()
+
+function functionEmailIdentity(functionId: EmailFunctionId) {
+  return {
+    label: getFunctionEmailSenderName(functionId),
+    email: FUNCTION_EMAILS[functionId],
+  }
+}
+
+/** Shared formal shell for all request-action emails. */
+function formalEmailShell(params: {
+  eyebrow: string
+  title: string
+  reference?: string
+  body: string
+  footer: string
+  hasLogo: boolean
+}) {
+  const logo = params.hasLogo
+    ? `<div style="display:inline-block;background:#ffffff;border-radius:14px;padding:12px 22px;margin-bottom:18px;line-height:0;box-shadow:0 8px 18px rgba(3,20,42,0.24);"><img src="cid:siware-logo" alt="Si-Ware Systems" style="height:58px;width:auto;display:block;" /></div>`
+    : `<p style="margin:0 0 16px;color:#dbeafe;font-size:13px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;">Si-Ware Systems</p>`
+
+  return `<!doctype html>
+<html><body style="margin:0;background:#eaf1fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#102a4c;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:linear-gradient(135deg,#edf5ff 0%,#e7eef8 55%,#f3f7fb 100%);padding:40px 16px;">
+    <tr><td align="center">
+      <table width="640" cellpadding="0" cellspacing="0" style="max-width:640px;background:#ffffff;border:1px solid #cfe0f2;border-radius:18px;overflow:hidden;box-shadow:0 18px 48px rgba(15,48,91,0.16);">
+        <tr><td style="background:radial-gradient(circle at 88% 8%,rgba(104,216,255,0.34),transparent 32%),linear-gradient(135deg,#091f3b 0%,#123b71 62%,#185ca2 100%);padding:30px 40px 32px;text-align:center;">
+          ${logo}
+          <p style="margin:0 0 8px;color:#c8eaff;font-size:11px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">${escapeHtml(params.eyebrow)}</p>
+          <h1 style="margin:0;color:#ffffff;font-size:25px;font-weight:700;line-height:1.3;">${escapeHtml(params.title)}</h1>
+          ${params.reference ? `<p style="margin:8px 0 0;color:#dbeafe;font-size:13px;">${escapeHtml(params.reference)}</p>` : ""}
+        </td></tr>
+        <tr><td>${params.body}</td></tr>
+        <tr><td style="padding:23px 40px 28px;border-top:1px solid #edf3f9;background:#fbfdff;text-align:center;"><p style="margin:0;color:#7187a3;font-size:12px;line-height:1.6;">${escapeHtml(params.footer)}</p></td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`
+}
+
+/**
+ * Normalizes the legacy transactional templates that still use the original
+ * compact approval header. Applied immediately before delivery so every
+ * function inherits the current formal Si-Ware email treatment.
+ */
+function applyFormalPortalEmailStyle(html: string) {
+  const formalApprovalHeader = `<div style="background:radial-gradient(circle at 88% 8%,rgba(104,216,255,0.34),transparent 32%),linear-gradient(135deg,#091f3b 0%,#123b71 62%,#185ca2 100%);color:#fff;padding:30px 28px 32px;text-align:center;"><div style="display:inline-block;background:#ffffff;border-radius:14px;padding:12px 22px;margin-bottom:18px;line-height:0;box-shadow:0 8px 18px rgba(3,20,42,0.24);"><img src="cid:siware-logo" alt="Si-Ware Systems" style="height:58px;width:auto;display:block;" /></div>`
+
+  return html
+    .replace(/<div style="text-align:center;margin-bottom:24px;"><img src="cid:siware-logo" alt="Si-Ware" style="height:36px;"><\/div>/g, "")
+    .replaceAll(
+      `<div style="background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;padding:24px 28px;">`,
+      formalApprovalHeader,
+    )
+    .replaceAll(
+      `background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif`,
+      `background:#eaf1fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif`,
+    )
+    .replaceAll(
+      `style="height:44px;width:auto;display:block;margin:0 auto 14px;"`,
+      `style="height:58px;width:auto;display:block;margin:0 auto 18px;padding:10px 18px;background:#ffffff;border-radius:12px;"`,
+    )
+}
+
+function money(amount: unknown, currency?: unknown) {
+  const value = Number(amount)
+  return Number.isFinite(value) ? `${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${typeof currency === "string" ? currency : ""}`.trim() : "—"
+}
+
+function legacyTravelRowAmount(item: Record<string, any>): { amount: number; currency: string } | null {
+  // Match the request-detail legacy migration: one row has one effective
+  // amount, chosen in USD → EUR → EGP priority order.
+  const currency = (["USD", "EUR", "EGP"] as const).find((code) => Number(item[`${code.toLowerCase()}Amount`] ?? 0) > 0)
+  if (!currency) return null
+  return { amount: Number(item[`${currency.toLowerCase()}Amount`]), currency }
+}
+
+function financeLineItemsTable(headers: string[], rows: string[][], totals?: Record<string, number>) {
+  if (!rows.length) return ""
+  const head = headers.map((header) => `<th style="padding:8px;text-align:left;font-size:11px;color:#475569;border-bottom:1px solid #cbd5e1;">${escapeHtml(header)}</th>`).join("")
+  const body = rows.map((row) => `<tr>${row.map((value) => `<td style="padding:8px;font-size:12px;color:#0f172a;border-bottom:1px solid #e2e8f0;vertical-align:top;">${escapeHtml(value)}</td>`).join("")}</tr>`).join("")
+  const totalsLine = Object.entries(totals ?? {}).filter(([, value]) => Number(value) > 0).map(([currency, value]) => money(value, currency)).join(" · ")
+  return `<div style="padding:20px 28px 0;"><p style="margin:0 0 8px;font-size:13px;font-weight:600;color:#334155;">Submitted line items</p><table style="width:100%;border-collapse:collapse;border:1px solid #e2e8f0;">${`<thead><tr style="background:#f8fafc;">${head}</tr></thead>`}<tbody>${body}</tbody></table>${totalsLine ? `<p style="margin:10px 0 0;font-size:12px;font-weight:600;color:#334155;">Totals: ${escapeHtml(totalsLine)}</p>` : ""}</div>`
+}
 
 function configKey(saved: ReturnType<typeof readEmailConfig>) {
   if (saved?.method && saved?.values) {
@@ -50,20 +138,24 @@ const POOL_OPTIONS = {
   connectionTimeout: 15000,
   greetingTimeout: 15000,
   socketTimeout: 60000,
-  tls: { rejectUnauthorized: false },
+  tls: { rejectUnauthorized: true },
 } as const
 
-function createTransporter() {
-  const saved = readEmailConfig()
+function createTransporter(functionId: EmailFunctionId = "admin") {
+  const saved = readEmailConfig(functionId)
+  if (!saved && functionId !== "admin") {
+    const label = functionId === "hr" ? "HR" : "Finance"
+    throw new Error(`${label} email configuration is required. Configure its own account and App Password in Platform Administration → Notifications.`)
+  }
   const key = configKey(saved)
 
-  if (cachedTransporter && cachedTransporterKey === key) {
-    return cachedTransporter
+  const cached = transporterCache.get(functionId)
+  if (cached && cached.key === key) {
+    return cached.transporter
   }
-  if (cachedTransporter) {
+  if (cached) {
     // Config changed — tear down the old pool before replacing.
-    try { cachedTransporter.close() } catch {}
-    cachedTransporter = null
+    try { cached.transporter.close() } catch {}
   }
 
   let transporter: any
@@ -103,36 +195,49 @@ function createTransporter() {
     })
   }
 
-  cachedTransporter = transporter
-  cachedTransporterKey = key
+  transporterCache.set(functionId, { transporter, key })
   return transporter
 }
 
 /**
- * Resolve the From address every email send should use.
+ * Resolve the From address every email send should use, for a given
+ * function's account (admin/hr/finance — see src/lib/functionRegistry.ts
+ * for which module belongs to which function).
  *
  * Order of precedence:
- *   1. `SMTP_FROM` env var (explicit override — wins always).
- *   2. The Admin → Notifications saved config (smtp_from_name + smtp_user).
- *      Used when the admin configured email via the UI rather than env files.
- *   3. `SMTP_USER` env var wrapped with the default display name.
+ *   1. `SMTP_FROM` env var — explicit override, but only for the "admin"
+ *      function (the original single-account setup); hr/finance never had
+ *      an env var so they always defer to their saved GUI config.
+ *   2. That function's saved account (Admin → Notifications, per-function
+ *      tab) — smtp_from_name + smtp_user.
+ *   3. `SMTP_USER` env var wrapped with the default display name (admin
+ *      function only).
  *   4. Hardcoded fallback (`adminhelpdesk@si-ware.com`) so we never send a
  *      `From: <undefined>` line — that's a hard 553 rejection from Gmail.
  */
-function resolveFromAddress(defaultDisplayName = "Si-Ware Admin Helpdesk"): string {
-  if (process.env.SMTP_FROM && process.env.SMTP_FROM.trim()) {
-    return process.env.SMTP_FROM.trim()
+function emailAddressFrom(value: string): string {
+  return value.match(/<([^>]+)>/)?.[1]?.trim() || value.trim()
+}
+
+function resolveFromAddress(_defaultDisplayName = "", functionId: EmailFunctionId = "admin"): string {
+  const senderName = getFunctionEmailSenderName(functionId)
+  if (functionId === "admin" && process.env.SMTP_FROM && process.env.SMTP_FROM.trim()) {
+    return `"${senderName}" <${emailAddressFrom(process.env.SMTP_FROM)}>`
   }
-  const saved = readEmailConfig()
+  const saved = readEmailConfig(functionId)
   if (saved?.values?.smtp_user) {
-    const name = (saved.values.smtp_from_name ?? defaultDisplayName).trim() || defaultDisplayName
-    return `"${name}" <${saved.values.smtp_user}>`
+    return `"${senderName}" <${saved.values.smtp_user}>`
   }
-  if (process.env.SMTP_USER && process.env.SMTP_USER.trim()) {
-    return `"${defaultDisplayName}" <${process.env.SMTP_USER}>`
+  if (functionId === "admin" && process.env.SMTP_USER && process.env.SMTP_USER.trim()) {
+    return `"${senderName}" <${process.env.SMTP_USER}>`
   }
   // Last-resort fallback so we never produce `From: <undefined>`.
-  return `"${defaultDisplayName}" <adminhelpdesk@si-ware.com>`
+  const fallbackEmail = functionId === "hr"
+    ? "human.resources@si-ware.com"
+    : functionId === "finance"
+      ? "ap@si-ware.com"
+      : "adminhelpdesk@si-ware.com"
+  return `"${senderName}" <${fallbackEmail}>`
 }
 
 function escapeHtml(value: string) {
@@ -145,7 +250,7 @@ function escapeHtml(value: string) {
 }
 
 function getBaseUrl() {
-  return process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3003"
+  return process.env.NEXTAUTH_URL || process.env.AUTH_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3003"
 }
 
 function getMailDomain() {
@@ -185,9 +290,25 @@ export function getRequestEmailSubject(requestTitle: string, requestId: string) 
 }
 
 async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries = 3) {
+  if (typeof mailOptions?.html === "string") {
+    mailOptions = { ...mailOptions, html: applyFormalPortalEmailStyle(mailOptions.html) }
+  }
+  const from = String(mailOptions.from ?? "")
+  const senderFunction = getEmailFunctionForAudit(from)
+  const requestId = String(mailOptions.headers?.["X-ARP-Request-ID"] ?? "")
+  const auditTitle = String(mailOptions.headers?.["X-ARP-Audit-Title"] ?? requestId) || "System email"
+  const auditContext = String(mailOptions.headers?.["X-ARP-Audit-Context"] ?? "")
+  const recipientList = (value: unknown) => Array.isArray(value) ? value.filter(Boolean).join(", ") : String(value ?? "")
+  const deliveryDetails = `Function: ${senderFunction}; From: ${from}; To: ${recipientList(mailOptions.to)}; CC: ${recipientList(mailOptions.cc) || "None"}; Subject: ${String(mailOptions.subject ?? "")}${auditContext ? `; ${auditContext}` : ""}`
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      return await transporter.sendMail(mailOptions)
+      const result = await transporter.sendMail(mailOptions)
+      logServerAudit({
+        actor: "System", actorEmail: "", action: "email_sent", targetId: requestId,
+        targetTitle: auditTitle, details: deliveryDetails,
+        category: "email", outcome: "success", functionName: senderFunction,
+      })
+      return result
     } catch (error) {
       const err = error as Error
       const msg = err.message || ""
@@ -209,9 +330,23 @@ async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries 
         subject: mailOptions.subject,
         error: msg,
       })
+      logServerAudit({
+        actor: "System", actorEmail: "", action: "email_failed", targetId: requestId,
+        targetTitle: auditTitle, details: `${deliveryDetails}; Error: ${msg.slice(0, 300)}`,
+        category: "email", outcome: "failure", functionName: senderFunction,
+      })
       throw error
     }
   }
+}
+
+function getEmailFunctionForAudit(from: string): "Administration" | "People" | "Finance" {
+  const normalized = from.toLowerCase()
+  const hrEmail = readEmailConfig("hr")?.values?.smtp_user?.toLowerCase()
+  const financeEmail = readEmailConfig("finance")?.values?.smtp_user?.toLowerCase()
+  if ((hrEmail && normalized.includes(hrEmail)) || /people team|\bhr@|human\.resources@/.test(normalized)) return "People"
+  if ((financeEmail && normalized.includes(financeEmail)) || /finance team|\bap@/.test(normalized)) return "Finance"
+  return "Administration"
 }
 
 export async function sendWelcomeEmail(params: {
@@ -222,6 +357,7 @@ export async function sendWelcomeEmail(params: {
   mustChangePassword?: boolean
 }) {
   const transporter = createTransporter()
+  const logoBuffer = getLogoBuffer()
 
   const html = `
 <!DOCTYPE html>
@@ -230,8 +366,8 @@ export async function sendWelcomeEmail(params: {
   <meta charset="utf-8" />
   <style>
     body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; padding: 0; }
-    .container { max-width: 600px; margin: 40px auto; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
-    .header { background: #0f172a; padding: 32px 40px; text-align: center; }
+    .container { max-width: 640px; margin: 40px auto; background: #ffffff; border: 1px solid #cfe0f2; border-radius: 18px; overflow: hidden; box-shadow: 0 18px 48px rgba(15,48,91,0.16); }
+    .header { background: radial-gradient(circle at 88% 8%,rgba(104,216,255,0.34),transparent 32%), linear-gradient(135deg,#091f3b 0%,#123b71 62%,#185ca2 100%); padding: 32px 40px; text-align: center; }
     .header h1 { color: #ffffff; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
     .header p { color: #94a3b8; margin: 6px 0 0; font-size: 13px; }
     .body { padding: 36px 40px; }
@@ -250,8 +386,9 @@ export async function sendWelcomeEmail(params: {
 <body>
   <div class="container">
     <div class="header">
-      <h1>Si-Ware Systems</h1>
-      <p>Admin Helpdesk Portal</p>
+      ${logoBuffer ? `<div style="display:inline-block;background:#ffffff;border-radius:14px;padding:12px 22px;margin:0 auto 18px;line-height:0;"><img src="cid:siware-logo" alt="Si-Ware Systems" style="height:58px;width:auto;display:block;" /></div>` : ""}
+      <h1>Welcome to the Si-Ware Portal</h1>
+      <p>Account access details</p>
     </div>
     <div class="body">
       <p>Hello <strong>${params.name}</strong>,</p>
@@ -296,6 +433,9 @@ export async function sendWelcomeEmail(params: {
     to: params.to,
     subject: "Si-Ware Systems Admin Portal — Your Account Credentials",
     html,
+    ...(logoBuffer ? {
+      attachments: [{ filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png" }],
+    } : {}),
   })
 }
 
@@ -310,14 +450,22 @@ export async function sendRequestUpdateEmail(params: {
   preview?: string
   previousStatus?: string
   newStatus?: string
+  commentAttachments?: Array<{
+    filename: string
+    content: Buffer
+    contentType?: string
+    portalUrl?: string
+  }>
 }) {
   const recipients = Array.from(new Set(params.to.filter(Boolean)))
   if (recipients.length === 0) return
 
-  const transporter = createTransporter()
-  const actionUrl = `${getBaseUrl()}/requests/${encodeURIComponent(params.requestId)}`
+  const emailFn = functionForModule(params.module)
+  const functionIdentity = functionEmailIdentity(emailFn)
+  const transporter = createTransporter(emailFn)
+  const actionUrl = `${getBaseUrl()}${requestDetailPathForModule(params.module, params.requestId)}`
   const actor = params.actorName || "A team member"
-  const moduleLabel = params.module.charAt(0).toUpperCase() + params.module.slice(1)
+  const moduleLabel = requestModuleLabel(params.module)
   const threadHeaders = getRequestThreadHeaders(params.requestId)
   const replyTo = getReplyToAddress(params.requestId)
 
@@ -334,13 +482,17 @@ export async function sendRequestUpdateEmail(params: {
 
   const bodyLine =
     isNewRequest
-      ? `<strong>${escapeHtml(actor)}</strong> submitted a new request in the Admin Helpdesk Portal.`
-      : `<strong>${escapeHtml(actor)}</strong> updated a request in the Admin Helpdesk Portal.`
+      ? `<strong>${escapeHtml(actor)}</strong> submitted a new request to the ${escapeHtml(functionIdentity.label)}.`
+      : `<strong>${escapeHtml(actor)}</strong> updated a request managed by the ${escapeHtml(functionIdentity.label)}.`
 
   const detail =
     params.updateType === "status"
       ? `Status changed${params.previousStatus ? ` from ${params.previousStatus}` : ""}${params.newStatus ? ` to ${params.newStatus}` : ""}.`
       : params.preview || "A new update was added to the request."
+
+  const commentAttachmentNote = params.updateType === "comment" && params.commentAttachments?.length
+    ? `<div style="margin-top:14px;padding:13px 15px;background:#eef6ff;border:1px solid #cfe2f7;border-radius:8px;color:#185ea9;font-size:13px;"><strong>${params.commentAttachments.length} file${params.commentAttachments.length === 1 ? "" : "s"} attached</strong> to this comment.<div style="margin-top:8px;line-height:1.7;">${params.commentAttachments.map((item) => item.portalUrl ? `<a href="${escapeHtml(item.portalUrl)}" style="color:#185ea9;font-weight:700;text-decoration:none;">Open ${escapeHtml(item.filename)} in the portal &rarr;</a>` : escapeHtml(item.filename)).join("<br>")}</div></div>`
+    : ""
 
   const logoBuffer = getLogoBuffer()
   const logoHtml = logoBuffer
@@ -353,16 +505,16 @@ export async function sendRequestUpdateEmail(params: {
 <head>
   <meta charset="utf-8" />
   <style>
-    body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; padding: 0; }
-    .container { max-width: 640px; margin: 32px auto; background: #ffffff; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; }
-    .header { background: #0f172a; padding: 24px 32px; text-align: center; }
-    .header h1 { color: #ffffff; margin: 0; font-size: 20px; font-weight: 700; }
-    .body { padding: 28px 32px; color: #374151; font-size: 14px; line-height: 1.6; }
-    .meta { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 20px 0; }
+    body { font-family: Arial, sans-serif; background: #eaf1fa; margin: 0; padding: 0; }
+    .container { max-width: 640px; margin: 40px auto; background: #ffffff; border-radius: 18px; overflow: hidden; border: 1px solid #cfe0f2; box-shadow: 0 18px 48px rgba(15,48,91,0.16); }
+    .header { background: radial-gradient(circle at 88% 8%,rgba(104,216,255,0.34),transparent 32%), linear-gradient(135deg,#091f3b 0%,#123b71 62%,#185ca2 100%); padding: 30px 40px 32px; text-align: center; }
+    .header h1 { color: #ffffff; margin: 0; font-size: 24px; font-weight: 700; }
+    .body { padding: 30px 40px; color: #334155; font-size: 14px; line-height: 1.7; }
+    .meta { background: #f7fbff; border: 1px solid #d7e8fa; border-left: 4px solid #2563eb; border-radius: 10px; padding: 16px 18px; margin: 22px 0; }
     .meta div { margin: 6px 0; }
     .label { color: #64748b; font-weight: 600; display: inline-block; min-width: 96px; }
-    .btn { display: inline-block; background: #2563eb; color: #ffffff !important; text-decoration: none; padding: 11px 18px; border-radius: 6px; font-weight: 600; }
-    .footer { background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px 32px; color: #94a3b8; font-size: 12px; text-align: center; }
+    .btn { display: inline-block; background: #2563eb; color: #ffffff !important; text-decoration: none; padding: 12px 22px; border-radius: 8px; font-weight: 700; }
+    .footer { background: #fbfdff; border-top: 1px solid #edf3f9; padding: 20px 40px; color: #7187a3; font-size: 12px; text-align: center; }
   </style>
 </head>
 <body>
@@ -379,16 +531,17 @@ export async function sendRequestUpdateEmail(params: {
         <div><span class="label">Module</span>${escapeHtml(moduleLabel)}</div>
         <div><span class="label">Update</span>${escapeHtml(detail)}</div>
       </div>
+      ${commentAttachmentNote}
       <a href="${actionUrl}" class="btn">Open request</a>
     </div>
-    <div class="footer">This is an automated notification from Si-Ware Systems Admin Helpdesk Portal.</div>
+    <div class="footer">This is an automated notification from Si-Ware Systems ${escapeHtml(functionIdentity.label)} &nbsp;·&nbsp; ${escapeHtml(functionIdentity.email)}</div>
   </div>
 </body>
 </html>
 `
 
   await sendMailWithRetry(transporter, {
-    from: resolveFromAddress("Si-Ware IT Helpdesk"),
+    from: resolveFromAddress(`Si-Ware ${functionIdentity.label}`, emailFn),
     to: recipients,
     cc: params.cc?.filter(Boolean),
     replyTo,
@@ -401,14 +554,117 @@ export async function sendRequestUpdateEmail(params: {
       "X-ARP-Update-Type": params.updateType,
     },
     html,
-    ...(logoBuffer ? {
-      attachments: [{
+    attachments: [
+      ...(logoBuffer ? [{
         filename: "siware-logo.png",
         content: logoBuffer,
         cid: "siware-logo",
         contentType: "image/png",
-      }],
-    } : {}),
+      }] : []),
+      ...(params.updateType === "comment" ? (params.commentAttachments ?? []) : []),
+    ],
+  })
+}
+
+/**
+ * A focused operational alert for Finance SLA events. This intentionally has
+ * one recipient (ap@si-ware.com) so an SLA reminder does not fan out to CCs,
+ * requesters, or unrelated portal users.
+ */
+export async function sendFinanceSlaReminderEmail(params: {
+  requestId: string
+  requestTitle: string
+  module: string
+  requesterName: string
+  requesterEmail?: string
+  status: string
+  slaBasis: "submission" | "approval"
+  reminderWorkingDay: number
+  slaWorkingDays: number
+  deadline: string
+}) {
+  const financeConfig = readEmailConfig("finance")
+  // Finance has its own sender when configured. Until then, use the existing
+  // secure Administration SMTP configuration so the Finance mailbox still
+  // receives critical SLA notifications rather than silently missing them.
+  const senderFunction: EmailFunctionId = financeConfig ? "finance" : "admin"
+  const transporter = createTransporter(senderFunction)
+  const logoBuffer = getLogoBuffer()
+  const actionUrl = `${getBaseUrl()}${requestDetailPathForModule(params.module, params.requestId)}`
+  const moduleLabel = requestModuleLabel(params.module)
+  const basisLabel = params.slaBasis === "approval" ? "after approval" : "after submission"
+  const statusLabel = params.status.replace(/_/g, " ")
+  const value = (input: string) => escapeHtml(input || "—")
+  const body = `
+    <div style="padding:30px 40px;color:#334155;font-size:14px;line-height:1.65;">
+      <p style="margin:0 0 16px;">Dear Finance Team,</p>
+      <p style="margin:0;">This request has reached its Finance SLA reminder point and requires review before its deadline.</p>
+      <div style="margin:22px 0;background:#fff8e7;border:1px solid #f5c451;border-left:4px solid #f59e0b;border-radius:10px;padding:16px 18px;">
+        <table role="presentation" style="width:100%;border-collapse:collapse;">
+          <tr><td style="padding:5px 0;width:120px;color:#64748b;font-weight:700;">Request</td><td style="padding:5px 0;color:#102a4c;font-weight:700;">${value(params.requestTitle)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;font-weight:700;">Request ID</td><td style="padding:5px 0;color:#102a4c;">${value(params.requestId)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;font-weight:700;">Module</td><td style="padding:5px 0;color:#102a4c;">${value(moduleLabel)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;font-weight:700;">Requester</td><td style="padding:5px 0;color:#102a4c;">${value(params.requesterName)}${params.requesterEmail ? ` (${value(params.requesterEmail)})` : ""}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;font-weight:700;">Current status</td><td style="padding:5px 0;color:#102a4c;">${value(statusLabel)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;font-weight:700;">SLA timing</td><td style="padding:5px 0;color:#102a4c;">Working day ${params.reminderWorkingDay} ${value(basisLabel)} of ${params.slaWorkingDays}</td></tr>
+          <tr><td style="padding:5px 0;color:#9a3412;font-weight:700;">SLA deadline</td><td style="padding:5px 0;color:#9a3412;font-weight:800;">${value(params.deadline)}</td></tr>
+        </table>
+      </div>
+      <a href="${escapeHtml(actionUrl)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:700;">Open request in portal &rarr;</a>
+    </div>`
+
+  const html = formalEmailShell({
+    eyebrow: "Si-Ware Finance Team",
+    title: "SLA reminder requires attention",
+    reference: `${params.requestId} · deadline ${params.deadline}`,
+    body,
+    footer: "This is an automated Finance SLA reminder from the Si-Ware Company Portal.",
+    hasLogo: Boolean(logoBuffer),
+  })
+
+  await sendMailWithRetry(transporter, {
+    from: resolveFromAddress("Si-Ware Finance Team", senderFunction),
+    to: "ap@si-ware.com",
+    subject: `[Action required] Finance SLA reminder — ${params.requestId}`,
+    html,
+    headers: {
+      "X-ARP-Request-ID": params.requestId,
+      "X-ARP-Notification-Type": "finance_sla_reminder",
+      "X-ARP-Audit-Title": "Finance SLA reminder email",
+      "X-ARP-Audit-Context": `Finance SLA reminder; deadline ${params.deadline}`,
+    },
+    attachments: logoBuffer ? [{
+      filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png",
+    }] : [],
+  })
+}
+
+/** Operational reminder for Administration-owned work. This is internal only:
+ * requesters do not receive an SLA note or a reminder email. */
+export async function sendAdminSlaReminderEmail(params: {
+  requestId: string
+  requestTitle: string
+  module: string
+  requesterName: string
+  status: string
+  slaBasis: "submission" | "approval"
+  reminderDay: number
+}) {
+  const transporter = createTransporter("admin")
+  const actionUrl = `${getBaseUrl()}${requestDetailPathForModule(params.module, params.requestId)}`
+  const basis = params.slaBasis === "approval" ? "after approval" : "after submission"
+  const html = formalEmailShell({
+    eyebrow: "Si-Ware Administration Team",
+    title: "SLA reminder requires attention",
+    reference: params.requestId,
+    footer: "This is an internal Administration SLA reminder from the Si-Ware Company Portal.",
+    hasLogo: Boolean(getLogoBuffer()),
+    body: `<div style="padding:30px 40px;color:#334155;font-size:14px;line-height:1.65;"><p style="margin:0 0 16px;">Dear Administration Team,</p><p style="margin:0;">This request remains open ${params.reminderDay} working days ${basis}. Friday and Saturday are excluded.</p><div style="margin:22px 0;background:#fff8e7;border:1px solid #f5c451;border-left:4px solid #f59e0b;border-radius:10px;padding:16px 18px;"><p style="margin:0 0 8px;"><strong>Request:</strong> ${escapeHtml(params.requestTitle)}</p><p style="margin:0 0 8px;"><strong>Requester:</strong> ${escapeHtml(params.requesterName)}</p><p style="margin:0;"><strong>Current status:</strong> ${escapeHtml(params.status.replaceAll("_", " "))}</p></div><a href="${escapeHtml(actionUrl)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:700;">Open request in portal &rarr;</a></div>`,
+  })
+  await sendMailWithRetry(transporter, {
+    from: resolveFromAddress("Si-Ware Administration Team", "admin"), to: "adminhelpdesk@si-ware.com",
+    subject: `[Action required] Administration SLA reminder — ${params.requestId}`, html,
+    headers: { "X-ARP-Request-ID": params.requestId, "X-ARP-Notification-Type": "admin_sla_reminder", "X-ARP-Audit-Title": "Administration SLA reminder email" },
   })
 }
 
@@ -418,8 +674,8 @@ export async function sendAnnouncementEmail(params: {
   subject: string
   body: string
   signature?: string
-  signatureLogo?: string
   senderName?: string
+  functionId?: EmailFunctionId
   attachments?: Array<{
     filename: string
     content: Buffer
@@ -429,7 +685,9 @@ export async function sendAnnouncementEmail(params: {
   const recipients = Array.from(new Set(params.to.filter(Boolean)))
   if (recipients.length === 0) return
 
-  const transporter = createTransporter()
+  const announcementFunction = params.functionId ?? "admin"
+  const functionIdentity = functionEmailIdentity(announcementFunction)
+  const transporter = createTransporter(announcementFunction)
   const logoBuffer = getLogoBuffer()
   const bodyHtml = params.body
     .split(/\r?\n/)
@@ -441,7 +699,7 @@ export async function sendAnnouncementEmail(params: {
   const signatureName = signatureLines[0]?.trim() || ""
   const signatureTitle = signatureLines[1]?.trim() || ""
   const signaturePhone = signatureLines[2]?.trim() || ""
-  const hasSignatureBlock = Boolean(params.signatureLogo || signatureName || signatureTitle || signaturePhone)
+  const hasSignatureBlock = Boolean(signatureName || signatureTitle || signaturePhone)
   const disclaimerLines = hasSignatureBlock ? signatureLines.slice(3) : signatureLines
   const disclaimer = disclaimerLines.filter((line) => line.trim()).join(" ")
 
@@ -458,7 +716,7 @@ export async function sendAnnouncementEmail(params: {
         <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;box-shadow:0 4px 12px rgba(0,0,0,0.1);border-radius:8px;overflow:hidden;border:1px solid #e5e7eb;">
           <tr>
             <td style="background:linear-gradient(135deg,#1a2332 0%,#0f1622 100%);padding:48px 40px;text-align:center;">
-              ${logoBuffer ? `<img src="cid:siware-logo" alt="Si-Ware Systems" style="height:60px;width:auto;display:block;margin:0 auto 20px;" />` : `<div style="margin:0 auto 20px;text-align:center;"><h2 style="margin:0;color:#ffffff;font-size:14px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;">SI-WARE SYSTEMS</h2></div>`}
+              ${logoBuffer ? `<div style="display:inline-block;background:#ffffff;border-radius:14px;padding:12px 22px;margin:0 auto 20px;line-height:0;box-shadow:0 8px 18px rgba(3,20,42,0.24);"><img src="cid:siware-logo" alt="Si-Ware Systems" style="height:58px;width:auto;display:block;" /></div>` : `<div style="margin:0 auto 20px;text-align:center;"><h2 style="margin:0;color:#ffffff;font-size:14px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;">SI-WARE SYSTEMS</h2></div>`}
               <h1 style="margin:0;color:#ffffff;font-size:28px;font-weight:700;line-height:1.35;word-break:break-word;max-width:520px;margin-left:auto;margin-right:auto;letter-spacing:-0.5px;">${escapeHtml(params.subject)}</h1>
             </td>
           </tr>
@@ -472,9 +730,6 @@ export async function sendAnnouncementEmail(params: {
             <td style="padding:32px 40px;border-top:none;">
               <table cellpadding="0" cellspacing="0" width="100%" style="margin:0;">
                 <tr>
-                  <td style="vertical-align:top;padding-right:16px;width:auto;">
-                    ${params.signatureLogo ? `<img src="cid:signature-logo" alt="Company logo" style="height:48px;width:auto;display:block;object-fit:contain;" />` : ""}
-                  </td>
                   <td style="vertical-align:middle;text-align:left;">
                     <p style="margin:0;color:#1f2937;font-size:14px;font-weight:700;letter-spacing:0.3px;text-transform:uppercase;">${escapeHtml(signatureName)}</p>
                     ${signatureTitle ? `<p style="margin:6px 0 0;color:#4b5563;font-size:12px;font-weight:500;letter-spacing:0.2px;">${escapeHtml(signatureTitle)}</p>` : ""}
@@ -502,7 +757,7 @@ export async function sendAnnouncementEmail(params: {
         <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;margin-top:24px;">
           <tr>
             <td style="text-align:center;padding:0 20px;">
-              <p style="margin:0;color:#9ca3af;font-size:12px;line-height:1.6;">© 2026 Si-Ware Systems. All rights reserved. | This is an automated notification from the Admin Helpdesk Portal.</p>
+              <p style="margin:0;color:#9ca3af;font-size:12px;line-height:1.6;">© 2026 Si-Ware Systems. All rights reserved. | This is an automated notification from the ${escapeHtml(functionIdentity.label)}.</p>
             </td>
           </tr>
         </table>
@@ -511,19 +766,6 @@ export async function sendAnnouncementEmail(params: {
   </table>
 </body>
 </html>`
-
-  const signatureLogoAttachment = params.signatureLogo && params.signatureLogo.startsWith("data:")
-    ? (() => {
-        const match = params.signatureLogo!.match(/^data:([^;,]+)?(?:;base64)?,(.+)$/)
-        if (!match || !match[2]) return null
-        return {
-          filename: "signature-logo.png",
-          content: Buffer.from(match[2], "base64"),
-          cid: "signature-logo",
-          contentType: match[1] || "image/png",
-        }
-      })()
-    : null
 
   // Send individual emails to each recipient to create separate threads
   // instead of grouping all recipients in one "To:" line
@@ -540,7 +782,7 @@ export async function sendAnnouncementEmail(params: {
     }
 
     await sendMailWithRetry(transporter, {
-      from: resolveFromAddress("Si-Ware Admin Helpdesk"),
+      from: resolveFromAddress(`Si-Ware ${functionIdentity.label}`, announcementFunction),
       to: recipient,
       cc: params.cc?.filter(Boolean),
       subject: params.subject,
@@ -553,7 +795,7 @@ export async function sendAnnouncementEmail(params: {
         "References": uniqueMessageId,
         "In-Reply-To": uniqueMessageId,
         // Custom header to mark as bulk/announcement (not a reply)
-        "X-Mailer": "Si-Ware Admin Helpdesk Portal",
+        "X-Mailer": `Si-Ware ${functionIdentity.label} Portal`,
         "X-Originating-IP": "[127.0.0.1]",
         // Prevent automatic conversation grouping
         "Precedence": "bulk",
@@ -566,7 +808,6 @@ export async function sendAnnouncementEmail(params: {
           cid: "siware-logo",
           contentType: "image/png",
         }] : []),
-        ...(signatureLogoAttachment ? [signatureLogoAttachment] : []),
         ...(params.attachments ?? []),
       ],
     })
@@ -587,10 +828,12 @@ export async function sendFeedbackSurveyEmail(params: {
   customSubject?: string
   customBody?: string
 }) {
-  const transporter = createTransporter()
+  const emailFn = functionForModule(params.module)
+  const functionLabel = emailFn === "finance" ? "Finance Team" : emailFn === "hr" ? "People Team" : "Administration Team"
+  const transporter = createTransporter(emailFn)
   const baseUrl = getBaseUrl()
   const surveyUrl = `${baseUrl}/feedback-survey?id=${params.surveyId}`
-  const moduleLabel = params.module.charAt(0).toUpperCase() + params.module.slice(1)
+  const moduleLabel = requestModuleLabel(params.module)
 
   const templateVars = {
     requesterName: params.requesterName,
@@ -631,28 +874,28 @@ export async function sendFeedbackSurveyEmail(params: {
   const html = `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:32px 16px;">
+<body style="margin:0;padding:0;background:#eaf1fa;font-family:Arial,Helvetica,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:linear-gradient(135deg,#edf5ff 0%,#e7eef8 55%,#f3f7fb 100%);padding:40px 16px;">
   <tr><td align="center">
-    <table width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.08);">
+    <table width="640" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #dbe7f4;border-radius:18px;overflow:hidden;box-shadow:0 18px 48px rgba(15,48,91,0.16);">
 
       <!-- Header -->
       <tr>
-        <td style="background:linear-gradient(135deg,#1e293b 0%,#334155 100%);padding:30px 40px 28px;text-align:center;">
-          <img src="cid:siware-logo" alt="Si-Ware Systems" style="height:48px;width:auto;margin-bottom:16px;display:block;margin-left:auto;margin-right:auto;" />
-          <div style="width:100%;height:1px;background:rgba(255,255,255,0.1);margin-bottom:18px;"></div>
-          <h1 style="margin:0;color:#ffffff;font-size:24px;font-weight:700;">Your Request is Completed ✓</h1>
-          <p style="margin:8px 0 0;color:#cbd5e1;font-size:14px;">We'd love to hear how we did</p>
+        <td style="background:radial-gradient(circle at 88% 8%,rgba(104,216,255,0.34),transparent 32%),linear-gradient(135deg,#091f3b 0%,#123b71 62%,#185ca2 100%);padding:34px 40px 34px;text-align:center;">
+          <div style="display:inline-block;background:#ffffff;border-radius:14px;padding:12px 22px;margin-bottom:20px;line-height:0;box-shadow:0 8px 18px rgba(3,20,42,0.24);"><img src="cid:siware-logo" alt="Si-Ware Systems" style="height:58px;width:auto;display:block;" /></div>
+          <p style="margin:0 0 9px;color:#c8eaff;font-size:11px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">Si-Ware Portal &bull; ${escapeHtml(functionLabel)}</p>
+          <h1 style="margin:0;color:#ffffff;font-size:26px;font-weight:700;letter-spacing:-0.2px;">Your request is complete</h1>
+          <p style="margin:9px 0 0;color:#dbeafe;font-size:14px;line-height:1.5;">Help us improve the way we serve you.</p>
         </td>
       </tr>
 
       <!-- Request Info -->
       <tr>
-        <td style="padding:28px 40px 0;">
-          <p style="margin:0 0 6px;color:#6b7280;font-size:13px;text-transform:uppercase;letter-spacing:1px;">Request</p>
-          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px 20px;">
-            <p style="margin:0;font-size:15px;font-weight:600;color:#1e293b;">${escapeHtml(params.requestTitle)}</p>
-            <p style="margin:4px 0 0;font-size:13px;color:#64748b;">${params.requestId} &bull; ${moduleLabel}</p>
+        <td style="padding:30px 40px 0;">
+          <p style="margin:0 0 8px;color:#52739b;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.2px;">Completed request</p>
+          <div style="background:linear-gradient(135deg,#f6faff,#eef6ff);border:1px solid #cfe2f7;border-left:4px solid #2563eb;border-radius:10px;padding:16px 18px;">
+            <p style="margin:0;font-size:16px;font-weight:700;color:#102a4c;">${escapeHtml(params.requestTitle)}</p>
+            <p style="margin:5px 0 0;font-size:13px;color:#52739b;">${params.requestId} &bull; ${moduleLabel}</p>
           </div>
         </td>
       </tr>
@@ -660,29 +903,33 @@ export async function sendFeedbackSurveyEmail(params: {
       <!-- Greeting -->
       <tr>
         <td style="padding:24px 40px 0;">
-          ${greetingParagraph}
+          <div style="background:#f7fbff;border:1px solid #d7e8fa;border-radius:12px;padding:18px 20px;">
+            <p style="margin:0 0 10px;color:#1d5fba;font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;">A quick note from Si-Ware</p>
+            ${greetingParagraph}
+          </div>
         </td>
       </tr>
 
       <!-- Star Rating Visual -->
       <tr>
         <td style="padding:28px 40px 0;">
-          <p style="margin:0 0 16px;font-size:15px;font-weight:600;color:#1e293b;text-align:center;">How would you rate this service?</p>
+          <p style="margin:0 0 8px;font-size:18px;font-weight:700;color:#102a4c;text-align:center;">How was your experience?</p>
+          <p style="margin:0 0 15px;font-size:13px;color:#607d9f;text-align:center;">Select a rating to send it instantly — no sign-in required.</p>
           <table width="100%" cellpadding="0" cellspacing="0">
             ${ratingRows.map((r) => `
             <tr>
               <td style="padding:6px 0;">
                 <a href="${surveyUrl}&rating=${r.stars}" style="display:block;text-decoration:none;">
-                  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;transition:all 0.2s;">
+                  <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #d8e5f3;border-left:4px solid ${r.color};border-radius:10px;overflow:hidden;box-shadow:0 2px 5px rgba(18,60,110,0.04);">
                     <tr>
                       <td style="padding:12px 16px;width:40px;text-align:center;">
-                        <span style="font-size:20px;font-weight:700;color:${r.color};">${r.stars}</span>
+                        <span style="display:inline-block;min-width:24px;padding:3px 0;border-radius:12px;background:#f4f8fd;font-size:14px;font-weight:700;color:${r.color};">${r.stars}</span>
                       </td>
                       <td style="padding:12px 8px;">
                         ${stars(r.stars)}
                       </td>
                       <td style="padding:12px 16px;text-align:right;">
-                        <span style="font-size:14px;font-weight:600;color:${r.color};">${r.label}</span>
+                        <span style="font-size:13px;font-weight:700;color:${r.color};">${r.label}</span>
                       </td>
                     </tr>
                   </table>
@@ -696,24 +943,24 @@ export async function sendFeedbackSurveyEmail(params: {
       <!-- CTA Button -->
       <tr>
         <td style="padding:28px 40px 0;text-align:center;">
-          <a href="${surveyUrl}" style="display:inline-block;background:#059669;color:#ffffff;font-size:15px;font-weight:600;text-decoration:none;padding:14px 36px;border-radius:8px;letter-spacing:0.3px;">
-            &#9733; Submit My Feedback
+          <a href="${surveyUrl}" style="display:inline-block;background:linear-gradient(135deg,#2563eb,#1854a5);color:#ffffff;font-size:15px;font-weight:700;text-decoration:none;padding:14px 34px;border-radius:9px;letter-spacing:0.2px;box-shadow:0 6px 14px rgba(37,99,235,0.25);">
+            Share detailed feedback
           </a>
-          <p style="margin:12px 0 0;font-size:12px;color:#9ca3af;">Or click a star rating above to submit directly</p>
+          <p style="margin:12px 0 0;font-size:12px;color:#7185a0;">Or select one of the ratings above to submit it directly.</p>
         </td>
       </tr>
 
       <!-- Comment Section -->
       <tr>
         <td style="padding:20px 40px 0;">
-          <div style="border:1px solid #e2e8f0;border-radius:8px;padding:20px;background:#f8fafc;">
-            <p style="margin:0 0 10px;font-size:14px;font-weight:600;color:#1e293b;">💬 Add your comments (optional)</p>
-            <div style="background:#ffffff;border:1px solid #d1d5db;border-radius:6px;padding:12px;min-height:72px;">
-              <p style="margin:0;font-size:13px;color:#9ca3af;font-style:italic;">Click "Submit My Feedback" above to open the full survey and add detailed comments.</p>
+          <div style="border:1px solid #d8e5f3;border-radius:10px;padding:18px 20px;background:#f7fbff;">
+            <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#163d70;">Add an optional comment</p>
+            <div style="background:#ffffff;border:1px solid #d8e5f3;border-radius:7px;padding:12px;min-height:72px;">
+              <p style="margin:0;font-size:13px;color:#607d9f;font-style:italic;">Open the full survey to add detailed comments, suggestions, or recognition for the team.</p>
             </div>
             <div style="margin-top:12px;text-align:right;">
-              <a href="${surveyUrl}" style="display:inline-block;background:#1e293b;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;padding:9px 22px;border-radius:6px;">
-                Open Full Survey →
+              <a href="${surveyUrl}" style="display:inline-block;background:#163d70;color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;padding:9px 22px;border-radius:7px;">
+                Open full survey &rarr;
               </a>
             </div>
           </div>
@@ -722,10 +969,10 @@ export async function sendFeedbackSurveyEmail(params: {
 
       <!-- Footer -->
       <tr>
-        <td style="padding:28px 40px 32px;border-top:1px solid #f1f5f9;margin-top:28px;">
-          <p style="margin:0;font-size:12px;color:#9ca3af;text-align:center;line-height:1.6;">
+        <td style="padding:25px 40px 30px;border-top:1px solid #edf3f9;margin-top:26px;">
+          <p style="margin:0;font-size:12px;color:#7a91ac;text-align:center;line-height:1.6;">
             This survey was sent because your request <strong>${params.requestId}</strong> was completed.<br>
-            Si-Ware Systems &bull; Admin Portal
+            Si-Ware Systems &bull; ${functionLabel}
           </p>
         </td>
       </tr>
@@ -738,10 +985,11 @@ export async function sendFeedbackSurveyEmail(params: {
 
   const surveyLogoBuffer = getLogoBuffer()
   await sendMailWithRetry(transporter, {
-    from: resolveFromAddress("Si-Ware Admin Helpdesk"),
+    from: resolveFromAddress(`Si-Ware ${functionLabel}`, emailFn),
     to: params.requesterEmail,
     subject,
     html,
+    headers: { "X-ARP-Request-ID": params.requestId },
     ...(surveyLogoBuffer ? {
       attachments: [{
         filename: "siware-logo.png",
@@ -786,7 +1034,7 @@ export async function sendPurchaseApprovalEmail(params: {
 }) {
   const transporter = createTransporter()
   const baseUrl = getBaseUrl()
-  const requestUrl = `${baseUrl}/requests/${params.requestId}`
+  const requestUrl = `${baseUrl}${requestDetailPathForModule("purchase", params.requestId)}`
   const logoBuffer = getLogoBuffer()
 
   const subject = `Approval needed: ${params.requestTitle} — ${params.requestId}`
@@ -927,7 +1175,7 @@ export async function sendShippingApprovalEmail(params: {
 }) {
   const transporter = createTransporter()
   const baseUrl = getBaseUrl()
-  const requestUrl = `${baseUrl}/requests/${params.requestId}`
+  const requestUrl = `${baseUrl}${requestDetailPathForModule("shipping", params.requestId)}`
   const logoBuffer = getLogoBuffer()
 
   const subject = `Approval needed: ${params.requestTitle} — ${params.requestId}`
@@ -1069,7 +1317,7 @@ export async function sendTravelApprovalEmail(params: {
 }) {
   const transporter = createTransporter()
   const baseUrl = getBaseUrl()
-  const requestUrl = `${baseUrl}/requests/${params.requestId}`
+  const requestUrl = `${baseUrl}${requestDetailPathForModule("travel", params.requestId)}`
   const logoBuffer = getLogoBuffer()
 
   const subject = `Approval needed: ${params.requestTitle} — ${params.requestId}`
@@ -1198,6 +1446,411 @@ export async function sendTravelApprovalEmail(params: {
 }
 
 /**
+ * sendReimbursementApprovalEmail
+ *
+ * Fired when a Finance Reimbursement request transitions to "Awaiting
+ * Approval" status. Goes To: the selected Direct Manager (Cc: requester +
+ * Finance Team + helpdesk). Contains the expense details plus two one-shot
+ * signed buttons — Approve and Reject.
+ */
+export async function sendReimbursementApprovalEmail(params: {
+  to: string
+  cc?: string[]
+  managerName?: string
+  requestId: string
+  requestTitle: string
+  amount?: number
+  currency?: string
+  totalsByCurrency?: Record<string, number>
+  expenseRows?: Array<Record<string, any>>
+  costCenter?: string
+  requesterName?: string
+  requesterEmail?: string
+  approveUrl: string
+  rejectUrl: string
+}) {
+  const transporter = createTransporter("finance")
+  const baseUrl = getBaseUrl()
+  const requestUrl = `${baseUrl}${requestDetailPathForModule("finance_reimbursement", params.requestId)}`
+  const logoBuffer = getLogoBuffer()
+
+  const subject = `Approval needed: ${params.requestTitle} — ${params.requestId}`
+
+  const row = (label: string, value?: string | number | null) => {
+    const v = value == null || value === "" ? "—" : String(value)
+    return `
+      <tr>
+        <td style="padding:8px 14px;color:#475569;font-size:12px;border-bottom:1px solid #e2e8f0;width:180px;vertical-align:top;">${escapeHtml(label)}</td>
+        <td style="padding:8px 14px;color:#0f172a;font-size:13px;border-bottom:1px solid #e2e8f0;vertical-align:top;">${escapeHtml(v)}</td>
+      </tr>`
+  }
+
+  const currencyTotals = Object.entries(params.totalsByCurrency ?? {})
+    .filter(([, amount]) => Number(amount) > 0)
+    .map(([currency, amount]) => `${Number(amount).toLocaleString()} ${currency}`)
+  const amountDisplay = currencyTotals.length > 0
+    ? currencyTotals.join(" · ")
+    : typeof params.amount === "number"
+      ? `${params.amount.toLocaleString()} ${params.currency ?? ""}`.trim()
+      : "—"
+
+  const detailsTable = `
+      <table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;background:#f8fafc;">
+        ${row("Requested by", params.requesterName)}
+        ${row("Requester email", params.requesterEmail)}
+        ${row("Amount", amountDisplay)}
+        ${row("Cost center", params.costCenter)}
+      </table>`
+  const lineItemsTable = financeLineItemsTable(
+    ["Description", "Cost center", "Invoice", "Refund"],
+    (params.expenseRows ?? []).map((item) => [item.description || item.otherDescription || "—", item.costCenter || "—", money(item.invoiceAmount, item.invoiceCurrency), money(item.refundAmount, item.refundCurrency)]),
+    params.totalsByCurrency,
+  )
+
+  const wrapper = (body: string) => `<!doctype html>
+<html><body style="margin:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#0f172a;">
+  <div style="max-width:640px;margin:0 auto;padding:32px 16px;">
+    ${logoBuffer ? `<div style="text-align:center;margin-bottom:24px;"><img src="cid:siware-logo" alt="Si-Ware" style="height:36px;"></div>` : ""}
+    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,.04);">
+      <div style="background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;padding:24px 28px;">
+        <p style="margin:0;font-size:11px;opacity:.85;text-transform:uppercase;letter-spacing:1px;">Reimbursement Approval Request</p>
+        <h1 style="margin:6px 0 0;font-size:22px;font-weight:600;">${escapeHtml(params.requestTitle)}</h1>
+        <p style="margin:8px 0 0;font-size:13px;opacity:.9;">${escapeHtml(params.requestId)}</p>
+      </div>
+      ${body}
+    </div>
+    <p style="text-align:center;margin:18px 0 0;font-size:12px;color:#94a3b8;">Si-Ware Systems Finance Team &nbsp;·&nbsp; ap@si-ware.com</p>
+  </div>
+</body></html>`
+
+  // Manager email — has Approve / Reject action buttons
+  const managerHtml = wrapper(`
+      <div style="padding:24px 28px 8px;">
+        <p style="margin:0 0 8px;font-size:14px;color:#334155;">${params.managerName ? `Hi ${escapeHtml(params.managerName)}, a` : "A"} reimbursement request requires your approval. Please review the details below and click <strong>Approve</strong> or <strong>Reject</strong>.</p>
+      </div>
+      ${detailsTable}
+      ${lineItemsTable}
+      <div style="padding:28px;text-align:center;background:#fff;">
+        <a href="${params.approveUrl}" style="display:inline-block;background:#10b981;color:#fff;font-weight:600;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:14px;margin:6px 8px;">Approve</a>
+        <a href="${params.rejectUrl}"  style="display:inline-block;background:#ef4444;color:#fff;font-weight:600;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:14px;margin:6px 8px;">Reject</a>
+        <p style="margin:18px 0 0;font-size:12px;color:#64748b;">Or <a href="${requestUrl}" style="color:#2563eb;">open the request in the portal</a> to take action there.</p>
+        <p style="margin:8px 0 0;font-size:11px;color:#94a3b8;">These buttons are single-use links; they stop working once a decision is recorded or the request status changes.</p>
+      </div>`)
+
+  // CC email — read-only copy, no action buttons
+  const ccHtml = wrapper(`
+      <div style="padding:24px 28px 8px;">
+        <p style="margin:0 0 8px;font-size:14px;color:#334155;">A reimbursement request is <strong>awaiting approval</strong> from the Direct Manager. This is an informational copy — no action is required from you.</p>
+      </div>
+      ${detailsTable}
+      ${lineItemsTable}
+      <div style="padding:20px 28px;text-align:center;background:#fff;">
+        <a href="${requestUrl}" style="display:inline-block;background:#2563eb;color:#fff;font-weight:600;padding:10px 28px;border-radius:8px;text-decoration:none;font-size:14px;">View Request in Portal</a>
+      </div>`)
+
+  const attachments = logoBuffer ? [{
+    filename: "siware-logo.png",
+    content: logoBuffer,
+    cid: "siware-logo",
+    contentType: "image/png",
+  }] : []
+
+  await sendMailWithRetry(transporter, {
+    from: resolveFromAddress("Si-Ware Finance Team", "finance"),
+    to: params.to,
+    subject,
+    html: managerHtml,
+    attachments,
+  })
+
+  if (params.cc && params.cc.length > 0) {
+    await sendMailWithRetry(transporter, {
+      from: resolveFromAddress("Si-Ware Finance Team", "finance"),
+      to: params.cc,
+      subject: `[CC] ${subject}`,
+      html: ccHtml,
+      attachments,
+    })
+  }
+}
+
+/**
+ * Send the Travel Reimbursement approval-request email to the trip's
+ * Authorized Manager (with one-click Approve / Reject buttons), and a
+ * read-only copy to CC recipients (requester, Finance Team + helpdesk).
+ * Same shape as `sendReimbursementApprovalEmail`, but for the Authorized
+ * Manager + travel-context fields instead of Direct Manager + expense date.
+ */
+export async function sendTravelReimbursementApprovalEmail(params: {
+  to: string
+  cc?: string[]
+  managerName?: string
+  requestId: string
+  requestTitle: string
+  amount?: number
+  currency?: string
+  totalsByCurrency?: Record<string, number>
+  expenseRows?: Array<Record<string, any>>
+  costCenter?: string
+  requesterName?: string
+  requesterEmail?: string
+  approveUrl: string
+  rejectUrl: string
+}) {
+  const transporter = createTransporter("finance")
+  const baseUrl = getBaseUrl()
+  const requestUrl = `${baseUrl}${requestDetailPathForModule("finance_travel_reimbursement", params.requestId)}`
+  const logoBuffer = getLogoBuffer()
+
+  const subject = `Approval needed: ${params.requestTitle} — ${params.requestId}`
+
+  const row = (label: string, value?: string | number | null) => {
+    const v = value == null || value === "" ? "—" : String(value)
+    return `
+      <tr>
+        <td style="padding:8px 14px;color:#475569;font-size:12px;border-bottom:1px solid #e2e8f0;width:180px;vertical-align:top;">${escapeHtml(label)}</td>
+        <td style="padding:8px 14px;color:#0f172a;font-size:13px;border-bottom:1px solid #e2e8f0;vertical-align:top;">${escapeHtml(v)}</td>
+      </tr>`
+  }
+
+  const currencyTotals = Object.entries(params.totalsByCurrency ?? {})
+    .filter(([, amount]) => Number(amount) > 0)
+    .map(([currency, amount]) => `${Number(amount).toLocaleString()} ${currency}`)
+  const amountDisplay = currencyTotals.length > 0
+    ? currencyTotals.join(" · ")
+    : typeof params.amount === "number"
+      ? `${params.amount.toLocaleString()} ${params.currency ?? ""}`.trim()
+      : "—"
+
+  const detailsTable = `
+      <table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;background:#f8fafc;">
+        ${row("Requested by", params.requesterName)}
+        ${row("Requester email", params.requesterEmail)}
+        ${row("Amount", amountDisplay)}
+        ${row("Cost center", params.costCenter)}
+      </table>`
+  const travelLineItems = (params.expenseRows ?? []).map((item) => {
+    const legacy = legacyTravelRowAmount(item)
+    const invoice = item.invoiceAmount !== undefined && item.invoiceAmount !== null
+      ? { amount: Number(item.invoiceAmount), currency: item.invoiceCurrency }
+      : legacy
+    const refund = item.refundAmount !== undefined && item.refundAmount !== null
+      ? { amount: Number(item.refundAmount), currency: item.refundCurrency }
+      : legacy
+    return { item, invoice, refund }
+  })
+  const normalizedRefundTotals = travelLineItems.reduce<Record<string, number>>((totals, { refund }) => {
+    if (refund && Number.isFinite(refund.amount)) totals[refund.currency] = (totals[refund.currency] ?? 0) + refund.amount
+    return totals
+  }, {})
+  const lineItemsTable = financeLineItemsTable(
+    ["Description", "Invoice", "Refund"],
+    travelLineItems.map(({ item, invoice, refund }) => {
+      return [
+        item.description === "Others" ? item.otherDescription || "Others" : item.description || "—",
+        invoice ? money(invoice.amount, invoice.currency) : "—",
+        refund ? money(refund.amount, refund.currency) : "—",
+      ]
+    }),
+    normalizedRefundTotals,
+  )
+
+  const wrapper = (body: string) => `<!doctype html>
+<html><body style="margin:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#0f172a;">
+  <div style="max-width:640px;margin:0 auto;padding:32px 16px;">
+    ${logoBuffer ? `<div style="text-align:center;margin-bottom:24px;"><img src="cid:siware-logo" alt="Si-Ware" style="height:36px;"></div>` : ""}
+    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,.04);">
+      <div style="background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;padding:24px 28px;">
+        <p style="margin:0;font-size:11px;opacity:.85;text-transform:uppercase;letter-spacing:1px;">Travel Reimbursement Approval Request</p>
+        <h1 style="margin:6px 0 0;font-size:22px;font-weight:600;">${escapeHtml(params.requestTitle)}</h1>
+        <p style="margin:8px 0 0;font-size:13px;opacity:.9;">${escapeHtml(params.requestId)}</p>
+      </div>
+      ${body}
+    </div>
+    <p style="text-align:center;margin:18px 0 0;font-size:12px;color:#94a3b8;">Si-Ware Systems Finance Team &nbsp;·&nbsp; ap@si-ware.com</p>
+  </div>
+</body></html>`
+
+  // Manager email — has Approve / Reject action buttons
+  const managerHtml = wrapper(`
+      <div style="padding:24px 28px 8px;">
+        <p style="margin:0 0 8px;font-size:14px;color:#334155;">${params.managerName ? `Hi ${escapeHtml(params.managerName)}, a` : "A"} travel reimbursement request requires your approval. Please review the details below and click <strong>Approve</strong> or <strong>Reject</strong>.</p>
+      </div>
+      ${detailsTable}
+      ${lineItemsTable}
+      <div style="padding:28px;text-align:center;background:#fff;">
+        <a href="${params.approveUrl}" style="display:inline-block;background:#10b981;color:#fff;font-weight:600;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:14px;margin:6px 8px;">Approve</a>
+        <a href="${params.rejectUrl}"  style="display:inline-block;background:#ef4444;color:#fff;font-weight:600;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:14px;margin:6px 8px;">Reject</a>
+        <p style="margin:18px 0 0;font-size:12px;color:#64748b;">Or <a href="${requestUrl}" style="color:#2563eb;">open the request in the portal</a> to take action there.</p>
+        <p style="margin:8px 0 0;font-size:11px;color:#94a3b8;">These buttons are single-use links; they stop working once a decision is recorded or the request status changes.</p>
+      </div>`)
+
+  // CC email — read-only copy, no action buttons
+  const ccHtml = wrapper(`
+      <div style="padding:24px 28px 8px;">
+        <p style="margin:0 0 8px;font-size:14px;color:#334155;">A travel reimbursement request is <strong>awaiting approval</strong> from the Authorized Manager. This is an informational copy — no action is required from you.</p>
+      </div>
+      ${detailsTable}
+      ${lineItemsTable}
+      <div style="padding:20px 28px;text-align:center;background:#fff;">
+        <a href="${requestUrl}" style="display:inline-block;background:#2563eb;color:#fff;font-weight:600;padding:10px 28px;border-radius:8px;text-decoration:none;font-size:14px;">View Request in Portal</a>
+      </div>`)
+
+  const attachments = logoBuffer ? [{
+    filename: "siware-logo.png",
+    content: logoBuffer,
+    cid: "siware-logo",
+    contentType: "image/png",
+  }] : []
+
+  await sendMailWithRetry(transporter, {
+    from: resolveFromAddress("Si-Ware Finance Team", "finance"),
+    to: params.to,
+    subject,
+    html: managerHtml,
+    attachments,
+  })
+
+  if (params.cc && params.cc.length > 0) {
+    await sendMailWithRetry(transporter, {
+      from: resolveFromAddress("Si-Ware Finance Team", "finance"),
+      to: params.cc,
+      subject: `[CC] ${subject}`,
+      html: ccHtml,
+      attachments,
+    })
+  }
+}
+
+/**
+ * Send the Pre Paid Invoice approval-request email to the Finance-Team-
+ * chosen approver (with one-click Approve / Reject buttons), and a
+ * read-only copy to CC recipients. Unlike the other Finance approval
+ * emails, the recipient here isn't sourced from Company Data — Finance can
+ * point this at any portal user or a free-typed email address.
+ */
+export async function sendInvoicePaymentApprovalEmail(params: {
+  to: string
+  cc?: string[]
+  managerName?: string
+  requestId: string
+  requestTitle: string
+  supplier?: string
+  poNumbers?: string[]
+  amount?: number
+  currency?: string
+  paymentMethod?: string
+  invoiceRows?: Array<Record<string, any>>
+  totalsByCurrency?: Record<string, number>
+  requesterName?: string
+  requesterEmail?: string
+  approveUrl: string
+  rejectUrl: string
+}) {
+  const transporter = createTransporter("finance")
+  const baseUrl = getBaseUrl()
+  const requestUrl = `${baseUrl}${requestDetailPathForModule("finance_invoice_payment", params.requestId)}`
+  const logoBuffer = getLogoBuffer()
+
+  const subject = `Approval needed: ${params.requestTitle} — ${params.requestId}`
+
+  const row = (label: string, value?: string | number | null) => {
+    const v = value == null || value === "" ? "—" : String(value)
+    return `
+      <tr>
+        <td style="padding:8px 14px;color:#475569;font-size:12px;border-bottom:1px solid #e2e8f0;width:180px;vertical-align:top;">${escapeHtml(label)}</td>
+        <td style="padding:8px 14px;color:#0f172a;font-size:13px;border-bottom:1px solid #e2e8f0;vertical-align:top;">${escapeHtml(v)}</td>
+      </tr>`
+  }
+
+  const amountDisplay = typeof params.amount === "number"
+    ? `${params.amount.toLocaleString()} ${params.currency ?? ""}`.trim()
+    : "—"
+  const poDisplay = params.poNumbers && params.poNumbers.length > 0 ? params.poNumbers.join(", ") : undefined
+
+  const detailsTable = `
+      <table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;background:#f8fafc;">
+        ${row("Requested by", params.requesterName)}
+        ${row("Requester email", params.requesterEmail)}
+        ${row("Supplier", params.supplier)}
+        ${row("PO number(s)", poDisplay)}
+        ${row("Amount", amountDisplay)}
+        ${row("Method", params.paymentMethod)}
+      </table>`
+  const lineItemsTable = financeLineItemsTable(
+    ["Supplier", "PO / contract", "Amount", "Method"],
+    (params.invoiceRows ?? []).map((item) => [item.supplier || item.supplierName || "—", item.poNumber || item.otherDescription || "—", money(item.amount, item.currency), item.paymentMethod || "—"]),
+    params.totalsByCurrency,
+  )
+
+  const wrapper = (body: string) => `<!doctype html>
+<html><body style="margin:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#0f172a;">
+  <div style="max-width:640px;margin:0 auto;padding:32px 16px;">
+    ${logoBuffer ? `<div style="text-align:center;margin-bottom:24px;"><img src="cid:siware-logo" alt="Si-Ware" style="height:36px;"></div>` : ""}
+    <div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;box-shadow:0 4px 12px rgba(0,0,0,.04);">
+      <div style="background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;padding:24px 28px;">
+        <p style="margin:0;font-size:11px;opacity:.85;text-transform:uppercase;letter-spacing:1px;">Pre Paid Invoice Approval Request</p>
+        <h1 style="margin:6px 0 0;font-size:22px;font-weight:600;">${escapeHtml(params.requestTitle)}</h1>
+        <p style="margin:8px 0 0;font-size:13px;opacity:.9;">${escapeHtml(params.requestId)}</p>
+      </div>
+      ${body}
+    </div>
+    <p style="text-align:center;margin:18px 0 0;font-size:12px;color:#94a3b8;">Si-Ware Systems Finance Team &nbsp;·&nbsp; ap@si-ware.com</p>
+  </div>
+</body></html>`
+
+  // Manager email — has Approve / Reject action buttons
+  const managerHtml = wrapper(`
+      <div style="padding:24px 28px 8px;">
+        <p style="margin:0 0 8px;font-size:14px;color:#334155;">${params.managerName ? `Hi ${escapeHtml(params.managerName)}, a` : "A"} pre paid vendor invoice requires your approval. Please review the details below and click <strong>Approve</strong> or <strong>Reject</strong>.</p>
+      </div>
+      ${detailsTable}
+      ${lineItemsTable}
+      <div style="padding:28px;text-align:center;background:#fff;">
+        <a href="${params.approveUrl}" style="display:inline-block;background:#10b981;color:#fff;font-weight:600;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:14px;margin:6px 8px;">Approve</a>
+        <a href="${params.rejectUrl}"  style="display:inline-block;background:#ef4444;color:#fff;font-weight:600;padding:12px 32px;border-radius:8px;text-decoration:none;font-size:14px;margin:6px 8px;">Reject</a>
+        <p style="margin:18px 0 0;font-size:12px;color:#64748b;">Or <a href="${requestUrl}" style="color:#2563eb;">open the request in the portal</a> to take action there.</p>
+        <p style="margin:8px 0 0;font-size:11px;color:#94a3b8;">These buttons are single-use links; they stop working once a decision is recorded or the request status changes.</p>
+      </div>`)
+
+  // CC email — read-only copy, no action buttons
+  const ccHtml = wrapper(`
+      <div style="padding:24px 28px 8px;">
+        <p style="margin:0 0 8px;font-size:14px;color:#334155;">A pre paid vendor invoice request is <strong>awaiting approval</strong>. This is an informational copy — no action is required from you.</p>
+      </div>
+      ${detailsTable}
+      ${lineItemsTable}
+      <div style="padding:20px 28px;text-align:center;background:#fff;">
+        <a href="${requestUrl}" style="display:inline-block;background:#2563eb;color:#fff;font-weight:600;padding:10px 28px;border-radius:8px;text-decoration:none;font-size:14px;">View Request in Portal</a>
+      </div>`)
+
+  const attachments = logoBuffer ? [{
+    filename: "siware-logo.png",
+    content: logoBuffer,
+    cid: "siware-logo",
+    contentType: "image/png",
+  }] : []
+
+  await sendMailWithRetry(transporter, {
+    from: resolveFromAddress("Si-Ware Finance Team", "finance"),
+    to: params.to,
+    subject,
+    html: managerHtml,
+    attachments,
+  })
+
+  if (params.cc && params.cc.length > 0) {
+    await sendMailWithRetry(transporter, {
+      from: resolveFromAddress("Si-Ware Finance Team", "finance"),
+      to: params.cc,
+      subject: `[CC] ${subject}`,
+      html: ccHtml,
+      attachments,
+    })
+  }
+}
+
+/**
  * Send feedback status change notification email
  * Notifies the feedback submitter when admin updates feedback status
  */
@@ -1206,14 +1859,15 @@ export async function sendFeedbackStatusChangeEmail(
   newStatus: string,
   updatedBy: string
 ) {
-  const transporter = getTransporter()
+  const transporter = createTransporter()
+  const logoBuffer = getLogoBuffer()
 
   const statusDisplay = newStatus
     .split("_")
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ")
 
-  const html = `
+  const legacyHtml = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
       <div style="background: linear-gradient(135deg, #14b8a6 0%, #0d9488 100%); color: white; padding: 20px; text-align: center; border-radius: 8px 8px 0 0;">
         <h1 style="margin: 0; font-size: 24px;">Feedback Status Updated</h1>
@@ -1240,7 +1894,7 @@ export async function sendFeedbackStatusChangeEmail(
         </div>
 
         <p style="color: #374151; font-size: 14px; margin: 20px 0 0 0;">
-          <a href="${process.env.NEXTAUTH_URL || "http://localhost:3003"}/system/notices" style="color: #14b8a6; text-decoration: none; font-weight: bold;">
+          <a href="${process.env.NEXTAUTH_URL || "http://localhost:3003"}/admin/portal-feedback" style="color: #14b8a6; text-decoration: none; font-weight: bold;">
             View Feedback in Portal →
           </a>
         </p>
@@ -1252,10 +1906,41 @@ export async function sendFeedbackStatusChangeEmail(
     </div>
   `
 
+  const html = formalEmailShell({
+    eyebrow: "Si-Ware Portal · Administration Team",
+    title: "Feedback status updated",
+    reference: `New status: ${statusDisplay}`,
+    footer: "Si-Ware Systems · Administration Team",
+    hasLogo: Boolean(logoBuffer),
+    body: `<div style="padding:28px 40px 32px;color:#334155;font-size:14px;line-height:1.65;">
+      <p style="margin:0 0 14px;">Hello ${escapeHtml(feedback.userName)},</p>
+      <p style="margin:0 0 20px;">Your feedback has been reviewed and updated by <strong>${escapeHtml(updatedBy)}</strong>.</p>
+      <div style="background:#f7fbff;border:1px solid #d7e8fa;border-left:4px solid #2563eb;border-radius:10px;padding:16px 18px;">
+        <p style="margin:0 0 7px;color:#52739b;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;">Feedback</p>
+        <p style="margin:0 0 7px;color:#102a4c;font-size:16px;font-weight:700;">${escapeHtml(feedback.title)}</p>
+        <p style="margin:0;color:#526b88;font-size:13px;line-height:1.55;">${escapeHtml(feedback.comment.substring(0, 200))}${feedback.comment.length > 200 ? "..." : ""}</p>
+      </div>
+      <div style="margin-top:22px;text-align:center;"><a href="${getBaseUrl()}/admin/portal-feedback" style="display:inline-block;background:#2563eb;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:8px;">View feedback in the portal</a></div>
+    </div>`,
+  })
+
   await sendMailWithRetry(transporter, {
     from: resolveFromAddress("Si-Ware Admin Helpdesk"),
     to: feedback.userEmail,
     subject: `Feedback Status Updated: ${statusDisplay}`,
     html,
+    ...(logoBuffer ? {
+      attachments: [{ filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png" }],
+    } : {}),
   })
+}
+
+/** Contract-renewal notices always use the configured People Team mailbox. */
+export async function sendContractRenewalEmail(params: { to: string; cc: string[]; employeeName: string; employeeId?: string; title?: string; department?: string; startDate?: string; lastRenewalDate?: string; contractEnd: string; daysRemaining: number; noticeLabel: string; cycleId: string }) {
+  const transporter = createTransporter("hr")
+  const logoBuffer = getLogoBuffer()
+  const url = `${getBaseUrl()}/departments/hr/contract-renewals/${encodeURIComponent(params.cycleId)}`
+  const detail = [["Employee", params.employeeName], ["Employee ID", params.employeeId || "—"], ["Title", params.title || "—"], ["Department", params.department || "—"], ["Start date", params.startDate || "—"], ["Last renewal", params.lastRenewalDate || "—"], ["Contract end", params.contractEnd], ["Days remaining", String(params.daysRemaining)]].map(([name, value]) => `<tr><td style="padding:7px 0;color:#64748b;width:42%;">${escapeHtml(name)}</td><td style="padding:7px 0;font-weight:600;">${escapeHtml(value)}</td></tr>`).join("")
+  const html = formalEmailShell({ eyebrow: "Si-Ware Portal · People Team", title: "Contract renewal decision required", reference: `${params.noticeLabel} notice`, footer: "Si-Ware Systems · People Team", hasLogo: Boolean(logoBuffer), body: `<div style="padding:28px 40px 32px;color:#334155;font-size:14px;line-height:1.6;"><p>Hello,</p><p>Please confirm whether this employee's annual contract should be renewed.</p><table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">${detail}</table><p style="text-align:center;margin:26px 0 0;"><a href="${url}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:700;">Open renewal decision</a></p></div>` })
+  await sendMailWithRetry(transporter, { from: resolveFromAddress("Si-Ware - People Team Portal", "hr"), to: params.to, cc: params.cc.join(",") || undefined, subject: `[Action required] Contract renewal – ${params.employeeName} – ends ${params.contractEnd}`, text: `Contract renewal decision required for ${params.employeeName}. Contract ends ${params.contractEnd}. Open ${url}`, html, ...(logoBuffer ? { attachments: [{ filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png" }] } : {}) })
 }

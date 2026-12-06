@@ -15,7 +15,6 @@ export type AnnouncementMessage = {
   subject: string
   body: string
   signature: string
-  signatureLogo?: string
   to: string[]
   cc: string[]
   includeAllCompany: boolean
@@ -39,7 +38,6 @@ export type AnnouncementTemplate = {
   subject: string
   body: string
   signature: string
-  signatureLogo?: string
   to: string[]
   cc: string[]
   includeAllCompany: boolean
@@ -111,10 +109,10 @@ export function readAnnouncementStore(): AnnouncementStoreData {
     ensureStore()
     const parsed = JSON.parse(fs.readFileSync(STORE_PATH, "utf-8"))
     return {
-      sent: Array.isArray(parsed?.sent) ? parsed.sent.map(normalizeMessage) : [],
-      drafts: Array.isArray(parsed?.drafts) ? parsed.drafts.map(normalizeMessage) : [],
+      sent: Array.isArray(parsed?.sent) ? parsed.sent.filter(isAdministrationRecord).map(normalizeMessage) : [],
+      drafts: Array.isArray(parsed?.drafts) ? parsed.drafts.filter(isAdministrationRecord).map(normalizeMessage) : [],
       templates: Array.isArray(parsed?.templates) && parsed.templates.length > 0
-        ? parsed.templates.map(normalizeTemplate)
+        ? parsed.templates.filter(isAdministrationRecord).map(normalizeTemplate)
         : DEFAULT_DATA.templates,
     }
   } catch {
@@ -128,10 +126,10 @@ export function writeAnnouncementStore(data: AnnouncementStoreData) {
 }
 
 function normalizeMessage<T extends Partial<AnnouncementMessage>>(message: T): T & AnnouncementMessage {
+  const { owner: _retiredOwner, ...record } = message as T & { owner?: unknown }
   return {
-    ...message,
+    ...record,
     signature: typeof message.signature === "string" ? message.signature : DEFAULT_ANNOUNCEMENT_SIGNATURE,
-    signatureLogo: typeof message.signatureLogo === "string" ? message.signatureLogo : undefined,
     to: Array.isArray(message.to) ? message.to : [],
     cc: Array.isArray(message.cc) ? message.cc : [],
     includeAllCompany: Boolean(message.includeAllCompany),
@@ -140,13 +138,14 @@ function normalizeMessage<T extends Partial<AnnouncementMessage>>(message: T): T
 }
 
 function normalizeTemplate(template: Partial<AnnouncementTemplate>): AnnouncementTemplate {
+  const { owner: _retiredOwner, ...record } = template as Partial<AnnouncementTemplate> & { owner?: unknown }
   return {
+    ...record,
     id: template.id ?? `tpl-${Date.now()}`,
     name: template.name ?? "Untitled Template",
     subject: template.subject ?? "",
     body: template.body ?? "",
     signature: typeof template.signature === "string" ? template.signature : DEFAULT_ANNOUNCEMENT_SIGNATURE,
-    signatureLogo: typeof template.signatureLogo === "string" ? template.signatureLogo : undefined,
     to: Array.isArray(template.to) ? template.to : ["eg.team@si-ware.com"],
     cc: Array.isArray(template.cc) ? template.cc : [],
     includeAllCompany: Boolean(template.includeAllCompany),
@@ -163,6 +162,10 @@ function normalizeTemplate(template: Partial<AnnouncementTemplate>): Announcemen
     createdAt: template.createdAt ?? new Date().toISOString(),
     updatedAt: template.updatedAt ?? new Date().toISOString(),
   }
+}
+
+function isAdministrationRecord(record: { owner?: unknown }): boolean {
+  return record.owner === undefined || record.owner === "admin"
 }
 
 export function saveAnnouncementDraft(draft: AnnouncementDraft): AnnouncementDraft {

@@ -5,6 +5,7 @@ import { commentsStore } from "@/lib/commentsStore"
 import { attachmentStore } from "@/lib/attachmentStore"
 import { downloadFile } from "@/lib/fileStorage"
 import { deleteFile } from "@/lib/fileStorage"
+import { canAccessRequest } from "@/lib/requestAccess"
 
 export const runtime = "nodejs"
 
@@ -30,6 +31,9 @@ export async function GET(
   }
 
   const { id, index } = await params
+  if (!canAccessRequest(session.user, id)) {
+    return NextResponse.json({ error: "Access restricted" }, { status: 403 })
+  }
 
   // ── 1. Try server-stored attachment first (new system) ──────────────────────
   const serverAtt = attachmentStore.getById(index)
@@ -166,10 +170,27 @@ function collectPayloadAttachments(payload: any): Array<{ id?: string; url: stri
   }
 
   // Travel named fields
-  for (const field of ["amanSticker", "passport", "hotelPhoto", "flightPhoto"]) {
+  for (const field of ["amanSticker", "passport", "hotelPhoto", "flightPhoto", "invitationLetter"]) {
     if (payload[field] && typeof payload[field] === "object" && payload[field].url) {
       result.push(payload[field])
     }
+  }
+
+  // HR Travel Letter named fields
+  for (const field of ["passportAttachment", "invitationLetterAttachment"]) {
+    if (payload[field] && typeof payload[field] === "object" && payload[field].url) {
+      result.push(payload[field])
+    }
+  }
+
+  // Finance named fields
+  for (const field of ["supportingDocument", "creditCardStatement", "reimbursementForm", "invoiceFile"]) {
+    if (payload[field] && typeof payload[field] === "object" && payload[field].url) {
+      result.push(payload[field])
+    }
+  }
+  if (Array.isArray(payload.visaDocumentAttachment)) {
+    result.push(...payload.visaDocumentAttachment.filter(Boolean))
   }
 
   if (Array.isArray(payload.additionalAttachments)) {

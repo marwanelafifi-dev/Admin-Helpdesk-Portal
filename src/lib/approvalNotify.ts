@@ -1,14 +1,28 @@
 import type { EngineRequest } from "@/services/engineService"
 import { readCompanyData } from "@/lib/companyDataServerStore"
-import { readUsers } from "@/lib/userStore"
 import { sendRequestUpdateEmail } from "@/lib/emailService"
 import { companyFromEmail } from "@/lib/company"
+import { functionForModule } from "@/lib/functionRegistry"
 
 const ADMIN_HELPDESK_EMAIL = "adminhelpdesk@si-ware.com"
+const FINANCE_AP_EMAIL = "ap@si-ware.com"
+const HR_EMAIL = "human.resources@si-ware.com"
+
+function functionMailbox(module: string) {
+  const owner = functionForModule(module)
+  if (owner === "finance") return FINANCE_AP_EMAIL
+  if (owner === "hr") return HR_EMAIL
+  return ADMIN_HELPDESK_EMAIL
+}
 
 /** Find the Direct Manager email for a Purchase / HR / Shipping request. */
 export function resolveRequestManagerEmail(request: EngineRequest): string | undefined {
   const payload = (request.payload ?? {}) as Record<string, any>
+
+  if (request.module === "finance_invoice_payment" && payload.poOrContract === "po") {
+    const approverEmail = typeof payload.approverEmail === "string" ? payload.approverEmail.trim().toLowerCase() : ""
+    return approverEmail || undefined
+  }
 
   // Shipping uses approvers.directManager.{name,email}
   const shippingMgrEmail = payload?.approvers?.directManager?.email
@@ -55,6 +69,10 @@ export function resolveRequestManagerEmail(request: EngineRequest): string | und
 export function resolveRequestManagerName(request: EngineRequest): string | undefined {
   const payload = (request.payload ?? {}) as Record<string, any>
 
+  if (request.module === "finance_invoice_payment" && payload.poOrContract === "po") {
+    return String(payload.approverName ?? payload.approverEmail ?? "").trim() || undefined
+  }
+
   // Shipping — name stored directly
   const shippingMgrName = payload?.approvers?.directManager?.name
   if (typeof shippingMgrName === "string" && shippingMgrName.trim()) return shippingMgrName.trim()
@@ -68,7 +86,7 @@ export function resolveRequestManagerName(request: EngineRequest): string | unde
   return undefined
 }
 
-/** Fan out a decision notification to the team, requester, helpdesk, and manager. */
+/** Fan out a decision notification according to the owning function's email policy. */
 export async function notifyDecision(params: {
   request: EngineRequest
   action: "approved" | "rejected"
@@ -76,19 +94,15 @@ export async function notifyDecision(params: {
   managerName?: string
   reason?: string
 }): Promise<void> {
-  const adminEmails = readUsers()
-    .filter((u) => u.active && u.role === "Administration Team")
-    .map((u) => u.email)
-    .filter(Boolean)
-
+  // Approval decisions use the function's shared operational mailbox. Team
+  // members receive in-app notifications, preventing duplicate email fan-out.
   const recipients = new Set<string>()
   const add = (e?: string) => {
     const t = (e ?? "").trim().toLowerCase()
     if (t) recipients.add(t)
   }
-  adminEmails.forEach(add)
   add(params.request.requesterEmail)
-  add(ADMIN_HELPDESK_EMAIL)
+  add(functionMailbox(params.request.module))
   if (params.managerEmail) add(params.managerEmail)
   const payloadCc = (params.request.payload as any)?.ccEmails
   if (Array.isArray(payloadCc)) payloadCc.forEach((e) => add(e))

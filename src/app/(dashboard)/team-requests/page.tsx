@@ -10,7 +10,7 @@ import { InlineStatusSelect } from "@/components/ui/InlineStatusSelect"
 import { getRequests, initializeMockData, type EngineRequest } from "@/services/engineService"
 import { getManagerEmail } from "@/lib/companyDataStore"
 import { companyFromEmail } from "@/lib/company"
-import { cn, fmtDate, fmtDateTime, normalizeSearchText, getSearchablePayloadText } from "@/lib/utils"
+import { cn, fmtDate, fmtDateTime, requestMatchesSearch } from "@/lib/utils"
 import { scopeRequestsByModuleAccess, type UserWithModuleAccess } from "@/lib/access"
 import { animationClasses } from "@/lib/animations"
 import { useCommentCounts } from "@/hooks/useCommentCounts"
@@ -20,6 +20,7 @@ import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { buildLabelDrivenMaps } from "@/lib/statusPalette"
+import { modulesVisibleToFunction, requestDetailPathForModule } from "@/lib/functionRegistry"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -158,7 +159,7 @@ function isDirectManagerOf(
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-export default function TeamRequestsPage() {
+export default function TeamRequestsPage({ moduleScope, detailSource = "team-requests" }: { moduleScope?: string[]; detailSource?: string }) {
   const { data: session } = useSession()
   const currentUserName  = session?.user?.name  ?? ""
   const currentUserEmail = (session?.user?.email ?? "").toLowerCase()
@@ -236,11 +237,21 @@ export default function TeamRequestsPage() {
       : <ChevronDown className="h-3 w-3 ml-1 shrink-0" />
   }
 
-  // All requests where the logged-in user is the selected Direct Manager
+  // Department wrappers pass their own function scope. The shared Admin page
+  // retains the Administration scope by default.
+  const visibleModules = useMemo(
+    () => moduleScope ?? modulesVisibleToFunction("admin"),
+    [moduleScope],
+  )
+
+  // All requests where the logged-in user is the selected Direct Manager.
   const teamRequests = useMemo(() => {
     if (!currentUserName && !currentUserEmail) return []
-    return requests.filter((r) => isDirectManagerOf(r, currentUserName, currentUserEmail))
-  }, [requests, currentUserName, currentUserEmail])
+    return requests.filter((r) =>
+      visibleModules.includes(r.module)
+      && isDirectManagerOf(r, currentUserName, currentUserEmail)
+    )
+  }, [requests, currentUserName, currentUserEmail, visibleModules])
 
   function updateRequestStatus(id: string, nextStatus: string) {
     setRequests((prev) =>
@@ -257,14 +268,7 @@ export default function TeamRequestsPage() {
       result = result.filter((r) => r.status === statusFilter)
     }
     if (moduleFilter !== "all") result = result.filter((r) => r.module === moduleFilter)
-    const q = normalizeSearchText(search)
-    if (q) result = result.filter((r) =>
-      normalizeSearchText(r.id).includes(q) ||
-      normalizeSearchText(r.title).includes(q) ||
-      normalizeSearchText(r.requesterName).includes(q) ||
-      normalizeSearchText(getSearchablePayloadText(r)).includes(q) ||
-      commentMatchIds.has(r.id)
-    )
+    if (search.trim()) result = result.filter((r) => requestMatchesSearch(r, search) || commentMatchIds.has(r.id))
     return result.sort((a, b) => {
       const av = String(a[sortKey as keyof EngineRequest] ?? "")
       const bv = String(b[sortKey as keyof EngineRequest] ?? "")
@@ -336,7 +340,7 @@ export default function TeamRequestsPage() {
             <div className="relative max-w-xs">
               <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Search by ID, title, requester, or comments..."
+                placeholder="Search all fields, emails, form details, or file names…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="pl-8 h-9"
@@ -356,7 +360,7 @@ export default function TeamRequestsPage() {
               >
                 All Modules
               </button>
-              {MODULES.map((m) => (
+              {visibleModules.map((m) => (
                 <button
                   key={m}
                   onClick={() => setModuleFilter(moduleFilter === m ? "all" : m)}
@@ -473,7 +477,7 @@ export default function TeamRequestsPage() {
                         <td className="px-4 py-3 font-mono text-xs">
                           <div className="flex items-center gap-1.5">
                             <Link
-                              href={`/requests/${request.id}`}
+                              href={`${requestDetailPathForModule(request.module, request.id)}?source=${encodeURIComponent(detailSource)}`}
                               className="text-blue-600 hover:underline font-semibold"
                             >
                               {request.id}
@@ -493,7 +497,7 @@ export default function TeamRequestsPage() {
                         {/* Title */}
                         <td className="px-4 py-3">
                           <Link
-                            href={`/requests/${request.id}`}
+                            href={`${requestDetailPathForModule(request.module, request.id)}?source=${encodeURIComponent(detailSource)}`}
                             className="text-sm font-medium text-gray-700 hover:text-blue-600 hover:underline truncate block max-w-xs"
                           >
                             {request.title}
@@ -525,6 +529,7 @@ export default function TeamRequestsPage() {
                         <td className="px-4 py-3">
                           {canUpdateStatus ? (
                             <InlineStatusSelect
+                              requestId={request.id}
                               currentStatus={request.status}
                               statuses={moduleStatuses}
                               statusColors={statusColors}

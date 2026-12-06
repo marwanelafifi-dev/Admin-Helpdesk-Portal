@@ -1,0 +1,26 @@
+import { NextResponse } from "next/server"
+import { readUsers } from "@/lib/userStore"
+import { roleToFunctionId } from "@/lib/functionRegistry"
+
+export const runtime = "nodejs"
+
+// Returns only People Team users — the assignable pool for HR-owned requests
+// (module "hr" and "hr_general"). Mirrors /api/users/admin-team.
+export async function GET() {
+  try {
+    const users = readUsers()
+      .filter((u) => u.active && roleToFunctionId(u.role) === "hr")
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        image: u.image ?? null,
+        role: u.role,
+        defaultAssignee: u.defaultAssignee ?? false,
+      }))
+
+    return NextResponse.json({ data: users })
+  } catch {
+    return NextResponse.json({ data: [] })
+  }
+}

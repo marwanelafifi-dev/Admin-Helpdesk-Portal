@@ -27,16 +27,47 @@ import {
   AlertCircle,
   Database,
   Bell,
+  Sparkles,
   Inbox,
   Building2,
   Megaphone,
-  Info,
+  Calculator,
+  Receipt,
+  CreditCard,
+  Headphones,
+  AlarmClock,
+  RefreshCw,
+  MessageSquare,
+  Home,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { canAccessPath, canAccessModule, type UserWithModuleAccess } from "@/lib/access"
+import { canAccessPath, canAccessModule, getFirstAllowedPlatformAdminPath, hasPermission, type UserWithModuleAccess } from "@/lib/access"
+import { canAccessAdministrationSlaReminders, isAdministrationTeamMember, modulesVisibleToFunction, roleToFunctionId } from "@/lib/functionRegistry"
+import { DEFAULT_PLATFORM_SETTINGS, type SidebarFunctionId, type SupportFunctionId } from "@/lib/platformSettings"
+
 import { useNewRequestsAndTasks } from "@/hooks/useNewRequestsAndTasks"
-import { useUnreadNotices } from "@/hooks/useUnreadNotices"
 import { useMobileNav } from "./MobileNavContext"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+
+const PORTAL_SWITCHER_ITEMS: { key: "admin" | "hr" | "finance"; name: string; href: string; icon: React.ElementType; logoKey: SupportFunctionId }[] = [
+  { key: "admin", name: "Administration Team", href: "/departments/admin", icon: Building2, logoKey: "administration" },
+  { key: "finance", name: "Finance Team", href: "/departments/finance/services", icon: Calculator, logoKey: "finance" },
+  { key: "hr", name: "People Team", href: "/departments/hr/services", icon: Users, logoKey: "people" },
+]
+
+function PortalSwitcherIcon({ logoUrl, Icon }: { logoUrl?: string; Icon: React.ElementType }) {
+  if (logoUrl) {
+    return <img src={logoUrl} alt="" aria-hidden="true" className="mr-2 h-4 w-4 shrink-0 rounded-sm object-contain" />
+  }
+  return <Icon className="mr-2 h-4 w-4 shrink-0" />
+}
 
 interface NavItem {
   title: string
@@ -45,7 +76,8 @@ interface NavItem {
   children?: Omit<NavItem, "children">[]
 }
 
-const navItems: NavItem[] = [
+const adminNavItems: NavItem[] = [
+  { title: "Administration Team Services", href: "/departments/admin", icon: LayoutDashboard },
   {
     title: "Administration Team",
     href: "/dashboard",
@@ -53,13 +85,13 @@ const navItems: NavItem[] = [
     children: [
       { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
       { title: "Feedback & Reports", href: "/feedback-reports", icon: BarChart3 },
+      { title: "SLA Reminders", href: "/admin/sla-reminders", icon: AlarmClock },
       { title: "Team Tasks", href: "/tasks", icon: CheckSquare },
       { title: "All Requests", href: "/admin/all-requests", icon: ClipboardList },
       { title: "Send Announcements", href: "/admin/announcements", icon: Megaphone },
     ],
   },
   { title: "Announcements", href: "/announcements", icon: Megaphone },
-  { title: "System Notices", href: "/system/notices", icon: Info },
   { title: "My Requests", href: "/requests", icon: FileText },
   { title: "Team Requests", href: "/team-requests", icon: UsersRound },
   {
@@ -85,31 +117,84 @@ const navItems: NavItem[] = [
   { title: "Purchase", href: "/purchase", icon: ShoppingCart },
   { title: "Event", href: "/event", icon: CalendarDays },
   { title: "Travel", href: "/travel", icon: Plane },
+]
+
+// Platform-wide superadmin tools — intentionally NOT part of any business
+// function's sidebar (Administration Team, People Team, Finance Team). Gated
+// purely by permission (manage_users, settings, page:admin-roles,
+// page:admin-audit, page:admin-database), reachable from any portal via the
+// TopBar icon or the /landing "Platform Administration" tile.
+const platformAdminNavItems: NavItem[] = [
+  { title: "Users", href: "/admin/users", icon: Users },
+  { title: "Roles - Si-Ware Systems", href: "/admin/roles", icon: Shield },
+  { title: "Roles - BUCHI", href: "/admin/roles/buchi", icon: Shield },
+  { title: "Settings", href: "/admin/settings", icon: Settings },
+  { title: "Notifications", href: "/admin/notifications", icon: Bell },
+  { title: "What’s New & Releases", href: "/admin/portal-updates", icon: Sparkles },
+  { title: "Portal Feedback", href: "/admin/portal-feedback", icon: MessageSquare },
+  { title: "Company Data - Si-Ware", href: "/admin/company-data", icon: Building2 },
+  { title: "Company Data - BUCHI", href: "/admin/company-data/buchi", icon: Building2 },
+  { title: "Audit Trail", href: "/admin/audit-trail", icon: Shield },
+  { title: "Database", href: "/admin/database", icon: Database },
+]
+
+const hrNavItems: NavItem[] = [
+  { title: "People Team Services", href: "/departments/hr/services", icon: LayoutDashboard },
   {
-    title: "Admin",
-    href: "/admin",
-    icon: Settings,
+    title: "People Team",
+    href: "/departments/hr",
+    icon: Users,
     children: [
-      { title: "Users", href: "/admin/users", icon: Users },
-      { title: "Roles - Si-Ware Systems", href: "/admin/roles", icon: Shield },
-      { title: "Roles - BUCHI", href: "/admin/roles/buchi", icon: Shield },
-      { title: "Settings", href: "/admin/settings", icon: Settings },
-      { title: "Notifications", href: "/admin/notifications", icon: Bell },
-      { title: "Company Data - Si-Ware", href: "/admin/company-data", icon: Building2 },
-      { title: "Company Data - BUCHI", href: "/admin/company-data/buchi", icon: Building2 },
-      { title: "Audit Trail", href: "/admin/audit-trail", icon: Shield },
-      { title: "Database", href: "/admin/database", icon: Database },
+      { title: "Dashboard", href: "/departments/hr", icon: LayoutDashboard },
+      { title: "Feedback & Reports", href: "/departments/hr/feedback", icon: BarChart3 },
+      { title: "Team Tasks", href: "/departments/hr/tasks", icon: CheckSquare },
+      { title: "All Requests", href: "/departments/hr/all-requests", icon: ClipboardList },
+      { title: "Contract Renewals", href: "/departments/hr/contract-renewals", icon: RefreshCw },
     ],
   },
+  // Requester-facing module pages live outside the People Team group — one entry
+  // per HR module (mirrors "General Request" sitting outside "Administration
+  // Team" in the admin sidebar). Add new HR modules here as they're built.
+  { title: "My Requests", href: "/departments/hr/my-requests", icon: ClipboardList },
+  { title: "Team Requests", href: "/departments/hr/team-requests", icon: UsersRound },
+  { title: "General Request", href: "/departments/hr/general", icon: Inbox },
+  { title: "HR Letter Request", href: "/departments/hr/letter", icon: FileText },
+]
+
+const financeNavItems: NavItem[] = [
+  { title: "Finance Team Services", href: "/departments/finance/services", icon: LayoutDashboard },
+  {
+    title: "Finance Team",
+    href: "/departments/finance",
+    icon: Calculator,
+    children: [
+      { title: "Dashboard", href: "/departments/finance", icon: LayoutDashboard },
+      { title: "Team Tasks", href: "/departments/finance/tasks", icon: CheckSquare },
+      { title: "Feedback & Reports", href: "/departments/finance/feedback", icon: MessageSquare },
+      { title: "SLA Reminders", href: "/departments/finance/sla-reminders", icon: AlarmClock },
+      { title: "All Requests", href: "/departments/finance/all-requests", icon: ClipboardList },
+    ],
+  },
+  // Requester-facing module pages live outside the Finance Team group — one
+  // entry per Finance module. Add new Finance modules here as they're built.
+  { title: "My Requests", href: "/departments/finance/my-requests", icon: ClipboardList },
+  { title: "Team Requests", href: "/departments/finance/team-requests", icon: UsersRound },
+  { title: "General Reimbursement", href: "/departments/finance/reimbursement", icon: Receipt },
+  { title: "Travel Reimbursement", href: "/departments/finance/travel-reimbursement", icon: Plane },
+  { title: "Pre Paid Invoice", href: "/departments/finance/invoices", icon: CreditCard },
 ]
 
 const SETTINGS_KEY = "arp_platform_settings"
 
-export function Sidebar() {
+export function Sidebar({ portal = "admin" }: { portal?: "admin" | "hr" | "finance" | "platform-admin" }) {
   const pathname = usePathname()
   const router = useRouter()
   const { data: session, status } = useSession()
   const [collapsed, setCollapsed] = useState(false)
+  const sidebarFunction: SidebarFunctionId | null = portal === "hr" ? "hr" : portal === "finance" ? "finance" : portal === "admin" ? "admin" : null
+  const defaultBranding = sidebarFunction
+    ? DEFAULT_PLATFORM_SETTINGS.sidebarBrandingByFunction[sidebarFunction]
+    : { name: "Platform Administration", subtitle: "Si-Ware Systems" }
 
   // Listen for the topbar hamburger toggle. On desktop the hamburger
   // collapses/expands the sidebar; on mobile the same button opens the
@@ -119,16 +204,19 @@ export function Sidebar() {
     window.addEventListener("arp:toggle-sidebar", onToggle)
     return () => window.removeEventListener("arp:toggle-sidebar", onToggle)
   }, [])
-  const [brandName, setBrandName] = useState("Admin Portal")
-  const [brandSubtitle, setBrandSubtitle] = useState("Si-Ware Systems")
+  const [brandName, setBrandName] = useState(defaultBranding.name)
+  const [brandSubtitle, setBrandSubtitle] = useState(defaultBranding.subtitle)
   const [administrationExpanded, setAdministrationExpanded] = useState(
     pathname.startsWith("/admin/all-requests") || pathname.startsWith("/admin/announcements") || pathname.startsWith("/tasks") || pathname.startsWith("/feedback-reports")
   )
-  const [adminExpanded, setAdminExpanded] = useState(
-    pathname.startsWith("/admin") && pathname !== "/admin/all-requests" && pathname !== "/admin/announcements"
-  )
   const [shippingExpanded, setShippingExpanded] = useState(pathname.startsWith("/shipping"))
   const [hrExpanded, setHrExpanded] = useState(pathname.startsWith("/hr"))
+  const [hrTeamExpanded, setHrTeamExpanded] = useState(
+    pathname === "/departments/hr" || pathname.startsWith("/departments/hr/all-requests") || pathname.startsWith("/departments/hr/tasks") || pathname.startsWith("/departments/hr/feedback")
+  )
+  const [financeTeamExpanded, setFinanceTeamExpanded] = useState(
+    pathname === "/departments/finance" || pathname.startsWith("/departments/finance/all-requests") || pathname.startsWith("/departments/finance/tasks") || pathname.startsWith("/departments/finance/feedback") || pathname.startsWith("/departments/finance/sla-reminders")
+  )
   // When the sidebar is collapsed, clicking a parent opens a flyout popover
   // anchored to that parent's row so the user can pick a child page without
   // expanding the whole sidebar. Tracked by parent title.
@@ -152,6 +240,20 @@ export function Sidebar() {
   const permissions = session?.user?.permissions ?? []
   const role = session?.user?.role
   const { open: mobileOpen } = useMobileNav()
+  const platformAdminPath = getFirstAllowedPlatformAdminPath(permissions, role)
+  const portalHomeHref = portal === "hr"
+    ? "/departments/hr/services"
+    : portal === "finance"
+      ? "/departments/finance/services"
+      : portal === "platform-admin"
+        ? platformAdminPath || "/admin/users"
+        : "/departments/admin"
+  const [itServiceDeskUrl, setItServiceDeskUrl] = useState("")
+  const [itServiceDeskEnabled, setItServiceDeskEnabled] = useState(true)
+  const [supportFunctionLogos, setSupportFunctionLogos] = useState<Record<SupportFunctionId, string>>({
+    administration: "", people: "", finance: "", it: "",
+  })
+  const [financeSlaReminderCount, setFinanceSlaReminderCount] = useState(0)
 
   // Per-module "new" request counts and todo task count.
   // Drives small badges next to sidebar items so admins can see at a glance
@@ -160,21 +262,70 @@ export function Sidebar() {
   // Only Administration Team / Full Access should see the per-page badges.
   // Regular requesters submit their own requests — they don't need to be
   // notified that they themselves have items in "New" status.
-  const isAdminAudience = role === "Full Access" || role === "Administration Team"
+  const isAdminAudience = role === "Full Access" || isAdministrationTeamMember(role)
+
+  useEffect(() => {
+    const canSeeFinanceSlaHistory = role === "Full Access" || roleToFunctionId(role) === "finance"
+    if (portal !== "finance" || !canSeeFinanceSlaHistory) {
+      setFinanceSlaReminderCount(0)
+      return
+    }
+    let active = true
+    const refresh = () => {
+      fetch("/api/finance/sla-reminders", { credentials: "include", cache: "no-store" })
+        .then((response) => response.ok ? response.json() : null)
+        .then((data) => { if (active) setFinanceSlaReminderCount(Number(data?.count) || 0) })
+        .catch(() => { if (active) setFinanceSlaReminderCount(0) })
+    }
+    refresh()
+    const interval = window.setInterval(refresh, 60_000)
+    return () => { active = false; window.clearInterval(interval) }
+  }, [portal, role])
 
   const searchParams = useSearchParams()
   const source = searchParams.get("source")
 
   useEffect(() => {
+    setBrandName(defaultBranding.name)
+    setBrandSubtitle(defaultBranding.subtitle)
+    if (!sidebarFunction) return
     try {
       const raw = localStorage.getItem(SETTINGS_KEY)
       if (raw) {
         const s = JSON.parse(raw)
-        if (s.sidebarBrandName) setBrandName(s.sidebarBrandName)
-        if (s.sidebarBrandSubtitle) setBrandSubtitle(s.sidebarBrandSubtitle)
+        const branding = s.sidebarBrandingByFunction?.[sidebarFunction]
+        if (branding) {
+          if (typeof branding.name === "string") setBrandName(branding.name)
+          if (typeof branding.subtitle === "string") setBrandSubtitle(branding.subtitle)
+        } else if (sidebarFunction === "admin") {
+          if (s.sidebarBrandName) {
+            setBrandName(s.sidebarBrandName === "Admin Portal" ? "Administration Team" : s.sidebarBrandName)
+          }
+          if (s.sidebarBrandSubtitle) setBrandSubtitle(s.sidebarBrandSubtitle)
+        }
       }
     } catch {}
+  }, [defaultBranding.name, defaultBranding.subtitle, sidebarFunction])
+
+  useEffect(() => {
+    fetch("/api/admin/settings")
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => {
+        if (!data?.settings) return
+        const enabled = data.settings.itServiceDeskEnabled !== false
+        setItServiceDeskEnabled(enabled)
+        setItServiceDeskUrl(enabled ? data.settings.itServiceDeskUrl || process.env.NEXT_PUBLIC_IT_SERVICE_DESK_URL || "" : "")
+        setSupportFunctionLogos({
+          administration: data.settings.supportFunctionLogos?.administration || "",
+          people: data.settings.supportFunctionLogos?.people || "",
+          finance: data.settings.supportFunctionLogos?.finance || "",
+          it: data.settings.supportFunctionLogos?.it || "",
+        })
+      })
+      .catch(() => setItServiceDeskUrl(process.env.NEXT_PUBLIC_IT_SERVICE_DESK_URL || ""))
   }, [])
+
+  const canUseItServiceDesk = hasPermission(permissions, "page:it-services")
 
   // Note: new-request and new-task tracking is centralized in useNewRequestsAndTasks
   // hook above. Storage events, focus, and a 30s interval keep it fresh.
@@ -221,44 +372,77 @@ export function Sidebar() {
   )
 
   // Pre-compute the all-requests total once instead of recomputing on every call
-  const unreadNotices = useUnreadNotices()
-
+  // Full Access sees the raw total across every module (it's a super-admin
+  // role); every other audience is scoped to modules its own portal/function
+  // can actually see, so the "All Requests" badge count never hints at the
+  // existence of another function's exclusive requests (e.g. hr_general,
+  // finance_reimbursement).
+  const visibleModuleKeys = useMemo(
+    () => (role === "Full Access" || portal === "platform-admin" ? null : new Set(modulesVisibleToFunction(portal))),
+    [role, portal]
+  )
   const allRequestsTotal = useMemo(() =>
     Object.entries(newRequestsByModule)
       .filter(([key]) => !key.includes("-"))
+      .filter(([key]) => !visibleModuleKeys || visibleModuleKeys.has(key))
       .reduce((sum, [, count]) => sum + count, 0),
-    [newRequestsByModule]
+    [newRequestsByModule, visibleModuleKeys]
   )
 
   const badgeCountForHref = useCallback((href: string): number => {
-    if (href === "/system/notices") return unreadNotices
+    if (href === "/departments/finance/sla-reminders") return financeSlaReminderCount
     if (!isAdminAudience) return 0
     if (href === "/tasks") return newTasksCount
     if (href === "/admin/all-requests") return allRequestsTotal
     const mod = moduleForHref(href)
     if (mod) return newRequestsByModule[mod] ?? 0
     return 0
-  }, [unreadNotices, isAdminAudience, newTasksCount, allRequestsTotal, newRequestsByModule, moduleForHref])
+  }, [financeSlaReminderCount, isAdminAudience, newTasksCount, allRequestsTotal, newRequestsByModule, moduleForHref])
+
+  const navItemsForPortal = portal === "hr" ? hrNavItems : portal === "finance" ? financeNavItems : portal === "platform-admin" ? platformAdminNavItems : adminNavItems
 
   const visibleNavItems = useMemo(() =>
-    navItems.reduce<NavItem[]>((items, item) => {
-      const children = item.children?.filter((child) => canSee(child.href))
+    navItemsForPortal.reduce<NavItem[]>((items, item) => {
+      const canSeeFinanceSlaHistory = role === "Full Access" || roleToFunctionId(role) === "finance"
+      const canSeeAdministrationSlaHistory = canAccessAdministrationSlaReminders(role, permissions)
+      const children = item.children?.filter((child) =>
+        canSee(child.href)
+        && (child.href !== "/departments/finance/sla-reminders" || canSeeFinanceSlaHistory)
+        && (child.href !== "/admin/sla-reminders" || canSeeAdministrationSlaHistory)
+      )
       const itemVisible = canSee(item.href) || Boolean(children?.length)
       if (!itemVisible) return items
       items.push({ ...item, children: children?.length ? children : undefined })
       return items
     }, []),
-    [canSee]
+    [canSee, portal, role]
   )
 
   const isActive = useCallback((href: string) => {
     if (href === "/dashboard") return pathname === "/dashboard"
+    if (href === "/departments/hr") return pathname === "/departments/hr"
+    if (href === "/departments/hr/general") {
+      return pathname.startsWith("/departments/hr/general")
+        || (pathname.startsWith("/departments/hr/requests/") && !pathname.includes("/HRLTR-"))
+    }
+    if (href === "/departments/hr/letter") {
+      return pathname.startsWith("/departments/hr/letter") || pathname.includes("/departments/hr/requests/HRLTR-")
+    }
+    if (href === "/departments/finance") return pathname === "/departments/finance"
+    if (href === "/departments/finance/reimbursement") {
+      return pathname.startsWith("/departments/finance/reimbursement") || (pathname.startsWith("/departments/finance/requests/") && source === "reimbursement")
+    }
+    if (href === "/departments/finance/travel-reimbursement") {
+      return pathname.startsWith("/departments/finance/travel-reimbursement") || (pathname.startsWith("/departments/finance/requests/") && source === "travel-reimbursement")
+    }
+    if (href === "/departments/finance/invoices") {
+      return pathname.startsWith("/departments/finance/invoices") || (pathname.startsWith("/departments/finance/requests/") && source === "invoices")
+    }
     if (pathname.startsWith("/requests/")) {
       if (href === "/admin/all-requests") return source === "all-requests"
       if (href === "/requests") return source === "my-requests"
       return source === href.slice(1)
     }
-    if (href === "/admin") return pathname.startsWith("/admin") && pathname !== "/admin/all-requests" && pathname !== "/admin/announcements"
     if (href === "/admin/company-data") return pathname === href
     if (href === "/admin/roles") return pathname === href
     if (href === "/admin/all-requests") return pathname === "/admin/all-requests"
@@ -279,36 +463,45 @@ export function Sidebar() {
       )}
     >
       {/* Branding */}
-      <Link href="/landing" className={cn(
-        "flex items-center gap-3 border-b border-slate-700 py-4 px-5 hover:bg-slate-800 transition-colors",
+      <div className={cn(
+        "flex h-16 items-center gap-3 border-b border-r border-blue-100 bg-white px-5 shadow-[0_10px_30px_-24px_rgba(30,64,175,0.2)] dark:border-sky-300/15 dark:!bg-[#0d223b] dark:shadow-[0_10px_30px_-22px_rgba(0,0,0,0.9)]",
         collapsed && "justify-center px-0"
       )} suppressHydrationWarning>
-        <div className={cn("overflow-hidden", collapsed && "hidden")}>
-          <span className="font-bold text-sm tracking-tight whitespace-nowrap text-white">
-            {brandName}
-          </span>
-          <p className="text-xs text-slate-400 mt-0.5">{brandSubtitle}</p>
-        </div>
-      </Link>
+        {collapsed ? (
+          <Link href="/landing" title="Si-Ware Portal home" aria-label="Si-Ware Portal home" className="group flex h-9 w-9 items-center justify-center overflow-hidden rounded-lg border-0 !bg-transparent !shadow-none transition-transform duration-200 hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:!bg-transparent dark:focus-visible:ring-cyan-300">
+            <Home className="h-5 w-5 text-[#173f91] dark:text-white" strokeWidth={2} aria-hidden="true" />
+          </Link>
+        ) : (
+          <div className="overflow-hidden" suppressHydrationWarning>
+            <div className="flex items-center gap-1 text-sm font-bold tracking-tight whitespace-nowrap">
+              <Link href="/landing" className="rounded text-[#173f91] transition-colors hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-white dark:hover:text-cyan-200 dark:focus-visible:ring-cyan-300">
+                Home
+              </Link>
+              <span className="text-slate-400 dark:text-slate-500" aria-hidden="true">/</span>
+              <Link href={portalHomeHref} className="rounded text-[#173f91] transition-colors hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-white dark:hover:text-cyan-200 dark:focus-visible:ring-cyan-300">
+                {brandName}
+              </Link>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-300">{brandSubtitle}</p>
+          </div>
+        )}
+      </div>
 
       {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto py-4 space-y-0.5 px-2">
+      <nav aria-label="Primary navigation" className="flex-1 overflow-y-auto py-4 space-y-0.5 px-2">
         {visibleNavItems.map((item) => {
           if (item.children) {
-            const isAdmin = item.title === "Admin"
             const isShipping = item.title === "Shipping"
             const isHR = item.title === "HR"
             const isAdministration = item.title === "Administration Team"
+            const isHRTeam = item.title === "People Team"
+            const isFinanceTeam = item.title === "Finance Team"
 
             let expanded = false
             let setExpandedFn: (val: boolean) => void = () => {}
             let active = false
 
-            if (isAdmin) {
-              expanded = adminExpanded
-              setExpandedFn = (val) => setAdminExpanded(val)
-              active = pathname.startsWith("/admin") && pathname !== "/admin/all-requests" && pathname !== "/admin/announcements"
-            } else if (isShipping) {
+            if (isShipping) {
               expanded = shippingExpanded
               setExpandedFn = (val) => setShippingExpanded(val)
               active = pathname.startsWith("/shipping") && pathname !== "/shipping"
@@ -320,6 +513,14 @@ export function Sidebar() {
               expanded = administrationExpanded
               setExpandedFn = (val) => setAdministrationExpanded(val)
               active = pathname.startsWith("/admin/all-requests") || pathname.startsWith("/admin/announcements") || pathname.startsWith("/tasks") || pathname.startsWith("/feedback-reports") || pathname === "/dashboard"
+            } else if (isHRTeam) {
+              expanded = hrTeamExpanded
+              setExpandedFn = (val) => setHrTeamExpanded(val)
+              active = pathname === "/departments/hr" || pathname.startsWith("/departments/hr/all-requests") || pathname.startsWith("/departments/hr/tasks") || pathname.startsWith("/departments/hr/feedback") || pathname.startsWith("/departments/hr/contract-renewals")
+            } else if (isFinanceTeam) {
+              expanded = financeTeamExpanded
+              setExpandedFn = (val) => setFinanceTeamExpanded(val)
+              active = pathname === "/departments/finance" || pathname.startsWith("/departments/finance/all-requests") || pathname.startsWith("/departments/finance/tasks") || pathname.startsWith("/departments/finance/feedback") || pathname.startsWith("/departments/finance/sla-reminders")
             }
 
             const isFlyoutOpen = flyoutOpen === item.title
@@ -344,6 +545,8 @@ export function Sidebar() {
                     }
                   }}
                   title={collapsed ? item.title : undefined}
+                  aria-label={collapsed ? `Open ${item.title}` : undefined}
+                  aria-expanded={!collapsed ? expanded : undefined}
                   className={cn(
                     "w-full flex items-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium transition-colors",
                     active
@@ -393,6 +596,7 @@ export function Sidebar() {
                         <Link
                           key={child.title}
                           href={child.href}
+                          aria-current={childActive ? "page" : undefined}
                           className={cn(
                             "flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors",
                             childActive
@@ -406,7 +610,9 @@ export function Sidebar() {
                             <span
                               className={cn(
                                 "inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold animate-in zoom-in-50 duration-300",
-                                childActive ? "bg-white text-blue-700" : "bg-red-500 text-white"
+                                child.href === "/departments/finance/sla-reminders"
+                                  ? childActive ? "bg-white text-amber-700" : "bg-amber-400 text-amber-950 animate-pulse"
+                                  : childActive ? "bg-white text-blue-700" : "bg-red-500 text-white"
                               )}
                               title={`${childBadge} new`}
                             >
@@ -434,6 +640,8 @@ export function Sidebar() {
               key={item.title}
               href={item.href}
               title={collapsed ? item.title : undefined}
+              aria-label={collapsed ? item.title : undefined}
+              aria-current={active ? "page" : undefined}
               className={cn(
                 "relative flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-colors",
                 collapsed && "justify-center",
@@ -472,11 +680,71 @@ export function Sidebar() {
         })}
       </nav>
 
+      {/* Switch Portal — fixed at the bottom regardless of nav scroll
+          position, available from every portal (Admin/HR/Finance/Platform
+          Admin). Opens a dropdown to jump straight to another support
+          function's services hub, instead of routing through /landing. */}
+      <div className="border-t border-slate-700 p-2" suppressHydrationWarning>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              title={collapsed ? "Switch Portal" : undefined}
+              aria-label={collapsed ? "Switch portal" : undefined}
+              className={cn(
+                "w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors",
+                collapsed && "justify-center"
+              )}
+            >
+              <Building2 className="h-5 w-5 flex-shrink-0" />
+              {!collapsed && <span className="flex-1 text-left whitespace-nowrap truncate">Switch Portal</span>}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align={collapsed ? "center" : "start"} className="w-56">
+            <DropdownMenuLabel>Switch Portal</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {PORTAL_SWITCHER_ITEMS.map((item) => (
+              <DropdownMenuItem
+                key={item.key}
+                onClick={() => router.push(item.href)}
+                className={cn(portal === item.key && "bg-accent")}
+              >
+                <PortalSwitcherIcon logoUrl={supportFunctionLogos[item.logoKey]} Icon={item.icon} />
+                {item.name}
+              </DropdownMenuItem>
+            ))}
+            {canUseItServiceDesk && <DropdownMenuItem
+              onClick={() => {
+                if (itServiceDeskUrl) {
+                  window.open(itServiceDeskUrl, "_blank", "noopener,noreferrer")
+                } else {
+                  router.push("/landing#it-service-desk")
+                }
+              }}
+              disabled={!itServiceDeskEnabled || !itServiceDeskUrl}
+            >
+              <PortalSwitcherIcon logoUrl={supportFunctionLogos.it} Icon={Headphones} />
+              IT Team{!itServiceDeskEnabled || !itServiceDeskUrl ? " (unavailable)" : ""}
+            </DropdownMenuItem>}
+            {platformAdminPath && (
+              <DropdownMenuItem onClick={() => router.push(platformAdminPath)} className={cn(portal === "platform-admin" && "bg-accent")}>
+                <Shield className="mr-2 h-4 w-4" />
+                Platform Administration
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => router.push("/landing")}>
+              View all support functions
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
       {/* Collapse toggle */}
       <div className="border-t border-slate-700 p-2">
         <button
           onClick={() => setCollapsed(!collapsed)}
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           className="w-full flex items-center justify-center p-2 rounded-md text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
         >
           {collapsed ? (

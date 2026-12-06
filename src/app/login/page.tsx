@@ -2,7 +2,7 @@
 
 import { Suspense, useState, useEffect } from "react"
 import Image from "next/image"
-import { signIn } from "next-auth/react"
+import { signIn, signOut } from "next-auth/react"
 import { useSearchParams } from "next/navigation"
 
 export const dynamic = "force-dynamic"
@@ -11,27 +11,29 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { APPROVAL_CALLBACK_STORAGE_KEY, isSafeApprovalCallback } from "@/components/auth/ApprovalCallbackHandoff"
 
 const SETTINGS_KEY = "arp_platform_settings"
 const GOOGLE_AUTH_ENABLED = process.env.NEXT_PUBLIC_ENABLE_GOOGLE_AUTH !== "false"
 
 const LOGIN_DEFAULTS = {
-  loginTitle: "Admin Helpdesk Portal",
-  loginSubtitle: "Welcome to the Si-Ware Systems administrative support portal. Sign in with your corporate credentials to securely manage helpdesk requests and operational workflows.",
+  loginTitle: "Si-Ware Company Portal",
+  loginSubtitle: "Welcome to the Si-Ware Systems company portal. Sign in with your corporate credentials to access support functions and company services.",
   loginCardTitle: "Sign in securely",
   loginCardSubtitle: "Authorized Si-Ware Employees only.\nPlease use your corporate credentials to continue.",
-  loginFooterLine1: "Operated by IT Team",
-  loginFooterLine2: "For assistance, please contact the IT Helpdesk.",
-  loginFooterEmail: "ithelpdesk@si-ware.com",
+  loginFooterLine1: "Si-Ware Systems Support Functions",
+  loginFooterLine2: "For portal assistance, please contact the Administration Team.",
+  loginFooterEmail: "adminhelpdesk@si-ware.com",
   showGoogleLogin: GOOGLE_AUTH_ENABLED,
 }
 
 interface LoginFormProps {
   callbackUrl: string
   oauthError?: string | null
+  forceFreshSession?: boolean
 }
 
-function LoginFormContent({ callbackUrl, oauthError }: LoginFormProps) {
+function LoginFormContent({ callbackUrl, oauthError, forceFreshSession = false }: LoginFormProps) {
   const [showPassword, setShowPassword] = useState(false)
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
@@ -39,6 +41,7 @@ function LoginFormContent({ callbackUrl, oauthError }: LoginFormProps) {
   const [loadingProvider, setLoadingProvider] = useState<"google" | "credentials" | null>(null)
   const [cfg, setCfg] = useState(LOGIN_DEFAULTS)
   const [logoSrc, setLogoSrc] = useState("/siware-logo.png")
+  const [resettingSession, setResettingSession] = useState(forceFreshSession)
 
   useEffect(() => {
     try {
@@ -49,21 +52,47 @@ function LoginFormContent({ callbackUrl, oauthError }: LoginFormProps) {
     } catch {}
   }, [])
 
+  useEffect(() => {
+    if (!forceFreshSession) return
+    void signOut({ redirect: false }).finally(() => setResettingSession(false))
+  }, [forceFreshSession])
+
+  if (resettingSession) {
+    return <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-300">Preparing secure sign-in…</div>
+  }
+
+  const preserveApprovalCallback = () => {
+    if (!isSafeApprovalCallback(callbackUrl)) return
+    try {
+      sessionStorage.setItem(APPROVAL_CALLBACK_STORAGE_KEY, JSON.stringify({ url: callbackUrl, createdAt: Date.now() }))
+    } catch {}
+  }
+
   const handleGoogleSignIn = async () => {
     setError("")
     setLoadingProvider("google")
-    await signIn("google", { callbackUrl, redirect: true })
+    preserveApprovalCallback()
+    await signIn("google", {
+      // Auth.js beta releases used callbackUrl; current builds use redirectTo.
+      // Supplying both keeps the decision handoff stable across our pinned
+      // production beta and newer local installs.
+      callbackUrl,
+      redirectTo: callbackUrl,
+      redirect: true,
+    })
   }
 
   const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError("")
     setLoadingProvider("credentials")
+    preserveApprovalCallback()
 
     const result = await signIn("credentials", {
       email,
       password,
       callbackUrl,
+      redirectTo: callbackUrl,
       redirect: false,
     })
 
@@ -74,7 +103,15 @@ function LoginFormContent({ callbackUrl, oauthError }: LoginFormProps) {
       return
     }
 
-    window.location.href = result?.url ?? callbackUrl
+    // NextAuth may normalize an API callback to the portal landing page.
+    // For the tightly-scoped signed approval callback, preserve the original
+    // internal route so the manager returns to the decision immediately.
+    if (callbackUrl.startsWith("/api/requests/")) {
+      try { sessionStorage.removeItem(APPROVAL_CALLBACK_STORAGE_KEY) } catch {}
+    }
+    window.location.href = callbackUrl.startsWith("/api/requests/")
+      ? callbackUrl
+      : result?.url ?? callbackUrl
   }
 
   return (
@@ -201,9 +238,23 @@ function LoginFormContent({ callbackUrl, oauthError }: LoginFormProps) {
 
 function LoginFormWrapper() {
   const searchParams = useSearchParams()
-  const callbackUrl = searchParams.get("callbackUrl") ?? "/landing"
+  // Every login always lands on the Company Portal selector first — even if
+  // the user was bounced here from a deep link (e.g. an expired session
+  // while viewing a specific request). They can navigate from there.
+  // Only a signed approval/rejection callback may bypass the portal landing
+  // page. This lets a manager complete a fresh sign-in for an email action
+  // without allowing arbitrary callback URLs.
+  const requestedCallback = searchParams.get("callbackUrl")
+  const forceFreshSession = searchParams.get("approval") === "1"
+  const parsedCallback = requestedCallback ? new URL(requestedCallback, "http://portal.local") : null
+  const approvalCallback = requestedCallback
+    && parsedCallback
+    && isSafeApprovalCallback(requestedCallback)
+    ? requestedCallback
+    : null
+  const callbackUrl = approvalCallback ?? "/landing"
   const errorParam = searchParams.get("error")
-  return <LoginFormContent callbackUrl={callbackUrl} oauthError={errorParam} />
+  return <LoginFormContent callbackUrl={callbackUrl} oauthError={errorParam} forceFreshSession={forceFreshSession} />
 }
 
 export default function LoginPage() {

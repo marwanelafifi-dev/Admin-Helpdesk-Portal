@@ -2,6 +2,7 @@
 
 import { useEffect } from "react"
 import { addNotification, hasNotification } from "@/lib/notificationStore"
+import type { FunctionId } from "@/lib/functionRegistry"
 
 type FeedAnnouncement = {
   id: string
@@ -28,10 +29,11 @@ function preview(value: string) {
   return compact.length > 90 ? `${compact.slice(0, 90)}...` : compact
 }
 
-export function useAnnouncementNotifications(userId?: string) {
+export function useAnnouncementNotifications(userId?: string, functionId?: FunctionId) {
   useEffect(() => {
-    if (!userId) return
+    if (!userId || functionId !== "admin") return
     const currentUserId = userId
+    const currentFunctionId = functionId
     let cancelled = false
 
     async function sync() {
@@ -60,6 +62,7 @@ export function useAnnouncementNotifications(userId?: string) {
             description: preview(announcement.body),
             requestId: announcementId,
             actionUrl: `/announcements#${announcementId}`,
+            functionIds: [currentFunctionId],
           })
         })
       } catch {}
@@ -71,5 +74,5 @@ export function useAnnouncementNotifications(userId?: string) {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [userId])
+  }, [userId, functionId])
 }

@@ -466,7 +466,7 @@ This document tracks the phased development of the Admin Request Platform, movin
   - [x] Client `engineService` keeps the existing **sync** API (`getRequests()`, `submitRequest()`, etc.) so 100+ call sites don't need refactoring. Reads stay local; writes mirror to the server via `pushToServer()`.
   - [x] `useEngineSync` hook (mounted in the dashboard Shell) pulls server state on mount, on focus, on visibility change, and every 30s — overwriting the local cache so other users' submissions appear without a page reload.
   - [x] **One-shot migration** on first visit pushes any pre-existing local-only requests up to the server so historical data isn't lost.
-  - [x] Auto-assignment cascade: when `POST /api/requests` sees a brand-new request with no explicit assignee, it stamps on the configured default assignee server-side, returns the populated record, and the client mirrors it back into localStorage.
+  - [x] Auto-assignment cascade: when `POST /api/requests` sees a brand-new non-Finance request with no explicit assignee, it stamps on the configured default assignee server-side, returns the populated record, and the client mirrors it back into localStorage. Finance requests are intentionally excluded; see the Finance ownership policy below.
   - [x] Comment cascade-cleanup: every `submitRequest` calls `DELETE /api/requests/comments?requestId=…` so a recycled ID can't inherit ghost comments from a deleted predecessor.
 - [x] **Server-side Company Data store** (`src/lib/companyDataServerStore.ts` → `data/company-data.json`):
   - [x] `GET /api/company-data` — any signed-in user reads (so every form's dropdowns populate for every user). `PUT` — requires `page:admin-company-data`, `settings`, `manage_users`, or Full Access.
@@ -1597,7 +1597,214 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] Added a visible **View SLA Policy** control for the Admin Team, documenting all module targets, Maintenance priority targets, timing rules, legacy fallbacks, exception criteria, and company scope.
 - [x] Standardized the selected BUCHI filter color to green on Dashboard, module pages, General Requests, and Admin All Requests.
 
-## Phase 7g: Administration Team Email Noise Reduction (Completed — 19 Sep 2026)
+## Phase 7g: Company Portal Landing, Department Hubs & HR Team Workspace (Completed — 04 Sep 2026)
+
+- [x] **Login always lands on `/landing` first:**
+  - [x] `login/page.tsx` — `callbackUrl` is now hardcoded to `/landing` for both Google and credentials sign-in, ignoring any deep-linked destination (e.g. a session that expired while viewing a specific request no longer returns the user there — they land on the Company Portal selector and navigate from there).
+- [x] **`/landing` (Company Portal selector) polish:**
+  - [x] New `LandingTopBar` client component (`src/components/layout/LandingTopBar.tsx`) — theme toggle, user avatar + name/role dropdown (Profile/Settings/Log out), and a standalone logout icon, mirroring `TopBar.tsx` minus the notification bell and "Switch Department" button (not relevant on this page).
+  - [x] Positioned `absolute right-4 top-4` inside a `relative` `<main>` so it sits in the top-right corner without pushing the logo/header content down.
+  - [x] Fixed a leftover bug where `functions.map` referenced an undefined `adminPath` variable (dead code from an earlier redirect scheme) and a TS `external` property type error on the `functions` array (now typed via an explicit `SupportFunction` interface instead of `as const`).
+  - [x] Administration Team tile now routes to `/departments/admin` (a new intro/hub page) instead of jumping straight into the dashboard.
+  - [x] HR Team tile routes to `/departments/hr/services` (the HR Team Services hub) — not `/departments/hr`, which is now the HR analytics Dashboard.
+- [x] **New `/departments/admin` — "Administration Team Services" hub:**
+  - [x] Mirrors the HR/Finance department pattern: header card (icon, title, description) + a single "Service Modules" section listing every module the signed-in user has permission for (HR — Onboarding, HR — Offboarding, General Request, Shipping — Import, Shipping — Export, Maintenance, Purchase, Event, Travel), filtered server-side via `canAccessPath` + `canAccessModule`.
+  - [x] Added "Administration Team Services" as a standalone top-level Admin sidebar entry (above the "Administration Team" group).
+- [x] **Finance department restyled to match HR/Admin:**
+  - [x] `/departments/finance` rewritten to the same header-card pattern (icon, title, description) with an empty-state notice ("No Finance services are available yet") instead of the old bare "coming soon" placeholder.
+  - [x] `Shell`/`Sidebar` `portal` prop extended to `"admin" | "hr" | "finance"`; new `financeNavItems` (`Finance Portal` brand name, single "Finance Team Services" nav item).
+- [x] **HR portal restructured into a full team workspace** (mirroring the Admin portal's Dashboard/All Requests/Team Tasks pattern):
+  - [x] Sidebar: collapsible **HR Team** group — Dashboard, Team Tasks, All Requests (in that order) — plus two standalone top-level items: **HR Team Services** and **General Request** (both live outside the group, same as "General Request" sits outside "Administration Team" in the Admin sidebar).
+  - [x] **`/departments/hr` is now a real analytics Dashboard** — reuses the main `DashboardPage` component (`src/app/(dashboard)/dashboard/page.tsx`) instead of a static tile page, scoped to HR's modules only.
+    - [x] `DashboardPage` generalized with new optional props: `moduleScope` (restricts every KPI/chart/table to the given module ids), `title`, `detailBasePath` (request-detail link prefix), `moduleLinks` (per-module override for the Module Workload row link).
+    - [x] `moduleCountDriver()` helper now accepts an optional `modules` list instead of always using the hardcoded 7-module `MODULES` constant; `moduleWorkload` and `resolutionDriver` iterate the scoped list too.
+    - [x] Added `hr_general` to `MODULE_COLORS` and `MODULE_SLA_DAYS` so it renders correctly in charts/SLA calculations once included in a module scope.
+    - [x] Titled **"HR Team - Dashboard"**; request-detail links point to `/departments/hr/requests/...` and the "General" module-workload row links to `/departments/hr/general`.
+  - [x] **`/departments/hr/all-requests`** — new staff-facing aggregate view covering every id in `HR_MODULE_IDS`, reusing `GeneralRequestPage` in a new `aggregateModules` mode (see below). Full Access / HR Team / People Team see everything; anyone else falls back to their own requests only. No "New Request" button (`hideCreateButton`) since it's a review page. Titled **"HR Team - All Requests"**.
+  - [x] **`/departments/hr/tasks`** — thin wrapper re-exporting the shared `TasksPage` component so Team Tasks stays inside the HR portal's Shell/sidebar instead of forcing the Admin sidebar (which the shared `/tasks` route always renders).
+  - [x] **`/departments/hr/services`** — the restored "HR Team Services" hub (header card + "Service Modules" section), now listing only requester-facing HR services: currently just **General Request**. HR — Onboarding/Offboarding are deliberately excluded — those are requests *other* departments submit *to* the HR Team via the Admin Portal's Admin Team Services page, not something the HR Team requests for itself.
+  - [x] New shared constant `src/modules/hr/hrModules.ts` → `HR_MODULE_IDS = ["hr", "hr_general"]` drives both the Dashboard scope and the All Requests aggregation from one place — add a future HR module's id here and it automatically appears in both.
+- [x] **`GeneralRequestPage` (`src/app/(dashboard)/general/page.tsx`) generalized for aggregate/staff views:**
+  - [x] New `aggregateModules?: string[]` prop — when set, filters by `moduleFilter.includes(r.module)` across multiple module ids instead of a single `moduleId`, with the same Full Access/HR Team/People Team-sees-all-else-own-only safety check previously hardcoded to the `hr_general` special case.
+  - [x] New `hideCreateButton?: boolean` prop — hides the "New Request" button for review-only aggregate pages.
+  - [x] Status-change notifications now pass `request.module` (the actual module of the affected record) instead of a hardcoded module id, since one page instance can now span multiple modules.
+- [x] **Page-title convention — support function name prefixed to every module page:**
+  - [x] Admin portal: "Administration Team - General Requests", "- Maintenance", "- Purchase", "- Event", "- Travel", "- Shipping", "- Shipping Export", "- Shipping Import", "- HR Requests", "- All Requests" (the last one was already in place).
+  - [x] HR portal: "HR Team - Dashboard", "HR Team - General Requests", "HR Team - All Requests".
+  - [x] Finance has no module pages yet — convention will apply automatically once a real Finance service is built.
+- [x] **`data/roles.json` seed** — added `page:tasks` to the "People Team" role so that role can open Team Tasks once assigned. Note: the locally running `company-portal` container reads its live role/permission data from a host bind mount (`~/admin-helpdesk-data`, a fresh/simplified role set — Full Access / admin / manager / viewer) rather than this repo's seed file, so this change is a documentation/seed-consistency fix and doesn't affect local testing under the "Local Full Access" test account.
+
+## Phase 7h: Function Confidentiality Model, Finance Function, HR Letter Request & Global Admin Panel (Completed — 05 Sep 2026)
+
+- [x] **`src/lib/functionRegistry.ts` — single source of truth for cross-function data confidentiality:**
+  - [x] `MODULE_REGISTRY: Record<string, { owner: FunctionId; sharedWith?: FunctionId[] }>` — every module id is registered with the one function that owns/executes it, plus an optional list of other functions that legitimately also need visibility (e.g. `hr` is `{ owner: "admin", sharedWith: ["hr"] }` — HR Team is the requester informing Administration Team about a new hire/leaver, and Administration Team executes the operational items, so both need it; `hr_general`, `hr_letter`, and `finance_reimbursement` are exclusively owned by HR/Finance with no sharing).
+  - [x] **Fail-closed by design**: `isModuleVisibleToFunction()` returns `false` for any unregistered module id — a newly-added module is invisible to every function until someone explicitly registers its owner, so nobody can forget to exclude it from other functions' views (the old pattern was an exclusion blocklist that had to be remembered on every new module).
+  - [x] `modulesVisibleToFunction(fn)` — the full allowlist for a function; passed as `moduleScope`/`aggregateModules` into that function's Dashboard, All Requests, and Feedback & Reports pages.
+  - [x] `functionForModule(moduleId)` — which function's email account should send notifications for a module (used by the multi-account email routing below).
+  - [x] `FUNCTION_TEAM_ROLE`, `ownerTeamRoleForModule()`, `teamRolesForModule()`, `roleToFunctionId()` — map a function id to its real role name ("Administration Team" / "People Team" / "Finance Team") for notification/CC audience resolution.
+  - [x] `isRequestVisibleToViewer()` — per-request visibility check (Full Access sees everything; otherwise a viewer sees admin-visible modules, their own team's modules, or any request they're the requester/CC on) — enforced server-side in `GET /api/requests`.
+- [x] **Cross-function leak audit — found and fixed real leaks beyond what the UI already hid:**
+  - [x] **`GET /api/requests` was returning the full unfiltered dataset over the network** regardless of role — the UI only *hid* what it shouldn't show, but the raw data was inspectable via the network tab. Now filtered server-side via `isRequestVisibleToViewer()` before the response leaves the API.
+  - [x] **Notifications** (`src/lib/notificationStore.ts`) fanned out to Administration Team (in-app + email) for *every* new/updated request company-wide, including HR/Finance-exclusive modules. Recipients are now resolved per-module via `teamRolesForModule()`/`fetchUsersForModule()`.
+  - [x] **`src/lib/approvalNotify.ts`** (`notifyDecision`) and **`send-approval-email/route.ts`**'s CC-audience logic both hardcoded "Administration Team" — generalized to `teamRolesForModule()` so Reimbursement CCs Finance Team, not Admin Team.
+  - [x] **Audit Trail** (`/admin/audit-trail`) — Administration Team (not just Full Access) could see every module's request/status/comment history. Now filtered per-viewer via `isModuleVisibleToFunction`, bypassed only for Full Access.
+  - [x] **Sidebar "All Requests" badge count** — summed every module's new-request count into the badge regardless of portal, leaking the existence of another function's exclusive requests via a number. Now scoped via `modulesVisibleToFunction(portal)`.
+  - [x] **`/admin/database`** (backup/restore/import) — confirmed intentional, not a leak: gated on `manage_users`/`page:admin-database`, and Full Access / Administration Team are the platform's designated backup/ops team by design.
+  - [x] **"My Requests"** (`/requests`, Admin-portal-only) — now scoped to `modulesVisibleToFunction("admin")` so a user's own Finance/HR-exclusive submissions don't surface there.
+  - [x] **"Team Requests"** deliberately left unscoped — it shows requests where you're the Direct Manager, which is an org-chart relationship, not a department boundary; a manager in Admin approving a report's Finance Reimbursement request is correct behavior, not a leak.
+- [x] **HR Letter Request — second HR module, proving out the confidentiality model + reusable patterns:**
+  - [x] `/departments/hr/letter` (+ `/new`) — same shape as General Request (Title + Description + Attachments), reusing the now-generalized `GeneralRequestPage`/`NewGeneralRequestPage` components via `moduleId`/`requestLabel`/`formSubtitle`/`createButtonLabel` props (no new list/form component needed for a "simple" module).
+  - [x] `GeneralRequestPage` gained `hasApprovalStep?: boolean` — splices "Awaiting Approval" into the status set/stat cards/filter pills for modules with a manager-approval gate, reused by Reimbursement's aggregate view.
+  - [x] Added to `MODULE_REGISTRY` as HR-exclusive; added to HR's Dashboard/All Requests/Services hub and the HR sidebar as a standalone item next to General Request.
+- [x] **HR Team — Feedback & Reports:**
+  - [x] `FeedbackReportsPage` (`src/app/(dashboard)/feedback-reports/page.tsx`) generalized with a `moduleScope` prop — without it (Admin's own page), defaults to `modulesVisibleToFunction("admin")` instead of showing every module's feedback unfiltered.
+  - [x] `/departments/hr/feedback` — "HR Team - Feedback & Reports", scoped to `modulesVisibleToFunction("hr")`, added to the HR sidebar's "HR Team" group between Dashboard and Team Tasks.
+  - [x] Module badge labels fixed to render "HR General" / "HR Letter" via a proper label map instead of naive capitalization (was literally rendering "Hr_general").
+- [x] **`AssigneeSelect` dropdown-clipping fix** — the picker was `position: absolute` inside the table cell, so a horizontally-scrolling table clipped it (search box and member list got cut off, looking like "no users available" even though the API returned them correctly). Rewritten to `position: fixed` at coordinates computed from `getBoundingClientRect()` on open — same technique as the Sidebar's collapsed-flyout — so it escapes any ancestor's overflow clipping and flips upward when there isn't room below.
+- [x] **Finance Function — first real module, full portal built out to match HR's structure:**
+  - [x] **Reimbursement Request** — `src/modules/finance/reimbursement.schema.ts` + `ReimbursementForm.tsx`: Amount, Currency (USD/EUR/EGP), Expense Category, Date of Expense, Description/Justification, required Receipt upload (client-side validated at submit — files aren't part of the Zod schema since they don't exist as `Attachment` objects until after the request is created), optional additional attachments, Direct Manager (SearchableSelect from Company Data), notes, CC.
+  - [x] **Manager approval workflow** — reuses the exact Purchase/Shipping/Travel infrastructure: submitted as "New" → status flipped to "Awaiting Approval" → `sendReimbursementApprovalEmail` (new function in `emailService.ts`, cloned from Purchase's template) fires a signed one-click Approve/Reject email to the Direct Manager, CC'd to Finance Team (not Admin Team) + requester + helpdesk.
+  - [x] **Dedicated list page** (`/departments/finance/reimbursement`) — NOT the generic `GeneralRequestPage`; a full page mirroring Purchase's own list (own STATUSES including `awaiting_approval`, 5 stat cards, Category + Amount as real columns, row expansion) since Reimbursement has structured fields worth their own columns, matching how Purchase/Maintenance/Event/Travel/Shipping each have dedicated list pages while `GeneralRequestPage` stays reserved for genuinely simple modules.
+  - [x] **Full Finance portal scaffolding**, mirroring HR: `/departments/finance` is now the real Dashboard (was a static placeholder), `/departments/finance/services` (hub, moved the old placeholder content here), `/departments/finance/all-requests` (staff aggregate), `/departments/finance/tasks` (Team Tasks inside the Finance shell), `/departments/finance/requests/[id]` (re-exports the shared detail page). Sidebar: "Finance Team Services" (standalone) + "Finance Team" group (Dashboard, Team Tasks, All Requests) + standalone "Reimbursement Request".
+  - [x] New **Finance Team** role added to `data/roles.json`; new `/api/users/finance-team` endpoint (mirrors `/api/users/hr-team` from the previous phase) supplies the assignee pool for Reimbursement requests.
+  - [x] `/landing`'s Finance tile now points to `/departments/finance/services` and shows "Available" instead of "Coming next week".
+- [x] **Global/Platform Admin Panel — decoupled platform superadmin tools from the Administration Team's business sidebar:**
+  - [x] Moved `/admin/{users,roles,roles/buchi,settings,notifications,company-data,company-data/buchi,audit-trail,database}` from `src/app/(dashboard)/admin/*` into a new `src/app/(platform-admin)/admin/*` route group with its own `layout.tsx` (same `canAccessPath` permission gate, same URLs — route groups don't affect the URL) and its own flat Sidebar (`platformAdminNavItems`, no business-function nav). `/admin/all-requests` and `/admin/announcements` stayed in `(dashboard)` — those are Administration Team's own business actions, not platform tools.
+  - [x] Administration Team's sidebar lost its "Admin" children group entirely — now purely Dashboard/Feedback & Reports/Team Tasks/All Requests/Send Announcements + business modules, matching HR's and Finance's sidebars.
+  - [x] **Two entry points**, both gated by `hasPlatformAdminAccess()`/`getFirstAllowedPlatformAdminPath()` (new helpers in `src/lib/access.ts`, checking `manage_users`/`settings`/`page:admin-roles`/`page:admin-audit`/`page:admin-database`): a Shield icon in the `TopBar` (visible from any portal — Admin, HR, or Finance) and a 5th "Platform Administration" tile on `/landing`, shown only to users who actually have access (unlike the four department tiles, which are open to everyone).
+- [x] **Per-function outgoing email accounts** — replaces the single global SMTP account with three independent ones:
+  - [x] `src/lib/emailConfig.ts` — `data/email-config.json` now stores `{ accounts: { admin, hr, finance } }`; reads fall back to the old flat single-account shape (treated as "admin") for any function not yet configured, so existing deployments keep sending mail without re-entering credentials until each function's account is set up.
+  - [x] `emailService.ts` — `createTransporter()`/`resolveFromAddress()` take an `EmailFunctionId` (default `"admin"`); the SMTP connection pool is now a `Map` keyed by function instead of one singleton. Every module-agnostic send function (`sendRequestUpdateEmail`, `sendFeedbackSurveyEmail`) derives the function from `functionForModule(params.module)`; module-specific ones (`sendReimbursementApprovalEmail`) hardcode `"finance"`; company-wide ones (`sendAnnouncementEmail`, `sendWelcomeEmail`) stay on `"admin"`.
+  - [x] `/admin/notifications` (now under the Platform Admin Panel) — three account tabs (Administration Team / HR Team / Finance Team), each with the full method selector (Gmail App Password, OAuth2, SMTP Relay, SendGrid, Brevo, SES) and independent Save/Test, backed by `GET/POST /api/notifications/config?functionId=`.
+  - [x] Fixed a pre-existing bug found while touching this code: `sendFeedbackStatusChangeEmail` called a nonexistent `getTransporter()` (typo for `createTransporter()`), which crashed that email every time it fired.
+
+## Phase 7i: Travel → HR Letter Cross-Function Auto-Creation (Completed — 09 Sep 2026)
+
+- [x] **Travel form — optional HR Letter request:**
+  - [x] `TravelForm.tsx` — new "Additional Requirements" card with a checkbox: "I need an HR Letter for this business trip". When checked, a required **Invitation Letter** upload zone appears inline (client-side validated at submit, same pattern as the existing Aman Sticker/Passport checks) — HR needs the host organization's invitation to prepare the letter.
+  - [x] `travel.schema.ts` — added `needsHrLetter: boolean` (default `false`), `invitationLetter` (optional attachment), and `linkedHrLetterRequestId` (set once the HR Letter is auto-created) to both Visa and Hotel & Flight payload/form schemas.
+- [x] **`src/lib/hrLetterAutoCreate.ts` — shared, idempotent auto-creation logic:**
+  - [x] `autoCreateHrLetterFromTravel(request)` — no-ops unless `module === "travel"`, `payload.needsHrLetter` is true, and the Travel request doesn't already have a `linkedHrLetterRequestId` (so it can safely be called from multiple triggers without double-creating).
+  - [x] Creates a new `hr_travel_letter` request pre-filled with Travel metadata (purpose, destination, dates, cost center, direct manager name) plus the Passport and Invitation Letter attachments **copied by reference** (same stored `url`, not re-uploaded) from the Travel payload; links both requests bidirectionally; fires the HR Team notification.
+  - [x] **Wired into two triggers** so both the real production path and manual/local testing work identically: the manager email-approval route (`src/app/api/requests/[id]/approve/route.ts`, when a Travel request is approved → `in_progress`) and a new `POST /api/requests/[id]/create-hr-letter` route called from `updateStatus()` in `engineService.ts` whenever a Travel request is manually flipped to `in_progress` from the status dropdown.
+  - [x] Fixed a field-name mismatch from the original draft — the extraction previously read `payload.travelDates.from/to` and `payload.directManager`, which don't exist on the real Travel schema (`dateFrom`/`dateTo` and `authorizedManager`); the HR Letter's Travel Reference card would otherwise have shown blank dates and no manager.
+- [x] **`src/modules/hr/hrTravelLetter.schema.ts`** — `HrTravelLetter` payload shape: read-only Travel reference fields (`linkedTravelRequestId`, `travelRequestCreatedAt/UpdatedAt`, `travelPurpose`, `destination`, `travelDateFrom/To`, `costCenter`, `directManagerName`) + required `passportAttachment`/`invitationLetterAttachment` + optional `visaDocumentAttachment[]`. Registered in `MODULE_REGISTRY` as `{ owner: "hr" }` (HR-exclusive, same confidentiality model as `hr_general`/`hr_letter`).
+- [x] **`src/app/departments/hr/requests/[id]/page.tsx`** — specialized HR Travel Letter detail view (routes every other HR module through the existing shared `/requests/[id]` detail page):
+  - [x] Lives under the non-route-grouped `departments/hr/` tree (not `(dashboard)`) so it inherits `departments/hr/layout.tsx`'s `<Shell portal="hr">` — an earlier draft placed it under `(dashboard)`, which defaults to the Admin Portal shell, so HR staff saw the Administration Team sidebar while viewing an HR-exclusive request.
+  - [x] Read-only blue "Travel Request Reference" card (linked Travel request id, requester, created/modified dates, purpose, destination, dates, cost center, direct manager) and a "Required Documents" card (Passport + Invitation Letter required, Visa Document optional; red/green status per document) with a "Mark as Completed" action gated on both required documents being present.
+  - [x] No in-app letter drafting — the "HR Letter Preparation" editable section (letter content / prepared-by / approved-by / special notes) from the original draft was removed; the physical letter is handled outside the app.
+  - [x] **Attachment preview/download bug fixed**: Passport/Invitation Letter files are uploaded and registered on disk under the *original Travel request's ID* (they're referenced by pointer into the HR Letter's payload, not re-uploaded), so building links from the HR Letter's own id 404'd. Links now use each attachment's own stored `url` directly. The shared attachment-proxy route (`/api/requests/[id]/attachments/[index]/route.ts`) also had its `collectPayloadAttachments()` extended to recognize `passportAttachment`/`invitationLetterAttachment`/`visaDocumentAttachment` (HR Travel Letter) and `invitationLetter` (Travel), so its data-URL/legacy fallback path resolves them too.
+  - [x] **Completion notifies the Travel side**: marking the HR Letter "Completed" posts a comment — "HR Letter is ready. Please contact the HR Team to collect your business trip letter." — directly on the *original Travel request's* thread (via `commentsAPI.create`), and fires `createRequestUpdateNotifications` to Administration Team + the requester + the Direct Manager (email resolved from the stored `directManagerName` via Company Data, added as CC), matching where Admin/the requester are already watching for updates rather than a page they'd have no reason to visit.
+- [x] `pageRegistry.ts` — added `hr-letter` (`/hr/letter`) and `hr-travel-letter` (`/departments/hr/requests/[id]`) entries.
+
+## Phase 7j: Sidebar Portal Switcher (Completed — 10 Sep 2026)
+
+- [x] **"Switch Department" moved from `TopBar` into a fixed `Sidebar` footer item, renamed "Switch Portal":**
+  - [x] Removed from `TopBar.tsx` — was competing for space next to the logo/notification bell; also removed the now-unused `Building2` icon import.
+  - [x] Added to `Sidebar.tsx` as a fixed row above the collapse-toggle button, so its position never moves regardless of nav-list scroll or which portal (Admin/HR/Finance/Platform Admin) is active. Icon-only with a tooltip when the sidebar is collapsed.
+  - [x] Renamed **"Switch Department" → "Switch Portal"** — the app calls these "support functions"/"portals" everywhere else (Admin Portal, HR Portal, Finance Portal brand names; `/landing`'s own heading is "Select a support function"), so "Department" was the odd one out.
+- [x] **Clicking it now opens a dropdown instead of navigating straight to `/landing`** — lets the user jump directly to another portal without going through the full picker page first:
+  - [x] `PORTAL_SWITCHER_ITEMS` constant lists Administration Team (`/departments/admin`), HR Team (`/departments/hr/services`), Finance Team (`/departments/finance/services`) — mirrors `src/app/landing/page.tsx`'s `baseFunctions` list.
+  - [x] **Platform Administration** entry only appears if `getFirstAllowedPlatformAdminPath(permissions, role)` (from `src/lib/access.ts`, same helper the TopBar Shield icon already used) resolves to a path — not shown to users without platform-admin permissions, matching `/landing`'s own gating.
+  - [x] **IT Team** entry is always visible; it opens `NEXT_PUBLIC_IT_SERVICE_DESK_URL` in a new tab when configured, otherwise it returns to the Company Portal's IT card.
+  - [x] Current portal's entry is highlighted (`bg-accent`) in the list.
+  - [x] "View all support functions" item at the bottom still routes to `/landing` for the full picker with descriptions, for anyone who wants the fuller view.
+  - [x] Built with the existing Radix-based `DropdownMenu` components (`src/components/ui/dropdown-menu.tsx`) — same ones used for the TopBar user-avatar menu. Its content renders through a Radix Portal, so it isn't clipped by the sidebar's fixed positioning/overflow (the same clipping problem `AssigneeSelect` had to work around in Phase 7h with `position: fixed` doesn't apply here, since Radix already portals the content to `document.body`).
+
+## Phase 7k: Formal Intranet Portal (Completed — 10 Sep 2026)
+
+- [x] **New 5th peer portal — Intranet** — same pattern as Admin/HR/Finance/Platform Admin (own `Shell portal="intranet"`, own flat `Sidebar` nav array, own tile on `/landing`):
+  - [x] `src/app/departments/intranet/layout.tsx` mirrors `departments/hr/layout.tsx`. `Shell`/`Sidebar` `portal` prop union widened to include `"intranet"` in `Shell.tsx` and `Sidebar.tsx`.
+  - [x] `PORTAL_SWITCHER_ITEMS` gains an "Intranet" entry (`Globe` icon); `/landing`'s `baseFunctions` gains an "Intranet" tile (`bg-emerald-600` accent, ungated — open to everyone, same as the other department tiles).
+  - [x] Sidebar nav: Intranet Home, Company News, Send Announcements, Quick Links, Employee Directory, Document Library — flat, no nested "Team" group since Intranet has no request workflow.
+- [x] **Ownership model for shared content** — `src/lib/functionRegistry.ts`:
+  - [x] `IntranetOwner = "company" | FunctionId` ("company" = Administration Team's Intranet-wide bucket; "admin"/"hr"/"finance" = that function's own bucket).
+  - [x] `canManageIntranetContent(owner, role, intranetOwners?)` — the single authorization rule reused everywhere content ownership matters (see Phase 7m for the `intranetOwners` override param). Baseline: Full Access always passes; "company" → Administration Team; "admin"/"hr"/"finance" → that function's team role via `roleToFunctionId()`.
+  - [x] This is an **attribution/ownership** rule, not a confidentiality boundary — every owner's content is readable by any signed-in user; only create/edit/delete is gated per owner.
+- [x] **Quick Links** (`src/lib/quickLinksStore.ts` → `data/quick-links.json`) and **Document Library** (`src/lib/intranetDocumentsStore.ts` → `data/intranet-documents.json`, files on disk via the existing generic `uploadFile()`/`downloadFile()` from `fileStorage.ts`):
+  - [x] Both list pages (`/departments/intranet/quick-links`, `/departments/intranet/documents`) group items by owner (Company-wide / Administration Team / HR Team / Finance Team) with a per-section "+ Add" gated by `canManageIntranetContent`.
+  - [x] New API routes `POST/PATCH/DELETE /api/quick-links[/:id]` and `/api/intranet-documents[/:id]` (+ a dedicated `/api/intranet-documents/:id/download` proxy) — every mutation re-derives and re-checks the real owner server-side; GET is open to any signed-in user.
+- [x] **Employee Directory** (`/departments/intranet/directory`) — thin search UI over the existing `/api/users/directory` endpoint; no new backend.
+- [x] **Permissions**: `page:intranet-home` / `-news` / `-quick-links` / `-directory` / `-documents` added to `pageRegistry.ts` + `access.ts`, granted to every role (read is company-wide by design; real content-mutation gating is `canManageIntranetContent`, not page permissions).
+- [x] **Backup coverage**: `quick-links.json` and `intranet-documents.json` added to the `FILES` array in `/api/admin/server-data/route.ts`.
+
+## Phase 7l: Multi-Department Announcements & Standalone Per-Portal News Feeds (Completed — 10 Sep 2026)
+
+- [x] **Announcements are no longer Administration-Team-exclusive** — HR Team and Finance Team can now compose/send their own, and the Intranet has its own compose entry point too:
+  - [x] `src/lib/announcementStore.ts` — `AnnouncementMessage`/`AnnouncementTemplate` gain an `owner?: IntranetOwner` field (normalized to `"company"` for every pre-existing record — non-breaking).
+  - [x] Compose/manage UI extracted from the old `admin/announcements/page.tsx` into a shared `src/components/announcements/AnnouncementComposer.tsx` (`fixedOwner?: IntranetOwner` prop). Mounted at four thin wrapper pages: `/admin/announcements` (`fixedOwner="admin"`), `/departments/hr/announcements` (`"hr"`), `/departments/finance/announcements` (`"finance"`), `/departments/intranet/announcements` (no fixed owner — shows a "Post as" selector populated from whichever owners `canManageIntranetContent` allows the signed-in user).
+  - [x] `src/app/api/announcements/route.ts` rewritten: GET/POST/DELETE all resolve an `effectiveOwner` — trusted from the client only for Full Access (or anyone the role's `intranetOwners` override covers), otherwise forced server-side from `roleToFunctionId(role)` — so a Finance user can never tamper with the request to post as HR. DELETE looks up the record's real stored owner before authorizing.
+  - [x] `sendAnnouncementEmail()` (`src/lib/emailService.ts`) gained a `functionId?: EmailFunctionId` param, forwarded to `createTransporter()`/`resolveFromAddress()` — HR/Finance announcements now send through their own configured SMTP account if one exists, safely falling back to the shared admin account otherwise (per the existing `readEmailConfig()` fallback).
+  - [x] Sidebar: "Send Announcements" added inside the HR Team / Finance Team groups, and as a standalone Intranet item; hidden per-role via `canManageIntranetContent` (these `/departments/*` routes aren't permission-gated by path, matching the existing convention — visibility is a client-side courtesy, real enforcement is server-side).
+- [x] **Each portal's read feed is fully standalone — no aggregation between teams**:
+  - [x] Read-only feed extracted into `src/components/announcements/AnnouncementsFeed.tsx` (`scope?: IntranetOwner` prop). `GET /api/announcements/feed?scope=<owner>` filters strictly to `announcement.owner === scope` (omitting `scope` returns everything — used only by the global notification-bell hook, which intentionally needs company-wide awareness).
+  - [x] `/announcements` (Admin Portal) → `scope="admin"`. New `/departments/hr/news` → `scope="hr"`. New `/departments/finance/news` → `scope="finance"`. `/departments/intranet/news` (+ the Intranet Home page's Company News teaser) → `scope="company"` — the Intranet's own bucket only, not a combined view of every team's announcements.
+  - [x] Feed header subtitle is scope-aware (`subtitleForScope()`), e.g. "Official communications from the HR Team" vs "...from the Intranet".
+
+## Phase 7m: Intranet Content Control — Per-Role Override (Completed — 10 Sep 2026)
+
+- [x] **Replaced the hardcoded "Full Access or People Team gets everything" rule with a real, editable per-role setting**, added to Admin → Roles as a new **"Intranet Content Control"** section (mirrors the existing "Module Access Control" section's UX):
+  - [x] `StoredRole` (`src/lib/rolesStore.ts`) gains `intranetOwners?: IntranetOwner[]` — extra owner buckets (beyond the role's baseline) it can manage across Quick Links, Document Library, and Announcements.
+  - [x] `canManageIntranetContent(owner, role, intranetOwners?)` checks the override list before falling back to the baseline per-function rule; Full Access still always passes.
+  - [x] `src/auth.ts` session callback copies `role.intranetOwners` onto `session.user.intranetOwners`, same pattern as the existing `readModules`/`readAllModules`.
+  - [x] `POST /api/roles` and `PATCH /api/roles/:id` accept/persist `intranetOwners` (zod-validated against the four owner values). Admin → Roles dialog has four checkboxes (Company-wide / Administration Team / HR Team / Finance Team) backed by `formData.intranetOwners`.
+  - [x] All 12 call sites of `canManageIntranetContent` (3 client pages, Sidebar, AnnouncementComposer, and 8 API route handlers) updated to pass the signed-in user's `intranetOwners` through.
+- [x] **Added a real "People Team" role** — it existed only as a *name* the code already special-cased, but neither the repo seed nor the live deployment's `data/roles.json` actually had a role by that name (the live site only had `admin`/`manager`/`viewer`). Added with `intranetOwners: ["company","admin","hr","finance"]` to preserve the same effective access now that the hardcoded name check is gone.
+
+## Phase 7n: Finance Team — Reimbursement Split into 3 Modules + Approval Enhancements (Completed — 14 Sep 2026)
+
+- [x] **Finance's single "Reimbursement Request" module split into three** (module ownership, ids, and confidentiality all driven by `src/lib/functionRegistry.ts`'s existing `MODULE_REGISTRY` pattern — three-line addition, no other confidentiality-layer changes needed):
+
+  | | Module id | Route | ID prefix | Approval |
+  |---|---|---|---|---|
+  | General Reimbursement | `finance_reimbursement` (unchanged — relabel of the original module, no data migration) | `/departments/finance/reimbursement` | `REI` | Conditional (No PO only) |
+  | Travel Reimbursement | `finance_travel_reimbursement` (new) | `/departments/finance/travel-reimbursement` | `TRE` | Always (Authorized Manager) |
+  | Invoices Payment | `finance_invoice_payment` (new) | `/departments/finance/invoices` | `INV` | Optional, Finance-Team-gated |
+
+- [x] **Bug fixed along the way**: the original Reimbursement list page scoped visibility via the legacy `scopeRequestsByModuleAccess()`/`readModules` array system (built for cross-function grants like Phase 6y's Finance-reads-Travel demo). The "Finance Team" role never had a `readModules` entry, so a real Finance Team user opened the page and saw **zero requests, including their own**. Fixed by adding `canViewAllInOwnFunctionModules(moduleIds, role)` to `functionRegistry.ts` — grants a function's own team full visibility into its own exclusive modules directly via `roleToFunctionId()`/`isModuleVisibleToFunction()`, no per-role array needed. Backs all 3 Finance list pages and replaced the same hardcoded `role === "People Team"` escape hatch inside `GeneralRequestPage`'s aggregate-view branch (`src/app/(dashboard)/general/page.tsx`), fixing Finance's own "All Requests" aggregate page too. The legacy `readModules` system itself (Shipping/Maintenance/Purchase/Event/Travel/HR/General) was deliberately left untouched — out of scope.
+- [x] **`MANAGER_APPROVAL_MODULES`** — new exported array in `functionRegistry.ts`, single source of truth replacing 3 previously-separate hardcoded module lists in `engineService.ts` (the awaiting-approval email trigger), `send-approval-email/route.ts` (gate + dispatch), and `requests/[id]/page.tsx` (approval banner).
+- [x] **General Reimbursement** (`src/modules/finance/reimbursement.schema.ts` + `ReimbursementForm.tsx`):
+  - [x] **Purchase Order toggle** — "Has PO" / "No PO". Has PO → required `poNumbers` (add/remove chip list, min 1). No PO → required `directManager` (SearchableSelect from Company Data) so Finance can route it for Direct Manager approval.
+  - [x] **"Awaiting Approval" only offered as a status option on No-PO rows** — PO-based rows go straight New → In Progress → Completed/Cancelled (per-row `rowStatuses` computed from `payload.poOption` in the list page's `InlineStatusSelect`).
+  - [x] Added required **Cost Center** (Company Data). Dropped Expense Category, Date of Expense, Description, Notes (kept Request Title — used as the list/table display name everywhere).
+  - [x] "Receipt" renamed **"Attach Supporting Documents"**.
+  - [x] Approval email (`sendReimbursementApprovalEmail` in `emailService.ts`) updated to show Cost Center instead of the dropped category/date/description fields.
+- [x] **Travel Reimbursement** (new `src/modules/finance/travelReimbursement.schema.ts` + `TravelReimbursementForm.tsx`, `src/app/departments/finance/travel-reimbursement/{page.tsx,new/page.tsx}`):
+  - [x] Fields: Cost Center, Amount, Currency (USD/EUR/EGP), Authorized Manager (always required — approval is unconditional for this module, unlike General's PO/No-PO split), Attach Supporting Documents (required), Additional Attachments. Dropped Destination, Trip Dates, Linked Travel Request, Expense Category, Description, Notes from the original draft.
+  - [x] **Approval card moved to sit right after Priority, before Cost Center** in the form — Finance wanted the approver picked early, not buried after Amount.
+  - [x] New `sendTravelReimbursementApprovalEmail` in `emailService.ts`.
+- [x] **Invoices Payment** (new `src/modules/finance/invoicePayment.schema.ts` + `InvoicePaymentForm.tsx`, `src/app/departments/finance/invoices/{page.tsx,new/page.tsx}`):
+  - [x] Fields: **Supplier** (Company Data), **PO Number(s)** (multi, required), Amount, **Currency — full active ISO 4217 list** (~154 codes, only module using the full list; others stay on curated USD/EUR/EGP), **Payment Terms** (free text), **Method** (Wire Transfer / Ramp / Cash / Cheque, single-select), **Attach Invoice** (required), Additional Attachments.
+  - [x] **No approval step by default** — statuses New → In Progress → Completed/Cancelled, matching the original ask that this module needs no manager sign-off.
+  - [x] **Finance-Team-only optional "Approval" section** — gated on `role === "Finance Team" || role === "Full Access" || permissions.includes("*")`, invisible to regular requesters submitting an invoice. Lets Finance pick **any portal user or a free-typed email address** (new `src/modules/finance/ApproverField.tsx` — single-value picker sourced from `/api/users/directory`, same endpoint `CcEmailsField` uses, but holds exactly one value instead of a list).
+  - [x] Setting an approver stamps the request's `directManagerEmail`/`directManager` fields — reuses the existing generic `resolveRequestManagerEmail`/`resolveRequestManagerName` resolution in `approvalNotify.ts` with **zero changes** to that file. Unlocks "Awaiting Approval" as a status option on that specific request only (same per-row `rowStatuses` pattern as General Reimbursement); approver is auto-CC'd. New `sendInvoicePaymentApprovalEmail` in `emailService.ts` + dispatch branch in `send-approval-email/route.ts`.
+- [x] **Personal Credit Card** — added to both General and Travel Reimbursement (not Invoices Payment): checkbox "Paid by Personal Credit Card?" → reveals required **Account Number** + required **Credit Card Statement** upload. Validated in each form's `onSubmit` (not zod `superRefine` — conditional-field zod validation has previously blocked submission entirely for other forms in this app, see Phase 6r).
+- [x] **Priority & SLA** — new shared `src/modules/finance/financeSla.ts` (`FINANCE_PRIORITIES`, per-priority working-day SLA, note text) + `FinancePriorityField.tsx` component, added to **all three** Finance forms right after Request Title:
+  - [x] Toggle: **Normal** (4 working days) / **Urgent** (2 working days), each with its own icon, day-count caption, and a colored SLA banner that changes color per priority (amber for Normal, red for Urgent) once selected.
+  - [x] Standing note always shown: missing documents delay the request an extra 2 working days after the missing documents are received.
+  - [x] `priority` added to all 3 list pages as a sortable column + row color coding (red text for Urgent).
+- [x] **Shared components extracted** (all under `src/components/ui/` or `src/modules/finance/` — reused across 2–3 Finance forms instead of duplicated): `PoNumbersField.tsx` (add/remove multi-value text list), `FinancePriorityField.tsx`, `ApproverField.tsx`, `financeSla.ts`.
+- [x] **Sidebar hydration-warning fixes** — two `bis_skin_checked` false-positive hydration mismatches (browser extension — Bitdefender Anti-tracker or similar — injects this attribute before React hydrates) patched with `suppressHydrationWarning` on the specific flagged elements: the branding-link inner `<div>` (`Sidebar.tsx` ~416) and the "Switch Portal" footer `<div>` (`Sidebar.tsx` ~614). Purely cosmetic console noise, not a functional bug — some extension-injected nodes have no attributable source and can't be patched from app code.
+- [x] **Local dev environment note**: this branch's `npm run dev` reads `data/users.json`/`data/roles.json` from the repo's own `./data` folder (not the `company-portal-app` Docker container's bind-mounted `~/admin-helpdesk-data`, and not the same file at all) — the two are independent user/role stores. `DATABASE_URL` in `.env.local` was pointed at a closed local port (`127.0.0.1:59999`) for local dev only, so the existing "try Prisma, fall back to the JSON file store" path in `auth.ts`'s `lookupUser()` fails fast (ECONNREFUSED) instead of hanging on an unresolvable Docker-only hostname (`db:5432`) for 5–8 seconds per request.
+
+## Phase 7o: Finance Follow-Up Refinements — Invoices Payment PO/Contract/Other, Reimbursement Form Templates (Completed — 14 Sep 2026)
+
+- [x] **Payment Method: "Cheque" → "Check"** in Invoices Payment's `PAYMENT_METHODS` (`invoicePayment.schema.ts`) — no other file referenced the old spelling.
+- [x] **Personal Credit Card simplified** — removed the "Account Number" field from both General and Travel Reimbursement's Personal Credit Card section (`ReimbursementForm.tsx` / `TravelReimbursementForm.tsx` + both schemas). Checking "Paid by Personal Credit Card" now only requires the Credit Card Statement upload — no account number text field.
+- [x] **SLA note is now approval-aware** — `financeSlaNote(priority, hasApproval)` in `financeSla.ts` appends "after receiving approval" when the specific request goes through an approval cycle, otherwise the note applies as-is from submission. `FinancePriorityField` takes a new `hasApproval` prop; each form computes it live from its own state:
+  - General Reimbursement: `hasApproval={poOption === "no_po"}` — reflects the toggle in real time even though Priority is rendered before the PO/No-PO section.
+  - Travel Reimbursement: always `true` (approval is unconditional there).
+  - Invoices Payment: `hasApproval={!!approverEmail}` — true only once Finance has picked an approver.
+- [x] **Invoices Payment: "PO or Contract" replaces the always-required PO Number(s) field** (`invoicePayment.schema.ts`, `InvoicePaymentForm.tsx`):
+  - [x] Three-way toggle — **PO** (existing multi-entry PO Number(s) field), **Contract** (no extra field at all — just the choice itself), **Other** (optional free-text "Details" box, no validation).
+  - [x] **Finance-Team-only** — regular requesters never see the toggle at all; they just get the plain PO Number(s) field, identical to before Contract/Other existed. `onSubmit` also force-resets `poOrContract` to `"po"` for non-Finance submitters as a defensive measure, not just a UI hide.
+  - [x] List page (`invoices/page.tsx`) row-expansion shows PO Number(s) or the Other "Details" text depending on which was picked (nothing shown for Contract, since it has no extra field).
+- [x] **New required "Reimbursement Form" attachment** on General and Travel Reimbursement, backed by real template files at `public/Finance - Forms/Reimbursement Form - {General,Travel}.xls`:
+  - [x] Each form gets a "Reimbursement Form - General/Travel" card with a **Download Template** link (`encodeURI()`-escaped href for the spaces in the filename, `download` attribute) followed by a required upload dropzone for the filled-in copy.
+  - [x] Positioned directly before "Attach Supporting Documents" (after Personal Credit Card), grouping all attachment-type sections together near the end of the form rather than up near the top.
+  - [x] New `reimbursementForm` field on both schemas (`reimbursement.schema.ts` / `travelReimbursement.schema.ts`), validated as required in `onSubmit` (not zod) the same way `supportingDocument`/`creditCardStatement` already are.
+- [x] **Bug fixed: Finance modules' named attachments never appeared in the Attachments tab or the preview/download proxy.** `extractRequestAttachments()` (client, `requests/[id]/page.tsx`) and `collectPayloadAttachments()` (server, `attachments/[index]/route.ts`) only ever recognized `payload.attachments[]`, Travel's `amanSticker/passport/hotelPhoto/flightPhoto`, and `additionalAttachments[]` — every Finance module's own named singular fields (`supportingDocument`, `creditCardStatement`, `invoiceFile`, and the new `reimbursementForm`) were silently invisible in the UI even though they were being saved correctly. Both functions now also check those four field names; `CATEGORY_LABELS` gained matching human-readable badges ("Supporting Document", "Credit Card Statement", "Reimbursement Form", "Invoice File").
+## Phase 7p: Administration Team Email Noise Reduction (Completed — 19 Sep 2026)
 
 - [x] Administration Team members now receive request-lifecycle emails only for **new request submissions** and **approval decisions**.
 - [x] New-request emails remain addressed to Administration Team + requester + `adminhelpdesk@si-ware.com`, with form CCs and the selected Direct/Authorized Manager on Cc.
@@ -1608,7 +1815,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] In-app Administration Team notifications remain unchanged; this adjustment affects email delivery only.
 - [x] An Administration Team member can still receive a status, comment, or approval-request email when their address is explicitly included in that request's CC list.
 
-## Phase 7h: Notification Timestamps and Description Formatting (Completed — 19 Sep 2026)
+## Phase 7q: Notification Timestamps and Description Formatting (Completed — 19 Sep 2026)
 
 - [x] Added each notification's creation date and time to the shared top-bar notification dropdown, making timestamps visible consistently to every user role.
 - [x] Reused the platform's standard `fmtDateTime()` formatter so dropdown timestamps match the full Notifications page and other request dates.
@@ -1616,10 +1823,604 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] Applied preserved whitespace and safe long-word wrapping to shared Markdown description displays and request payload detail fields.
 - [x] Printed request summaries also preserve the original description layout with `white-space: pre-wrap` and safe overflow wrapping.
 
-## Phase 7i: User Presence Controls and Company Color Standardization (Completed — 19 Sep 2026)
+## Phase 7r: Company Portal Session Parity and Intranet Removal (Completed — 19–20 Sep 2026)
 
-- [x] Added a session control to Admin → Users with **Online First**, **Offline First**, **Online Only**, **Offline Only**, and **All Sessions** options.
-- [x] Online presence refreshes every 30 seconds and whenever the browser regains focus, while preserving the last known state if a refresh fails.
-- [x] Standardized company and role colors across the portal: **BUCHI is green**, **Si-Ware is blue**, and **Full Access is yellow**.
-- [x] The role-color rule covers built-in and custom roles. Any role containing `BUCHI` is green even when legacy company metadata is missing.
-- [x] Applied the palette to Users, Roles administration cards, Profile, shared company badges, request details, and database company indicators.
+- [x] Removed the Intranet tile from the Company Portal landing page and removed Intranet from the sidebar's portal switcher.
+- [x] Removed the Intranet pages, API routes, content stores, page permissions, and role-level Intranet content controls. Company announcements remain available through Administration.
+- [x] Ported the Users session controls to Platform Administration: presence refreshes every 30 seconds and on window focus, with Online First, Offline First, Online Only, and Offline Only options.
+- [x] Standardized company and role badges across Platform Administration, profiles, request details, and shared company badges: BUCHI is green, Si-Ware is blue, and Full Access is yellow.
+
+## Phase 7s: Function-Scoped Notifications (Completed — 19 Sep 2026)
+
+- [x] Notification bells and unread counts are scoped to the active Administration, HR, or Finance portal; switching portals shows only that function's request and announcement activity.
+- [x] Added dedicated Administration, HR, and Finance notification lists, all displaying the notification creation date and time.
+- [x] Request notifications persist their owning/visible function metadata in both browser and server stores. Modules intentionally shared between Administration and HR appear in both legitimate scopes, while exclusive modules cannot leak into another function.
+- [x] Legacy notifications are classified from their request ID prefix, defaulting unknown records to Administration so old data cannot leak into HR or Finance.
+- [x] Notification links open request details inside the currently active function portal, including shared Administration/HR requests.
+
+## Phase 7t: Request Text Formatting Across All Functions (Completed — 19 Sep 2026)
+
+- [x] Preserved user-entered line breaks and spacing for every scalar request payload value shown by the shared Administration, HR, and Finance request-detail page, including nested and list values.
+- [x] Applied preserved whitespace to specialized HR Travel Letter details, HR request notes, and Finance Invoice Payment free-text fields shown in expanded list rows.
+- [x] Printed request summaries now preserve multiline formatting for every payload field, safely wrap long text, escape HTML, and no longer truncate values to 100 characters.
+
+## Phase 7u: Administration-Only Announcements (Completed — 19 Sep 2026)
+
+- [x] Removed both Announcements and Send Announcements from the HR and Finance sidebars and removed their four function-specific feed/composer routes.
+- [x] HR and Finance notification bells no longer poll announcement feeds or show previously generated announcement notifications.
+- [x] Announcement API ownership is restricted to Administration-owned `admin` and archived `company` buckets; HR/Finance announcement creation and management are no longer accepted.
+- [x] Disabled automatic sending of existing HR/Finance scheduled announcement templates without deleting their stored history, drafts, or templates.
+- [x] Administration retains its Announcements feed and Send Announcements composer unchanged.
+- [x] Announcement branding has one logo source: the template email header. The optional signature-logo upload, persistence, and delivery path were removed; legacy saved signature-logo values are ignored so they cannot produce a duplicate or broken image.
+
+## Phase 7v: IT Team in Portal Switcher (Completed — 20 Sep 2026)
+
+- [x] IT Team is always visible in the sidebar's Switch Portal menu alongside Administration, HR, and Finance.
+- [x] When `NEXT_PUBLIC_IT_SERVICE_DESK_URL` is configured, IT Team opens the external SolarWinds Service Desk in a new tab.
+- [x] When the URL is not configured, IT Team opens the Company Portal's IT card, where the missing configuration is shown instead of hiding the function completely.
+
+## Phase 7w: Department Email Routing, Credential Validation, and Scale Readiness Review (20 Sep 2026)
+
+- [x] Finance-owned requests use `ap@si-ware.com` as the department mailbox. HR-owned requests use `hr@si-ware.com`. Administration-owned requests retain `adminhelpdesk@si-ware.com` and their existing Administration Team email behavior.
+- [x] Finance and HR request submissions, status updates, comments, and approval routing use their function mailbox and continue including request-specific/form CC recipients. Finance Team-wide email is not added to routine Finance messages; HR Team-wide email is not added to routine HR messages. Approval decisions follow the owner function's recipient policy.
+- [x] The Finance Invoice Payment request submission passes its selected approver into the new-request CC list.
+- [x] Platform Administration's Notification Configuration displays the fixed sender address for each function and does not allow editing it:
+  - Administration: `adminhelpdesk@si-ware.com`
+  - HR: `hr@si-ware.com`
+  - Finance: `ap@si-ware.com`
+- [x] Gmail App Password and Workspace SMTP relay configurations require a 16-character alphanumeric App Password (spaces are stripped). The server rejects a password reused by another function and validates before both saving and test sends. Each function has its own stored account; HR and Finance cannot fall back to the legacy Administration account.
+- [x] Notification configuration save failures are shown to the administrator instead of being reported as a successful save. Test Email continues to verify actual SMTP authentication and delivery.
+- [x] Production build completed after these changes. Existing warnings remain: `next.config.ts` skips type/lint checks, the feedback user-feedback API imports a missing `notificationStore` export, and the repository has other existing TypeScript issues.
+- [ ] **Scale readiness — target: 15 functions, 1,000 users, ~500 new requests/day.** Current architecture is not ready for this target. The following work is required before growing function count or onboarding at that scale:
+  - [ ] Move requests, users, roles, comments, notifications, audit history, sessions, function configuration, and default assignees from JSON files into PostgreSQL with migrations, constraints, and transactions. The Prisma schema exists, but the JSON stores remain active sources of truth in production paths.
+  - [ ] Replace full request list downloads and whole-list browser `localStorage` synchronization with server-side filtering, cursor pagination, and incremental updates. Current clients fetch the full accessible request dataset on a 60-second sync interval.
+  - [ ] Add server-side ownership and permission checks to each request read/write operation. The request upsert endpoint must not accept arbitrary edits from any authenticated user.
+  - [ ] Restrict notification creation to validated server events and authorized recipients; do not trust arbitrary recipients/function scopes posted by a browser.
+  - [ ] Restrict Notification Configuration APIs to Platform Administration and move SMTP/API secrets out of browser `localStorage` and plaintext JSON backups into encrypted server-side secret storage.
+  - [ ] Make functions, module ownership, memberships, email accounts, navigation, notifications, and default assignees data-driven. Function ids and UI/configuration lists are currently hardcoded for Administration, HR, and Finance.
+  - [ ] Add database-backed pagination/search to Users, Audit Trail, and other administration screens; avoid embedding large avatar data URLs in the user list response.
+  - [ ] Move email/notification fan-out to a durable queue with retries and idempotency; add monitoring for failed sends and jobs.
+  - [ ] Move attachments to durable object storage with signed access links. Ensure backups include attachments and all required operational data, use off-host storage, encrypt secrets, and test restore procedures.
+  - [ ] Remove production TLS certificate-validation bypasses, then enable TypeScript, lint, and automated checks in the production build before deployment.
+- [ ] A PostgreSQL-based single application deployment is sufficient as the first scaling step; separate microservices are not a prerequisite. Benchmark database query patterns and notification load after pagination and migration before adding infrastructure.
+
+## Phase 7x: Function Request Coverage in Database Administration (20 Sep 2026)
+
+- [x] Platform Administration's Database page now lists request modules from Administration, HR, and Finance in its per-module counts and clear controls.
+- [x] HR modules covered: General Request, Letter Request, and Travel Letter. Finance modules covered: Reimbursement, Travel Reimbursement, and Invoice Payment.
+- [x] Request JSON import validation derives allowed module IDs from `MODULE_REGISTRY`, keeping imports aligned with registered function modules as the platform grows.
+- [x] Full backup and restore capture the shared request dataset (all functions); Clear All clears that shared dataset. Per-module clearing deletes the selected module's requests from both the browser cache and server store.
+- [ ] When adding a request module, ensure it is registered in `src/lib/functionRegistry.ts` and represented in the Database page's module metadata so counts, imports, and clear-by-module actions stay complete.
+
+## Phase 7y: Finance Expense Tables, Standardized Invoices & SLA Reminders (Completed - 21 Sep 2026)
+
+- [x] **Finance processing notice standardized across all three request forms:**
+  - Removed the requester-facing Normal/Urgent selection and replaced it with a single **Processing Time & Requirements** notice.
+  - The standard SLA is 4 working days. Requests without an approval cycle count from submission; requests with an approval cycle count from the timestamp when approval is received.
+  - Kept the note: "If any documents are missing, the request will be delayed an extra 2 working days after receiving the missing documents."
+- [x] **General Reimbursement expense table:**
+  - Replaced the single amount/currency/cost-center inputs with repeatable required rows: PO (only when **Has PO** is selected), Description, Cost Center, Currency, and Amount.
+  - Cost Center values come from Company Data; currencies are USD, EUR, and EGP; users can add/remove rows; the final row always shows every currency total, including zero totals.
+  - **No PO** removes the PO column and continues to require Direct Manager approval. The old downloadable/uploaded General Reimbursement Form section was removed.
+- [x] **Travel Reimbursement expense table:**
+  - Added repeatable Description / USD / Euro / EGP rows with totals for all three currencies.
+  - Default descriptions are Uber, Air Ticket, Hotel, Roaming, Train, Breakfast, and Others. Selecting Others requires free text.
+  - Travel descriptions are editable in Platform Administration -> Company Data - Si-Ware and are included in Company Data server sync, backup, restore, and clear operations.
+  - Removed the old downloadable/uploaded Travel Reimbursement Form section.
+- [x] **Invoice wording and behavior:**
+  - Every Finance request now uses the exact attachment heading **Attach Invoice** and shows: "If you have a hard copy, please provide it to the Finance Team."
+  - Removed the sentence prohibiting a full bank/credit-card statement from the personal-card evidence instructions.
+  - Renamed payment method **Ramp** to **Company Credit Card**, while displaying the new label for legacy Ramp records.
+  - PO / Contract / Other is visible to every Invoices Payment requester. The optional approval selector remains restricted to the exact Finance Team role.
+- [x] **Finance list and approval-email compatibility:** General and Travel list expansions show their row tables and per-currency totals; approval emails display per-currency totals when present; legacy single-amount records remain readable.
+- [x] **Automatic third-working-day SLA reminders:**
+  - `src/lib/financeSlaReminderScheduler.ts` runs hourly in the Node instrumentation process and creates one persistent in-app reminder per qualifying request for every active Finance Team member.
+  - For requests without approval, the SLA starts at submission. For requests requiring approval, no reminder is produced until approval is received, and the clock starts at that approval timestamp.
+  - Egypt working days are used (Friday and Saturday excluded). Completed, cancelled, delivered, and rejected requests are skipped. Deterministic reminder IDs prevent duplicates.
+  - The reminder states that one working day remains, includes the calculated deadline, and links directly to the Finance request.
+- [x] **SLA reminder history page:** `/departments/finance/sla-reminders` is listed under **Finance Team** in the sidebar and shows request, service, requester, SLA basis/start, deadline, reminder time, and current status. Both Finance Team and Full Access can view the page; other roles are redirected server-side. Reminder delivery remains Finance-Team-only.
+- [x] **Persistence and deployment:** reminder history is stored in `data/finance-sla-reminders.json` under the existing Docker `/app/data` bind mount. `.next-dev` is excluded from the Docker context so the image builds the current source instead of copying a stale host build. The production build passed, the Docker image was rebuilt, the container is healthy at `http://localhost:3003`, and scheduler startup was confirmed in container logs.
+
+## Recent Runtime Update (2026-09-20)
+- [x] Database page: added "Select Function" UI (Administration Team / HR Team / Finance Team) and function-filtered request pages — deployed to the running container at http://localhost:3003. Change was observed in the running instance but applied directly to the container rebuild and had not been committed at the time of deployment; committed note added to repository on 2026-09-20.
+
+## Phase 7z: Finance Request Experience, People Function Isolation & Travel HR Letters (Completed — 22 Sep 2026)
+
+- [x] **Finance Request Details and print output:**
+  - Reworked Finance request details into clear field cards and dedicated expense/invoice tables.
+  - Removed redundant standalone Amount and Priority cards where the information is represented by the relevant detail table.
+  - Supporting documents in request details now show filenames only; attachments remain on the Attachments tab and in **Print with Attachments**, not on the first printed sheet.
+  - Print output includes the Finance detail tables, with currency totals rendered in black and bold.
+- [x] **Standardized Finance expense tables:**
+  - General and Travel Reimbursement use matching repeatable expense-row tables and matching **Refund totals** rows: USD, EUR, and EGP shown in black/bold, including zero values.
+  - Request Details mirrors the submitted expense table and its totals rather than flattening values into unrelated cards.
+  - Invoices Payment now uses repeatable invoice rows with Supplier, PO Number when PO is selected, Invoice Amount, Currency, Payment Terms, and Payment Method.
+  - Contract removes the PO Number column; Other replaces it with an optional Description column. Invoice Amount totals are shown by currency and tables use the full available form width without nested scrollbars.
+- [x] **Finance SLA communication:**
+  - Request-facing SLA messaging states the working schedule: Sunday–Thursday, 9:00 AM–6:00 PM.
+  - This prevents after-hours submissions from being interpreted as if they started processing outside Finance working hours.
+- [x] **Function naming, navigation, and role model:**
+  - Renamed the dedicated HR function UI to **People Team / People Portal** to distinguish it from Administration's legacy HR onboarding/offboarding module; stable route and module IDs remain `hr` where required for compatibility.
+  - Added Finance and People navigation entries for My Requests and Team Requests after their team groups.
+  - Added function page registry entries for Finance Feedback & Reports and all Finance/People team pages.
+  - Roles support Finance Team, People Team, Administration Team, Full Access, Manager, Requester - Si-Ware, and Requester - BUCHI; the roles editor separates **Accessible Modules** (own-request visibility) from **View ALL Requests From** (all-request visibility).
+  - Removed legacy HR Letter and HR Travel Letter entries from the Administration role editor; they are People-only request channels.
+- [x] **Three-function request confidentiality:**
+  - `MODULE_REGISTRY` is the authoritative ownership model: Administration owns operational modules (including Travel), Finance owns its three finance modules, and People owns People General, HR Letter, and Travel-created HR Letter records.
+  - My Requests, Team Requests, All Requests, dashboards, feedback, notifications, request details, and sidebars are scoped by active function and enforced server-side for non-Full-Access users.
+  - Administration pages show Administration modules; People pages show People modules; Finance pages show Finance modules. A Full Access user can still use a direct URL by design, but each selected portal renders only its own function data.
+  - Team-role variants created in Roles (for example `People Team - Payroll` or legacy dash-suffixed People roles) retain their function identity while their explicit Read / Read Own permissions continue to determine data visibility.
+- [x] **Feedback and email function routing:**
+  - Feedback surveys and responses derive the request module/function from the stored request on the server rather than trusting browser input.
+  - Feedback stays inside its owning function's Feedback & Reports page and uses the corresponding function mailbox: Administration, People, or Finance.
+  - Function-specific fallback display names are Si-Ware Administration Team, Si-Ware People Team, and Si-Ware Finance Team.
+  - Feedback report isolation is enforced twice: the API verifies every response against the authoritative stored request(s), and the portal report fails closed if a covered request cannot be verified as owned by that portal. Full Access users pass the active portal's function explicitly, so opening Finance never falls back to Administration-wide feedback.
+- [x] **Travel → People HR Letter integration:**
+  - A Travel request that requests an HR letter creates one People-owned `hr_travel_letter` record when it enters processing.
+  - Standard and Travel-created HR Letters share the readable sequential ID series `HRLTR-YYYY-####`; the Travel request stores the generated HR Letter ID as its link.
+  - Legacy timestamp-style HR Letter IDs are migrated idempotently to the sequential series, their Travel link is repaired, and the old record is removed so it cannot appear twice.
+  - Travel-created HR Letters appear in both People Team → HR Letter Requests and People Team → All Requests. HR Letter permissions include the linked Travel-letter queue so People staff can work all letters assigned to their function.
+  - The People HR Letter detail view displays the original Travel ID and copied reference data as read-only. It no longer links People users to Administration → All Requests; it explicitly states that the source Travel request is restricted to the Administration Team.
+- [x] **Verification and deployment:**
+  - Targeted TypeScript checks and `git diff --check` were run for the changed files.
+  - The Docker application was rebuilt after the changes and `company-portal-app` is healthy on `http://localhost:3003`.
+
+## Phase 8: Function-Scoped Request Access and People HR Letter Workflow (Completed - 23 Sep 2026)
+
+- [x] **Function-scoped All Requests:**
+  - The three work queues are independently permissioned: **Administration All Requests**, **Finance All Requests**, and **People All Requests**.
+  - Opening a function-level All Requests page requires its matching Page Access permission. Data shown in that page is then limited per request module by the role's **View ALL Requests From** grants.
+  - The role editor now labels the Administration page explicitly as **Administration All Requests**, beside the existing People and Finance equivalents.
+  - Aggregate queues evaluate each request module separately. A missing grant to an unrelated shared module can no longer hide an otherwise permitted People or Finance request.
+- [x] **Confidentiality enforcement:**
+  - Request details, comments, attachments, attachment downloads, and direct request API access all enforce the same server-side function/module visibility rule.
+  - Unauthorized direct links return an access-restricted response without exposing request contents. Requesters can view only their own requests (or requests on which they are explicitly CC'd); cross-function team members cannot view another function's data unless granted access.
+- [x] **Travel-created People HR Letters:**
+  - Travel-created HR Letters are People-owned and visible to the requester and authorized People Team members, while the originating Administration Travel request remains protected.
+  - HR Letter details use the standard status selector with New, In Progress, Completed, and Cancelled; creation activity is recorded as a system creation event rather than a status change.
+  - Authorized requesters and People Team members can use Activity, Comments, Attachments, and CC recipients on the HR Letter record.
+- [x] **Local deployment:**
+  - The Docker image was rebuilt and the local application container was recreated successfully and passed its health check.
+
+## Phase 9: Security Audit Logging (Implemented - 23 Sep 2026)
+
+- [x] **Durable security event log:**
+  - Server audit records persist in `data/audit-log.json` (inside the Docker data volume) with UTC timestamps, actor identity, action, target, outcome, route context, and available client IP/user-agent information.
+  - Each new record stores the prior record checksum and its own SHA-256 checksum, providing a tamper-evidence chain for audit review. Retention is capped at 10,000 records; production evidence requirements must define retention and export/centralized-log policy.
+- [x] **Authentication and access events:**
+  - Records credential and Google login success/failure, inactive-account denial, rate limiting, sign-out, denied-page access, and authenticated page navigation.
+  - Page navigation is recorded for Administration, Finance, People, and Platform Administration. Raw mouse clicks and form values are intentionally not logged: they create excessive noise and could capture confidential information without providing meaningful security evidence.
+- [x] **User and system actions:**
+  - Request create/update/delete, bulk imports/deletes, user and role changes, password resets, company-data changes, and existing database/maintenance operations are shown in the Audit Trail.
+  - Audit Trail adds Authentication, Access, and System categories and presents outcome, route, and IP context where available.
+- [ ] **Operational control required outside code:**
+  - Configure centralized, access-controlled log forwarding/SIEM, retention and review cadence, time synchronization, alert thresholds, incident response ownership, and tested backup/restore procedures. These are organizational controls needed to evidence ISO/IEC 27001:2022 Annex A 8.15/8.16; this application logging alone does not certify compliance.
+
+### Phase 9 Completion Addendum (23 Sep 2026)
+
+- [x] **Audit dimensions and review filters:**
+  - Every Audit Trail record displays and can be filtered by **Function** (Administration, People, Finance, Platform Administration, or System) and **Company** (Si-Ware Systems, BUCHI, System / Not applicable, or Not specified).
+  - New events retain structured Function data; legacy events are classified safely from their request/module, route, actor, and event context so no record is left without a visible classification.
+- [x] **Email delivery evidence:**
+  - The central mail sender logs every successful or failed system email in the **Email** Audit Trail category with Function, linked Request ID when available, From, To, CC, subject, and delivery outcome. Bodies and attachments are never logged.
+  - A manual **Resend Approval Email** creates both the delivery event and a distinct **Approval email resent** event identifying the actor, request, manager recipient, and CC list.
+- [x] **Logging hardening:**
+  - Audit values are sanitized and bounded before persistence to prevent log injection through carriage returns, line feeds, or null characters.
+  - The protected Audit Log API verifies the SHA-256 chain and returns the verification result for monitoring/integration use.
+  - Production build validation passed and the Docker app was rebuilt and restarted successfully after the audit enhancements.
+
+## Phase 10: Permission-Aware Support Functions (Implemented - 23 Sep 2026)
+
+- [x] **Landing-page function visibility:** Administration, People, and Finance function cards are rendered only when the signed-in role has access to at least one page in that function. The card opens the first permitted page, preventing an unavailable function from appearing as selectable.
+- [x] **IT Team integration:** Added **IT Team Services** to the role editor under its own **IT** Page Access group. Granting `page:it-services` shows the IT Team landing card; removing the permission hides it. The card opens the configured external SolarWinds Service Desk URL, and the reserved `/departments/it` path is protected by the same permission for future in-portal use.
+- [x] **Full Access behavior:** Roles with the wildcard permission retain visibility of all support functions, including IT.
+- [x] **Verification and local deployment:** Production build passed; the Docker image was rebuilt and `company-portal-app` passed its health check.
+
+### Corporate Landing-Page Visual Refresh (23 Sep 2026)
+
+- [x] **Support-function cards:** Replaced bright, app-style icon blocks with a consistent enterprise visual system: restrained outlined icon containers and professional line icons for Administration (briefcase), People (team), Finance (institution), IT (headset), and Platform Administration (shield). The change preserves card behavior, permissions, and external-link handling.
+- [x] **Verification and local deployment:** Production build passed; the local Docker image was rebuilt and the portal health check passed.
+
+### Company Portal Landing, Guidance, and Finance Currency Enhancements (24 Sep 2026)
+
+- [x] **Help and first-request guidance:** Added central module/function guidance, a Help journey manual, and first-request instructions across request forms. The Help entry remains available from the portal chrome and guidance is scoped to the user’s accessible module.
+- [x] **Finance currency consistency:** Invoice currency fields use the shared global currency set throughout Finance. Refund Currency remains intentionally restricted to its existing currency list.
+- [x] **Landing-page organization:** The landing page now presents authorized Support Functions first, including the external IT Service Desk, with an optional Platform Administration shortcut only for users with platform permissions. Configurable Main Apps appear below in a single responsive desktop row without horizontal scrolling.
+- [x] **Platform-managed applications and logos:** Platform Settings supports up to nine Main Apps with names, URLs, built-in icons, custom PNG/JPG icon assets, and enablement controls. Support Function cards also support configurable PNG/JPG logos for Administration, People, Finance, and IT. Uploaded assets are stored server-side and served to all portal users.
+- [x] **Brand and accessibility polish:** Landing-card accent lines use Si-Ware navy (`#263d8b`). Typography, card alignment, status treatment, hover states, and focused layout were refined while retaining the approved background. The landing dark-mode switch uses the resolved theme and has an explicit top-layer stacking order so it remains clickable.
+- [x] **Verification and local deployment:** Production builds passed for the final changes. The compiled application was copied to `company-portal-app`, restarted, and confirmed healthy at `http://localhost:3003`.
+
+### Dark-Mode Contrast Refinement (24 Sep 2026)
+
+- [x] **Clear Si-Ware dark theme:** Strengthened landing-page dark-mode contrast with navy panel surfaces, distinct card layers, readable secondary text, cyan action states, and visible icon containers. The Si-Ware logo uses a high-contrast dark treatment while the landing background remains consistent with the approved design.
+- [x] **Interactive feedback:** Support and Main App cards retain their motion but now provide clearer dark-mode borders and cyan hover feedback. The top bar stays above page content so the theme switch remains clickable.
+- [x] **Verification and local deployment:** Production build passed; `company-portal-app` was restarted and passed its health check.
+
+### Company Portal UX, Branding, and Responsive Refinement (24 Sep 2026)
+
+- [x] **Per-module onboarding:** Every authenticated user receives the one-time Company Portal guidance when opening their first new request in each module. Completion is saved independently by user and module, so viewing Shipping guidance does not suppress Travel, People, or Finance guidance. Existing users receive the updated guidance version on their next first use of each module.
+- [x] **Configurable support-function branding:** Uploaded Administration, People, Finance, and IT logos are used consistently on landing cards, the Switch Portal menu, and each in-portal service hub header. Built-in icons remain as accessible fallbacks if no custom logo is configured.
+- [x] **Landing visual consistency:** The IT Team card uses the same Si-Ware navy status, logo-frame, and card treatment as the other Support Functions while retaining its SolarWinds label. Main App cards use a wider background-colour hover halo and soft shadow; the grid allows the effect to extend on every side without clipping.
+- [x] **Responsive Users management:** Create User and Edit User dialogs use the shared portal dialog layer, remain within the viewport on mobile, and scroll internally when their content exceeds the screen height. The Create User flow includes selectable Company and Role fields.
+- [x] **Verification and local deployment:** Production builds passed for these changes. The compiled application was copied to `company-portal-app`, restarted, and confirmed healthy at `http://localhost:3003`.
+
+## Phase 11: Synology Recovery Backup Handoff (27 Sep 2026)
+
+- [x] **Production topology confirmed:** The Company Portal production host is Ubuntu at `192.168.1.184`; the Synology NAS is `192.168.2.204`. Recovery backups are intended for the NAS shared-folder destination `//192.168.2.204/Si-Ware Apps/Company Portal`.
+- [x] **Platform Administration controls:** The Database page includes Synology Recovery Backup controls for enablement, destination, daily backup time, retention, retention pruning, and an on-demand backup request. Runtime success/failure status is written by the host backup worker, not trusted from the browser.
+- [x] **Backup method:** Each run creates a PostgreSQL logical `pg_dump` and synchronizes the Portal `/app/data` content to the NAS without deletion mirroring. Retention prunes only old PostgreSQL dumps and manifests; it never automatically deletes Portal data from the NAS.
+- [x] **Ubuntu host automation prepared:** `scripts/install-synology-backup-ubuntu.sh` installs a systemd mount service and five-minute backup timer; `scripts/synology-company-portal-backup.sh` is the host worker. The one-time deployment must be performed on Ubuntu after confirming the host data-volume path and Docker database container name.
+- [x] **Secret handling:** NAS credentials must remain outside the Portal database, browser storage, audit data, and backups. On Ubuntu they belong in the root-owned `/etc/company-portal/synology-credentials` file (mode `0600`); a future GUI credential-update feature requires a separate secured host-side service.
+- [x] **Recovery history:** Synology Snapshot Replication is configured at the shared-folder level, so it can retain historical file states efficiently alongside the daily recovery backup. It is separate from the PostgreSQL-dump retention policy.
+
+### Dark-Mode Landing Experience Refinement (27 Sep 2026)
+
+- [x] **Premium dark visual system:** The landing page now uses layered deep-navy surfaces, subtle blue/cyan ambient lighting, softer section depth, and high-contrast typography while retaining Si-Ware branding.
+- [x] **Interactive polish:** Support Function and Main App cards have clearer borders, richer dark surfaces, restrained glow treatment, and more visible hover/focus feedback. The Platform Administration shortcut, top-bar actions, account control, and feedback call-to-action use matching dark-mode states.
+- [x] **Unified, formal landing hierarchy:** The landing title and the Support Functions/Main Apps headings use one solid Si-Ware blue (`#173f91`) in light mode and white in dark mode. This removes decorative heading gradients and keeps the hierarchy easy to scan.
+- [x] **Shared icon and action pattern:** Support Function and Main App icon tiles use the same filled blue treatment with a restrained shadow. Action labels remain formal text links with clear arrows and hover contrast instead of decorative button pills; app logos retain padding so the tile colour remains visible.
+- [x] **Discoverable release control:** The What’s New launcher has standard hover lift, press feedback, keyboard-focus outline, and a subtle sparkle motion. Its existing click action opens the releases dialog, while the landing top-bar and feedback launcher use matching light/dark hover states.
+- [x] **Verification and local deployment:** Production build completed successfully. The compiled build was copied to `company-portal-app`, the container was restarted, and it passed its health check; `/landing` responds with its expected authentication redirect.
+
+### Approval Authorization Coverage (27 Sep 2026)
+
+- [x] **Supported approval modules:** Administration approvals apply to Shipping, Purchase, and Travel. Finance approvals apply to No-PO Reimbursement, Travel Reimbursement, and non-PO Invoice Payment. PO-backed Invoice Payment normally bypasses manager approval because Purchasing provides the approval path, but Finance Team or Full Access may optionally select an additional approver (see Phase 26). People requests currently have no defined approval workflow; IT requests remain in SolarWinds.
+- [x] **Approval-link authorization:** Approve/reject actions use an HMAC-signed, 72-hour token bound to the request, action, and assigned Direct/Authorized Manager. The assigned manager must sign in afresh using the same email address; the server also checks the request is Awaiting Approval, has not already been decided, and records successful and denied attempts. Rejection requires a reason.
+- [ ] **Required hardening:** The normal Portal status-update path must enforce manager approval server-side so a team user cannot manually transition an approval-required request from Awaiting Approval to In Progress without a recorded manager decision. This is required before describing approval authorization as complete. People approval policy must also be defined if People requests require approval.
+
+## Phase 12: Portal Experience, Feedback Delivery, and Formal Email System (Completed - 28 Sep 2026)
+
+- [x] **Unified portal chrome and landing visual language:**
+  - The landing page and all portal shells use a coordinated Si-Ware light/dark visual system: deep navy and restrained blue/cyan ambient gradients in dark mode, with readable card layers, controls, borders, and focus states.
+  - The top-bar logo is fixed at the true visual center, remains clickable to `/landing`, and keeps the existing icon set unchanged. The landing-page gradient is independent from the sidebar so portal branding does not visually bleed into navigation.
+  - Collapsed sidebars use a frameless Home icon that returns to `/landing`; the full Si-Ware mark remains available in the centered top bar.
+  - Breadcrumbs route to the active function's service hub (Administration, People, or Finance) rather than a generic dashboard.
+- [x] **Per-function sidebar branding:**
+  - Platform Administration -> Settings lets an administrator edit Brand Name and Brand Subtitle independently for Administration, People, and Finance.
+  - Settings retain the legacy Administration name migration (`Admin Portal` becomes `Administration Team`) and are applied by `Sidebar.tsx` according to the active portal. Defaults are Administration Team, People Portal, and Finance Portal with the Si-Ware Systems subtitle.
+- [x] **Request guidance and submission experience:**
+  - `helpGuidance.ts`, `JourneyManual.tsx`, and `FirstRequestGuide.tsx` provide module-specific instructions, field notes, required-document reminders, and post-submission expectations for every supported function/module.
+  - Guidance no longer tells users to update an existing request; it directs them to submit a new request and use comments only for follow-up information where appropriate.
+  - Invoice Payment guidance was corrected to refer only to fields that exist in the form. Guidance panels retain readable emerald/blue contrast in dark mode.
+  - A reusable `RequestSubmissionSuccess` toast appears after every successful request submission with the generated request ID and a My Requests follow-up route.
+- [x] **Reliable feedback-survey delivery for every function:**
+  - Completion/delivery transitions are handled by the authoritative server request-upsert route, not a best-effort browser fetch. This covers Administration, People, and Finance request modules even if the user navigates away or closes the tab.
+  - `feedbackSurveyDelivery.ts` creates one server-persisted survey per request, honours per-function enablement/templates, sends through the owning function's SMTP account, and prevents duplicate sends. A pending survey is retained after a delivery error so the authenticated survey endpoint can retry it without creating a second survey.
+  - The server response exposes a delivery outcome (`sent`, `skipped`, or `failed`); every survey mail carries `X-ARP-Request-ID` so the central email audit can tie delivery evidence to the request.
+  - The browser-local feedback-survey simulation and duplicate request-detail fetch trigger were removed. The feedback card remains available after completion for in-portal feedback.
+- [x] **Feedback survey page and email redesign:**
+  - `/feedback-survey` uses the same Si-Ware navy/blue landing style, a high-contrast logo tile, request summary, accessible rating controls, explicit dark-mode form surfaces, and unified steel-blue outer border in both themes.
+  - Feedback survey mail uses a formal Si-Ware header with a larger logo, structured completed-request summary, introductory panel, color-coded rating choices, clear comment call-to-action, and audit-linked delivery headers.
+- [x] **Formal transactional email system:**
+  - Request status, new-request, and comment notifications share the formal Si-Ware structure: larger branded logo, navy/blue header, structured request summary, clear primary action, professional spacing, and formal footer.
+  - The same delivery-layer styling normalizes legacy approval templates for Administration, People, and Finance. Welcome, announcement, feedback-survey, and feedback-status emails use the same visual language and function-appropriate sender account.
+  - New request, comment, and status notifications continue to use the existing `sendRequestUpdateEmail` routing, so their module determines the correct Administration, People, or Finance mailbox.
+- [x] **Comment-only email attachments and secure portal links:**
+  - Files attached to a comment are included as real attachments only on that comment's notification email; regular request attachments and unrelated notification emails are intentionally unchanged.
+  - The browser sends only comment attachment IDs to the notification endpoint. The server resolves the files from `commentsStore`, validates base64 payloads, applies per-file (10 MB) and total (20 MB) email limits, and attaches only those stored files.
+  - Comment emails list each attachment with an `Open <filename> in the portal` link. The new authenticated route `/api/requests/[id]/comments/attachments/[attachmentId]/open` verifies normal request access before serving the file inline, so an emailed link never bypasses function, requester, or CC visibility rules.
+- [x] **Verification and local deployment:**
+  - Production builds completed successfully after the portal, feedback, email, and comment-attachment changes (the project build intentionally skips type and lint validation).
+  - Compiled `.next-dev` output was copied to `company-portal-app`, the container was restarted, and `http://localhost:3003/feedback-survey` returned HTTP 200 after the health check passed.
+
+## Phase 13: Request Details, CC Traceability, Attachments, and Print Consistency (Completed - 28 Sep 2026)
+
+- [x] **Unified request-detail attachments:**
+  - The shared request detail page now detects attachment metadata by its persisted `{ id, name/fileName, url }` shape rather than relying on a fixed list of module field names. New form upload fields are therefore included automatically.
+  - Raw attachment metadata (storage URLs, checksums, uploader data, and JSON) is suppressed from Request Details. Attachments are presented once in a dedicated **Attachments** card as hyperlinks using their actual filenames.
+  - Attachments are grouped into **Attachments from Form** (retaining the source field label, such as Invitation Letter, Passport, or Supporting Document) and **Comment Attachments**.
+  - Every comment attachment identifies the comment author and the parent comment's date/time in both the request detail page and printed summary.
+- [x] **Print-summary parity for every request module:**
+  - The central shared print renderer now uses one standardized Request Information order: Requester, Assigned To, Created, Last Updated, and a single combined **CC Recipients** field.
+  - The primary request narrative appears once as the first standard label/value field in **Request Details**. It resolves `Description`, `requestDescription`, `Purpose of Trip`, or `Purpose` as applicable; Travel retains the exact **Purpose of Trip** label.
+  - The same primary narrative keys are excluded from the remaining payload grid, preventing duplicate descriptions. Attachment metadata is likewise excluded from the payload grid and rendered once under grouped attachments.
+  - Printed attachment groups use real file-name links, form-field labels, comment author/date/time, and file sizes. This applies to every module using the shared request detail/print route.
+  - Finance Reimbursement print and on-screen expense tables show separate, correct **Invoice totals** and **Refund totals** by USD, EUR, and EGP; persisted totals remain a fallback for legacy data.
+- [x] **CC recipients: unified display, attribution, and audit behavior:**
+  - Form CC and Comment-added CC recipients are shown as one de-duplicated recipient list in the Comments panel and as one combined **CC Recipients** field in print.
+  - The Request Details page separately explains provenance: form recipients are attributed to the requester, while Comment-added recipients record the actor and timestamp. Existing recipients without historical attribution are explicitly marked as legacy.
+  - `EngineRequest.commentCcRecipients` persists email, actor name/email, and addition time. `updateAdminCc()` tracks additions/removals, preserves attribution for retained recipients, and sends a named audit action.
+  - The request upsert API no longer writes false `request_edited` audit records for ordinary background synchronization. Explicit CC changes record `cc_recipients_updated`; the Audit Trail labels these as **CC Recipients updated** and ignores legacy sync-only edit noise.
+  - The specialized HR Travel Letter detail page uses the same CC-attribution update path.
+- [x] **Verification and local deployment:**
+  - Production builds completed successfully after the shared request detail, print, CC, attachment, and audit updates (the configured build intentionally skips type and lint validation).
+  - The compiled `.next-dev` output was deployed to `company-portal-app`; after restart the container was healthy and the portal feedback route returned HTTP 200.
+
+## Phase 14: Finance SLA Visibility, Export Traceability, Native Google Sheets, and Mobile Refinement (Implemented - 28 Sep 2026)
+
+- [x] **Finance SLA reminders are visible where Finance works:**
+  - The Finance sidebar displays an amber/pulsing count badge beside **SLA Reminders**. The Finance dashboard displays a prominent, clickable SLA alert when open reminders exist.
+  - Each Finance request-list table receives a full-width SLA notice immediately above the table without altering table columns or table width. The notice is scoped to the active queue: Finance All Requests sees all Finance reminders, while Reimbursement, Travel Reimbursement, and Invoices Payment see only their own module's reminders. It links directly to `/departments/finance/sla-reminders`.
+  - The scheduler includes active **Full Access** users as the operational fallback when no dedicated Finance Team user exists, so reminders are not silently suppressed during roster setup.
+- [x] **Request-thread reminder evidence:**
+  - Each SLA event creates one idempotent system comment from **Finance SLA Monitor** in the affected request's Comments tab. The comment includes the working-day basis and calculated deadline.
+  - SLA comments use a distinct amber card, monitor avatar, and **SLA reminder** badge so they cannot be mistaken for routine comments.
+  - Existing persisted reminder records are backfilled with the request-thread comment exactly once; scheduler reruns do not duplicate comments, notifications, or reminder records.
+- [x] **Finance SLA email delivery:**
+  - Each qualifying reminder sends one formal, actionable email exclusively to `ap@si-ware.com`. The email contains the request title/ID, module, requester, current status, SLA basis/day, deadline, and an authenticated direct link to `/departments/finance/requests/[id]`.
+  - `data/finance-sla-reminders.json` persists `emailSentAt`; delivery is marked only after SMTP accepts the message. Failed delivery remains eligible for a later scheduler retry, while accepted deliveries are never resent.
+  - Finance SMTP is used when configured. During Finance-mailbox setup, the existing secure Administration SMTP transport is used as a delivery fallback while the recipient remains only `ap@si-ware.com`.
+- [x] **Explicit SLA and export audit trail:**
+  - Reminder records persist audit markers so Audit Trail receives one **Finance SLA reminder raised** System event and one **Finance SLA email delivered** Email event per reminder, including request context, deadline, recipient, Finance function, actor, and timestamp. Existing active reminders are backfilled once.
+  - The common mail delivery layer accepts audit-title/context headers, allowing Finance SLA mail to appear as **Finance SLA reminder email** rather than an ambiguous generic message.
+  - Every future request export is captured as **Request export** in the System Audit category with the authenticated actor, timestamp, export scope, modules, output type, and number of request rows. Historical downloads that predate this feature cannot be reconstructed.
+  - Audit action names include `request_exported`, `finance_sla_reminder_raised`, and `finance_sla_email_delivered`. `serverAuditLog` continues to protect all records with the existing chained SHA-256 integrity evidence.
+- [x] **Request export placement and formats:**
+  - `RequestExportMenu` is injected immediately above request-list tables rather than the global top bar, keeping the control contextual and preserving all existing table dimensions.
+  - Supported Administration, People, and Finance request-list routes export a normalized common column set plus module-prefixed payload columns. This makes combined All Requests exports unambiguous while preserving each module's fields.
+  - CSV export remains available for Excel/Sheets compatibility. Browser-only clipboard/paste export was removed.
+- [x] **Native Google Sheets export:**
+  - **Create Google Sheet** posts the filtered table to a short-lived, single-use server job, starts the user-owned Google OAuth Sheets authorization flow, creates a spreadsheet through the Google Sheets API, writes the complete table, then redirects the browser directly to the created Sheet in the user's Google Drive. It never downloads an `.xlsx` file.
+  - OAuth export jobs are stored temporarily in `data/google-sheets-exports.json`, bound to the initiating portal user, expire after 15 minutes, and are consumed when the callback is used. The job contains the export data only while Google authorization is in progress.
+  - Required Google configuration: enable **Google Sheets API** in the Portal OAuth project and register `${NEXTAUTH_URL}/api/google-sheets/callback` (for local development, `http://localhost:3003/api/google-sheets/callback`). `GOOGLE_SHEETS_REDIRECT_URI` may override the derived callback address for production deployments.
+  - The callback validates portal session and single-use state, exchanges the authorization code server-side, creates/writes the Google Sheet under the user's Google account, records the completed export in Audit Trail, and redirects to Google. Export data is bounded to 5,000 request rows, 300 columns, and 45,000 characters per cell.
+- [x] **Responsive portal refinements:**
+  - The global mobile top bar keeps every existing header action visible in a dedicated top row while placing the centered Si-Ware logo below it; no action icons are hidden on supported mobile widths.
+  - Landing-page **Support Functions** and **What’s New** no longer overlap on mobile: the update control stacks beneath the heading on small screens and returns to its right-aligned desktop position from the `sm` breakpoint.
+- [x] **Verification and local deployment:**
+  - Production builds completed successfully after the SLA, audit, export, mobile, and Google Sheets changes (`npm run build`; the project configuration intentionally skips separate type/lint validation).
+  - Compiled `.next-dev` output was copied to `company-portal-app`, the container was restarted, and it passed its health check. The secured Google Sheets export endpoint correctly rejects unauthenticated calls; the full Google creation flow requires the signed-in browser user to complete Google authorization.
+
+## Phase 15: Unified Operational Request Queues (Completed - 28 Sep 2026)
+
+- [x] **Shared Finance-style queue pattern:**
+  - Added `OperationalPageHeader` and `OperationalStatusGrid` as reusable UI primitives. They provide the approved operational hierarchy: eyebrow/title/description/actions, compact status summaries, active-state indication, keyboard focus treatment, dark-mode contrast, and responsive six/seven-card grids.
+  - Finance Travel Reimbursement, Invoice Payment, and General Reimbursement use the same status-summary system. People’s reusable General/All Request views, Administration Travel, Event, Purchase, Maintenance, HR, Shipping, Import, Export, and Administration All Requests now use the same visual language instead of module-specific card designs.
+  - Administration and People request queues retain their module-specific fields and workflow behavior; the work standardizes presentation and navigation controls only.
+- [x] **Formal queue toolbar and table surfaces:**
+  - Request-list cards use one compact structure: search/status controls in the first row; contextual filters on the left and result count plus Export on the right in the second row. The table width, columns, sorting, and row actions are unchanged.
+  - Request export uses an explicit `data-request-export-slot` target in supported queue toolbars. This makes Export appear once in the intended location and prevents the former duplicate/local-menu placement on Administration queues.
+  - CC visibility remains available where users need it. In Administration team queues it is intentionally positioned beside the Company/queue filters on the left, while the live count and Export action remain aligned on the right, matching Finance.
+  - Shipping queues retain carrier filters; Shipping Import additionally retains its import Type filter (Supplier Will Ship / Si-Ware Will Ship).
+- [x] **Permissions and navigation consistency:**
+  - `export_requests` is a role permission with an **Export Requests** label. The common export menu checks this permission, while Full Access roles retain export access.
+  - System Notices is registered under Platform Administration rather than Administration, so the role editor and navigation no longer expose it in the wrong function.
+- [x] **Interaction and responsive polish:**
+  - The What’s New launcher has visible hover, press, and focus feedback in dark mode.
+  - Queue headers, primary actions, status cards, filters, counters, and export controls remain usable at desktop and mobile breakpoints without hiding controls.
+- [x] **Verification and local deployment:**
+  - Production builds passed after the queue consistency and CC-placement changes (`npm run build`; project configuration intentionally skips separate type/lint validation).
+  - To avoid Docker compiler-cache copy failures, only the production runtime build output (`server`, `static`, build ID, and manifests) was copied to `company-portal-app`; the container was restarted and confirmed healthy.
+
+## Phase 16: Complete Queue Status Coverage and Strict Role Page Access (Implemented - 28 Sep 2026)
+
+- [x] **Complete status summaries for Administration queues:**
+  - **Administration All Requests** now has the same operational card set as the approved Finance pattern: Total Requests, New, Awaiting Approval, In Progress, Completed, and Cancelled. Each card filters the table and the Total card restores the full queue.
+  - **Administration HR** now summarizes actual workflow status (Total, New, In Progress, Completed, Cancelled) instead of mixing request-type totals into status cards. Onboarding and Offboarding remain available through their table tabs.
+  - Every other request-list module was audited. Each shows every status that belongs to its workflow: Finance and Travel include Awaiting Approval; Shipping includes In Customs and Delivered; Purchase/Event expose Delivered where it is their terminal workflow state; modules without an approval/cancellation state do not invent one.
+- [x] **Central page registry is the permission authority:**
+  - `permissionForPath()` now derives exact and dynamic page permissions from `pageRegistry.ts`, the same source that renders the role-editor checkboxes. This covers Administration, People, Finance, and Platform Administration routes consistently, including Portal Updates, Portal Feedback, and System Notices.
+  - Nested module action/detail URLs retain their parent module-page permission where no separate Role checkbox exists. Dynamic request-detail routes resolve to their exact registered detail permission.
+  - Sidebar visibility, middleware direct-URL protection, and dashboard/platform layouts all use the same `canAccessPath()` rule. An unchecked page is hidden from navigation and direct access redirects to `/unauthorized`.
+  - Legacy broad fallbacks were removed: `settings`, `manage_users`, or similar operational permissions no longer make an unchecked Platform page visible. Full Access / `*` remains the deliberate, explicit all-pages exception.
+- [x] **Role changes persist without silent restoration:**
+  - `rolesStore` no longer auto-adds page permissions, request permissions, or module access to existing Finance Team, People Team, Requester, or Manager roles whenever roles are read. A saved unchecked permission remains unchecked.
+  - The role editor's module synchronization now removes all linked child pages for Administration Shipping (main, new, import, export) and Administration HR (main, new, onboarding, offboarding) when its module is unchecked.
+  - Role validation expectation: test with a user assigned to the restricted role. A **Full Access** user intentionally retains every page through the wildcard permission and is not a valid restricted-access test account. After a role save, affected users should refresh their session or sign out/in.
+- [x] **Platform Administration navigation and System Notices retirement:**
+  - The TopBar Platform Administration shield and Landing shortcut appear only if the user can access at least one permitted Platform Administration page. Its eligible route set includes Users, Roles, Settings, Notifications, Whatâ€™s New & Releases, Portal Feedback, Company Data, Audit Trail, and Database.
+  - **System Notices is retired.** It is removed from role permissions, the Platform Administration sidebar, and platform-navigation eligibility. Existing `page:system-notices` grants are automatically removed when roles are read, and `/system/notices` permanently redirects to `/admin/portal-updates`.
+  - No release data is lost or duplicated: `data/notices.json` is already the shared source for **Whatâ€™s New & Releases**. User feedback remains in `data/user-feedback.json`, and its notification-email links now open **Portal Feedback**.
+- [x] **Verification:**
+  - Repeated `npm run build` production compilation completed successfully after the queue and permission work (the project intentionally skips separate type/lint validation).
+  - The changes are source-controlled locally and require the normal commit, push, and Ubuntu Docker deployment before the remote portal reflects them.
+
+## Phase 17: Finance Access to Administration Travel (Implemented - 29 Sep 2026)
+
+- [x] **Persistent cross-function Travel access:**
+  - Finance Team is the designated processing audience for Administration Travel requests. Legacy Finance Team roles without module-access configuration are bootstrapped once with the **Travel** page, `travel` module visibility, and View All access, preventing the Travel page from opening with an empty request table.
+  - The bootstrap never overwrites an explicit `readModules` selection. An administrator can still remove Travel in Roles and that saved decision remains authoritative.
+  - The Travel queue now re-applies its request scope when the authenticated session's module grants change, preventing an initial session render from leaving a correctly authorized user with an empty table.
+
+## Phase 18: Searchable Finance Cost Centers (Implemented - 29 Sep 2026)
+
+- [x] **Reimbursement expense rows:**
+  - Each Cost Center selector now uses the shared keyboard-accessible searchable selector. Users can type to filter cost-center names, select with mouse or keyboard, and retain the existing validation and compact table layout.
+
+## Phase 19: Ubuntu Synology Backup Installer Compatibility (Implemented - 29 Sep 2026)
+
+- [x] **Systemd mount path:**
+  - The Ubuntu Synology installer now generates its CIFS mount unit with `/usr/bin/mount`, the location supplied by Ubuntu's merged `/usr` layout. This prevents systemd `status=203/EXEC` failures before any NAS authentication or network connection is attempted.
+  - Production validation confirmed the NAS share is reachable through SMB. The protected Ubuntu credential file must use the exact Synology account name (`company portal`, with a space, for this deployment) and `domain=WORKGROUP`; no NAS credentials are committed to the repository.
+  - Once the CIFS mount reports `active`, rerunning the installer creates the five-minute systemd timer. The Portal Database page then controls whether a daily recovery copy runs, its time, destination below the protected mount, and retention.
+
+## Phase 20: Administration HR Queue Render Fix (Implemented - 29 Sep 2026)
+
+- [x] **HR Onboarding and Offboarding routes:**
+  - Restored the missing Lucide `Clock` import used by the In Progress status card. This removed the production `ReferenceError: Clock is not defined` that caused `/hr/onboarding` and `/hr/offboarding` to fall into the global page error boundary.
+
+## Phase 21: Role Deletion Persistence (Implemented - 29 Sep 2026)
+
+- [x] **No silent role recreation:**
+  - Once `data/roles.json` exists, it is administrator-owned. Reading roles no longer recreates deleted Manager, Manager - BUCHI, Requester - Si-Ware, or Requester - BUCHI entries. Deleting a role in Platform Administration now persists after refresh and restart.
+  - Default roles are still seeded only when the role store does not exist at all, preserving first-install behavior without overriding deliberate role administration.
+
+## Phase 22: Administrator-Owned Roles Only (Implemented - 29 Sep 2026)
+
+- [x] **No hardcoded role definitions or recovery seeding:**
+  - `data/roles.json` is the sole source of roles. An absent or invalid store is initialized as an empty array; it never receives predefined Full Access, Administration, Manager, Requester, or Viewer roles.
+  - Removed name-based permission/module upgrades so role names never imply access. Roles, permissions, module visibility, and company scope must be explicitly created or restored by a Platform Administrator.
+  - Operational note: restore a verified backup containing at least one Platform Administrator role and a user assigned to it before relying on a rebuilt environment, otherwise no one will have permission to create the initial role.
+
+## Phase 23: Function-Owned Request Links (Implemented - 29 Sep 2026)
+
+- [x] **Email links preserve request function context:**
+  - Added a single module-to-detail-route resolver. Finance request emails now open `/departments/finance/requests/[id]`; People request emails open `/departments/hr/requests/[id]`; Administration requests retain `/requests/[id]`.
+  - Applied this routing to generic request updates, Finance SLA notices, approval emails, in-portal notifications, and shared My Requests links. A Finance or People request can no longer be opened from email or these shared entry points in the Administration Team shell.
+  - Replaced internal module IDs in email with formal service labels. For example, `finance_reimbursement` is displayed as **General Reimbursement**.
+  - Request-detail return navigation is resolved from one source map. Administration module queues, Finance reimbursement/travel/invoice/SLA/team queues, People general/letter/team queues, and Shipping import/export queues return to their exact originating page. Direct Finance and People detail links fall back to their own My Requests page rather than Administration.
+
+## Phase 24: Historical Request Feedback (Implemented - 29 Sep 2026)
+
+- [x] **Requester-owned feedback, including older requests:**
+  - Removed the incorrect Administration Team role exclusion from the completed-request feedback card. A requester can rate their own completed or delivered Administration request even if it predates automated survey emails.
+  - The server now verifies that the request exists, is complete, and belongs to the signed-in requester. This prevents a privileged user from submitting feedback for someone else's request while retaining the one-response-per-request rule.
+  - Audited all functions: Administration, Finance, and People General/Letter use the shared request-detail feedback card. The specialised People HR Travel Letter detail now uses the same requester-only feedback policy and submission endpoint.
+  - Restored **Feedback & Reports** to the Administration Team sidebar. Administration, Finance, and People Team navigation now each expose their function-scoped feedback reporting page when the role grants the corresponding permission.
+  - Restored the **Active** status quick filter to the shared Finance and People All Requests queues. Active means New, Awaiting Approval, or In Progress; it excludes Completed, Delivered, and Cancelled requests.
+
+## Phase 25: Function-Owned HR Request Queues (Implemented - 29 Sep 2026)
+
+- [x] **Administration and People request boundaries:**
+  - Administration HR onboarding and offboarding requests (`hr`) are Administration-owned workflows. They are no longer shared with the People function, so they cannot appear in People Team **All Requests**.
+  - People Team All Requests is limited to its own service modules: General Requests (`hr_general`), HR Letters (`hr_letter`), and HR Travel Letters (`hr_travel_letter`).
+  - The Administration HR routes (`/hr`, `/hr/onboarding`, and `/hr/offboarding`) remain Administration Team operational pages and are distinct from the People Team request pages under `/departments/hr`.
+
+## Phase 26: Optional PO Invoice Approver (Implemented - 30 Sep 2026)
+
+- [x] **Finance-controlled selection:** On a PO-backed Invoice Payment, Finance Team and Full Access users may select one approver from the portal user directory or enter an email address. The field is optional; leaving it blank preserves the normal PO flow without an additional approval step. The request API rejects unauthorized or invalid approver changes and locks the selection once approval starts or is recorded.
+- [x] **Selected-approver workflow:** When a PO invoice is submitted with an approver, its required invoice attachment is saved before the request moves to Awaiting Approval. The existing signed Approve/Reject email is then sent to the selected address. The recipient must sign in with that same email to decide; approval advances the request to In Progress. Adding an approver while editing a New PO invoice starts the same workflow.
+- [x] **Clear status and failure handling:** Request details identify the selected approver rather than a Direct Manager. If submission creates a request but saving or sending approval fails, the form shows the error and links to the created request instead of permitting a duplicate submission.
+- [x] **Verification:** `npm run build` and `git diff --check` passed locally. The standalone `tsc --noEmit` check still reports pre-existing project-wide errors; the production build intentionally skips that separate validation.
+
+## Phase 27: Durable Request Purge (Implemented - 30 Sep 2026)
+
+- [x] **Prevent purged requests from reappearing:** Server-side request tombstones record IDs deleted through the request and database-admin APIs. Request synchronization and restore paths respect those IDs instead of importing an old browser or backup copy into the live queue again.
+- [x] **Backup compatibility:** Tombstones are included with server data backups and restores so a restored environment preserves the deletion boundary. This does not delete unrelated user, role, or company data.
+
+## Latest Runtime Update (5 Oct 2026): Proxy-Safe Email Decisions and Navigation Performance
+
+- [x] **Public approval-login redirects:** Signed Approve and Reject routes use the configured public `NEXTAUTH_URL` / `AUTH_URL` origin instead of the incoming request host. This prevents Cloudflare Tunnel's internal `localhost:3003` origin from leaking into managers' browsers.
+- [x] **Approval callback continuity after sign-in:** The login page passes the signed decision path through Auth.js using both the production-beta-compatible `callbackUrl` and current `redirectTo` options. As an OAuth-safe fallback, the browser temporarily stores only a validated, signed `/api/requests/:id/(approve|reject)?token=...&fresh=1` callback. If an OAuth provider returns the manager to `/landing`, the root client provider immediately resumes that one pending decision. The callback expires after ten minutes, is removed before credential-route navigation, and cannot target arbitrary paths or origins.
+- [x] **Proxy-safe Auth.js redirects:** The Auth.js redirect callback rebuilds same-application destinations using the configured public origin, while rejecting destinations outside the internal or public portal origin. This preserves deep links through Cloudflare Tunnel without creating an open redirect.
+- [x] **Hot server-store reads:** `requestStore`, `userStore`, and `rolesStore` retain their parsed in-memory data until their backing JSON file modification time changes. Writes refresh the cache immediately; another Next.js process sharing the data volume is detected on the next read. This removes repeated synchronous read-and-parse work from list, detail, session, and background-sync requests without weakening shared-volume consistency.
+- [x] **Auth lookup burst control:** Database-first account lookups made by Auth.js are coalesced for concurrent requests and cached for five seconds per email. This eliminates repeated Prisma lookups from one page transition while limiting role or account-active-state propagation delay to a few seconds.
+- [x] **Production Google OAuth recovery:** The Google button is backed by server-side provider registration, which requires non-empty `AUTH_GOOGLE_ID` and `AUTH_GOOGLE_SECRET` in the Docker Compose interpolation environment (`.env` for this deployment). `NEXT_PUBLIC_ENABLE_GOOGLE_AUTH` controls only whether the browser displays the button; it must not be treated as proof that the provider is configured. Verify with `curl -s https://adminhelpdesk.si-wareapps.com/api/auth/providers`, which must list both `google` and `credentials`.
+- [x] **Tunnel recovery procedure:** A healthy app can still yield a public `502` when the Cloudflare Tunnel has a stale upstream connection. Verify locally through `http://127.0.0.1:3003/api/auth/providers`; if it returns providers while the public URL fails, run `docker compose restart tunnel` and retry the public endpoint. Never print OAuth secrets with `docker exec ... printenv`; rotate any secret accidentally exposed in a terminal, log, or chat transcript.
+- [x] **Verification:** `git diff --check` passed. Targeted `tsc --noEmit` output contained no errors in the changed approval, authentication, login, or store files; unrelated project-wide type errors remain outside this work. Deploy with `docker compose --env-file .env.local up -d --build --force-recreate app`, then restart `tunnel`.
+
+## Administration Email Notification Policy (Updated - 15 Oct 2026)
+
+- [x] **Shared Administration mailbox:** For Administration-owned modules, `adminhelpdesk@si-ware.com` receives **New Request Added**, the read-only **Approval Mail CC** copy, and **Approval Decision** email. These three workflows are intentionally retained.
+- [x] **Comments:** `adminhelpdesk@si-ware.com` is removed server-side from both To and CC before any request-comment email is sent. This is enforced in `/api/notifications/email`, so old browser tabs cannot reintroduce the mailbox. Other explicitly addressed recipients retain their normal delivery.
+- [x] **Routine status updates:** Email goes to the requester and request-specific CC/Admin CC recipients. It does not automatically add the shared Administration mailbox, assigned user, manager, or all Administration users.
+- [x] **Administration team members:** The portal does not automatically fan out routine request email to every Administration Team member. Individual members retain email when they are explicitly addressed—for example as requester, assignee, manager/approver, form CC/Admin CC recipient, announcement recipient, Full Access backup-alert recipient, or newly created portal user. In-app notifications remain available to the relevant team.
+- [x] **Direct assignment exception:** When a request is assigned, email only the assigned individual (unless the assignment is to the actor themself); the shared mailbox and other Administration members do not receive that assignment email.
+
+## Overall Satisfaction Feedback (Implemented - 13 Oct 2026)
+
+- [x] **Two feedback paths are retained:** A requester may rate each completed/delivered request individually, or choose **Rate all completed requests** in **My Requests** for one overall satisfaction rating and optional comment. The two paths are mutually exclusive for every covered request.
+- [x] **One response, clear coverage:** An overall response stores the exact completed request IDs it covers and the report displays those IDs. It is reported once as **All completed requests**; it does not clone the same rating onto every request or inflate response totals.
+- [x] **No duplicate ratings:** Overall feedback clears the reminder only for request IDs included at submission time and prevents an individual rating for each of them. The detail-page control, inline API, automatic survey delivery, and previously emailed survey links all enforce that rule. Later completed requests remain eligible for either feedback path.
+- [x] **Server-side safeguards:** The overall-feedback endpoint requires authentication, validates the 1-to-5 rating, accepts at most 200 request IDs, verifies requester ownership and completed/delivered status, rejects mixed-function submissions, honours the function's feedback setting, and prevents duplicate coverage.
+- [x] **Server-side safeguards:** The overall-feedback endpoint requires authentication, validates the 1–5 rating, accepts at most 200 request IDs, verifies requester ownership and completed/delivered status, rejects mixed-function submissions, honours the function's feedback setting, and prevents duplicate coverage.
+- [x] **Privacy and reporting:** Requesters can retrieve only their own submitted feedback to restore feedback state across devices. Function teams continue to receive their scoped report feed, including their own function's overall-satisfaction responses.
+
+## Phase 28: Pre Paid Invoice Service and Separate SLA (Implemented - 30 Sep 2026)
+
+- [x] **Service name and form:** The Finance Invoice Payment service is displayed as **Pre Paid Invoice** across navigation, queues, request details, exports, feedback, and email labels. The stored module key remains `finance_invoice_payment` for existing requests and integrations. Payment Terms was removed from the PO, Contract, and Other invoice-row tables and new submissions; older stored request data remains readable.
+- [x] **Independent processing policy:** Platform Administration → Settings has a dedicated **Pre Paid Invoice SLA** card with an SLA working-day target and an earlier reminder working day. It defaults to 4/3 working days independently of the General and Travel Reimbursement Finance policy. The Pre Paid Invoice form note and hourly reminder scheduler read this policy; other Finance requests continue using the original Finance SLA settings. The reminder history identifies the policies separately.
+- [x] **Validation and verification:** The settings API requires a 2–60 working-day SLA and a reminder day from 1 to the day before the deadline. `npm run build` and `git diff --check` passed locally. Deployment still requires the usual Ubuntu pull and app rebuild.
+
+## Phase 29: Production Startup Reliability and Landing Accessibility (Implemented - 14 Oct 2026)
+
+- [x] **Reliable application startup:** The Docker image already generates the Linux Prisma client during its build. `docker-entrypoint.sh` now reuses that generated client at runtime and only runs `prisma generate` if the client is genuinely missing. Prisma migrations still run on every deployment. This prevents a redundant, multi-minute generation step from holding port 3003 offline and causing a Cloudflare 502 after an application recreate.
+- [x] **Landing-page Main Apps visibility:** Removed the desktop-only fixed viewport height and hidden overflow from `/landing`. The page now uses its existing natural minimum height and browser scrolling, so configured Main Apps remain reachable at normal 100% browser zoom when Support Function cards and Main App shortcuts exceed the available viewport height.
+- [x] **Retired JSON-backup UI removed:** Platform Administration → Database no longer displays, polls, queues, or offers cleanup controls for the legacy attachment-heavy JSON scheduler. Its stale last-success timestamp and saved-file list can no longer be mistaken for the active recovery method. Download Backup and Restore remain available for portable on-demand archives; Synology Recovery Backup is the visible automated recovery control and history.
+- [x] **Verification:** `git diff --check` passed. The production build compiled the updated landing page successfully; the repository configuration intentionally skips standalone TypeScript and lint validation during production builds.
+
+## Phase 30: Guarded Synology Point-in-Time Recovery (Implemented - 15 Oct 2026)
+
+- [x] **Complete recovery versions:** Each new verified Synology backup now includes a versioned, gzip-and-tar-validated portal-data archive as well as the separately validated PostgreSQL dump. The prior mutable `data/` mirror remains non-deleting for file safety, but is not used to claim historical point-in-time recovery. Matching archives, dumps, and manifests follow the configured retention period.
+- [x] **Truthful history:** Existing v2 backup entries remain visible in Platform Administration, but are deliberately ineligible for live restore because they have no immutable historical attachment archive. Queue one new backup after deploying this version to create the first complete, restorable v3 point.
+- [x] **Guarded live restore:** A Full Access or `restore_backups` administrator must reauthenticate, select a verified complete version, acknowledge the safeguard, and type the exact confirmation phrase. The browser queues only a JSON request; it never receives NAS credentials or Docker control.
+- [x] **Host-only safety sequence:** The Ubuntu restore service locks out concurrent recovery work, creates and verifies a fresh Synology backup first, validates SHA-256, size, gzip, and tar integrity of both the selected and fresh points, then stops the app and restores the historical data and PostgreSQL dump. Any failure triggers automatic rollback to the fresh safety point; the app must pass its Docker health check before success is published.
+- [x] **Ubuntu deployment:** Re-run `sudo ./scripts/install-synology-backup-ubuntu.sh` after pulling this release. It installs the guarded restore worker and a one-minute request timer alongside the existing five-minute backup timer. Verify with `systemctl list-timers 'company-portal-synology-*'`.
+
+## Phase 31: Finance Printed Review Signatures (Implemented - 15 Oct 2026)
+
+- [x] **Finance-only printed controls:** The request print document renders **Reviewed:** and **Approved:** signature lines immediately below the Finance expense/invoice totals table. The block is kept together with its totals section during printing.
+- [x] **Strict scope:** This applies only when a Finance Team user prints a Finance-owned request with a Finance totals table—Pre Paid Invoice, General Reimbursement, or Travel Reimbursement. It is absent from Administration and People requests and from printouts generated by users outside the Finance Team.
+
+## Phase 32: Secure Comment-Attachment Opening (Implemented - 15 Oct 2026)
+
+- [x] **Authenticated file streaming:** Comment attachments no longer open their stored `data:` URL directly in a browser tab. The Comments tab uses the existing authenticated attachment-open endpoint instead, which verifies request access and streams the decoded file with its original MIME type.
+- [x] **Finance compatibility:** This fixes blank new tabs for Finance PDF comment attachments while preserving Finance request-access boundaries. The same safe opening behavior applies consistently to every request function.
+
+## Phase 33: Multi-Invoice Finance Attachments (Implemented - 15 Oct 2026)
+
+- [x] **All Finance request forms:** Pre Paid Invoice, General Reimbursement, and Travel Reimbursement invoice selectors accept multiple files in one or more selections. The selected files are listed individually and can be removed before submission.
+- [x] **Durable request record:** Every uploaded invoice is stored in `invoiceAttachments`; the first is also retained in each form's historic single-file field (`invoiceFile` or `supportingDocument`) for backward compatibility with old views, email, print, and restore data.
+- [x] **Safe edits and visibility:** Editing Finance request fields preserves existing attachments. Invoice attachments are shown in the shared Attachments card with an `Invoice Attachments` label.
+
+## Phase 34: Reliable Attachment Printing (Implemented - 15 Oct 2026)
+
+- [x] **PDF pages in Print with Attachments:** The generated print window no longer embeds PDFs with the browser plugin, because Chrome can display the fallback link but leave the print page blank. PDF.js renders each authenticated PDF page to a print-safe image before the window opens.
+- [x] **Safe fallback:** A PDF over 20 MB or over 50 pages is not rasterized in the browser; the print document shows the existing secure open link instead of a misleading empty page. Images remain embedded directly as before.
+
+## Latest Runtime Update (19 Oct 2026): Faster Request Navigation and Reliable Synology Scheduling
+
+- [x] **Faster request navigation:** The legacy browser-request migration is now explicitly one-time, so opening a dashboard no longer serially re-posts every cached request after its migration marker is set. Request details render the core request as soon as it is available, then load attachments, comments, settings, feedback, and user-name resolution independently. Detail API reads retrieve the requested record directly, while unchanged request-sync payloads no longer rewrite local storage or trigger needless browser re-renders.
+- [x] **Correct feedback eligibility for staff requesters:** Requester-facing feedback checks explicitly retrieve the signed-in person's own responses, rather than a role-scoped function report feed. A user who is also a Finance/People/Administration team member or has Full Access can no longer be prompted to rate a request that they already rated.
+- [x] **Responsive attachment printing:** Print with Attachments opens an explanatory preparation tab within the user click, returns focus to the request immediately, and yields between rendered PDF pages. The file heading and first preview page are kept together in print output by reserving space for both on one physical page.
+- [x] **Daily, weekly, monthly, and yearly recovery schedules:** Platform Administration -> Database -> Synology Recovery Backup now lets an administrator select the frequency, time, weekly weekday, monthly day, and yearly month/day. The host worker considers a run due at or after the selected time/date and records the completed schedule period. It therefore does not rely on its five-minute systemd poll landing on the exact configured minute. Monthly and yearly dates safely clamp to the last valid day in short months.
+- [x] **Portal-to-host confirmation:** Every schedule save has a version timestamp. The Ubuntu worker records the applied schedule version after reading it, and the portal shows whether its current configuration has been acknowledged by the host. Starting the backup service manually is sufficient to force this acknowledgement; it only creates a backup if the schedule is due or a backup was explicitly queued.
+- [x] **Ubuntu deployment:** Keep the existing `company-portal-synology-backup.service` and `.timer`; replace only `/usr/local/sbin/company-portal-synology-backup` with the current `scripts/synology-company-portal-backup.sh`, validate it with `sudo bash -n`, then start the service once to acknowledge the new configuration. The confirmed live portal-data path is `/home/docker-machine/admin-helpdesk-data`.
+- [x] **Verification:** `npm.cmd run build` and `git diff --check` passed locally. Run the Bash syntax check on Ubuntu because the local Windows environment cannot execute the script reliably through WSL.
+
+## Latest Finance Ownership and Public Email-Link Update (24 Oct 2026)
+
+- [x] **Finance work is claimed through status changes, not a default assignee:** New Finance requests (General Reimbursement, Travel Reimbursement, and Pre Paid Invoice) are saved unassigned even if a legacy Finance default assignee remains configured. When an active Finance Team member changes a request to `in_progress`, the server assigns that member. When an active Finance Team member changes it to `completed`, the server transfers the assignment to that completing member. The server derives the assignee from the authenticated session, never from browser-supplied assignment fields.
+- [x] **Assignment audit evidence:** Every automatic Finance reassignment writes a chained server-audit entry (`request_auto_assigned`) with the authenticated actor, prior and new assignee, and the triggering status transition. The request status history remains the authoritative timeline of status changes.
+- [x] **Public email links:** Transactional links use the configured public `NEXTAUTH_URL` / `AUTH_URL` origin (`https://adminhelpdesk.si-wareapps.com` in production), rather than Docker's internal `localhost:3003` origin. This applies to request action links and comment-attachment "Open in the portal" links, so recipients can open them from mobile devices and external networks after deployment.
+- [x] **Finance comment-email policy:** `ap@si-ware.com` is stripped server-side from both To and CC for every request-comment email, just as `adminhelpdesk@si-ware.com` is for Administration comments. It continues to receive Finance new-request, approval, approval-decision, and SLA reminder emails. Comment notifications continue to go to the requester and any explicitly configured request CC recipients.
+
+## Contract Renewals — People Team (Implemented — 06 Dec 2026)
+
+- [x] **Required employees only:** People Team → Contract Renewals lists and processes only Google Workspace Directory users whose configurable `Contract_Renewal_Required` field is true. Suspended users are excluded from cycle creation and notices; renewal-required users with no manager remain visible for People Team follow-up and never receive a notice.
+- [x] **Directory sync and cycles:** The server syncs the configured Google Directory custom schema into `data/contract-renewals.json`, derives annual renewal cycles from Last Renewal Date or Start Date, uses Cairo calendar dates with month-end clamping, and records missed-before-portal, scheduled, notice, and overdue states idempotently.
+- [x] **Safe notification delivery:** The 09:00 Africa/Cairo scheduler performs sync → cycle refresh → due notices → overdue marking. It uses the existing People Team email transport plus in-app notifications. `NOTIFICATIONS_DRY_RUN=true` remains the safe default; sent stages are recorded so repeat scheduler runs cannot duplicate a notice.
+- [x] **Google access configuration:** Directory access is exclusively through a domain-wide-delegated service account configured by `GOOGLE_SA_KEY_JSON` or `GOOGLE_SA_KEY_FILE` and `GOOGLE_ADMIN_SUBJECT`. No key is stored in source control. Read-only operation needs only `admin.directory.user.readonly`; write-back is disabled until the write scope is approved and `GOOGLE_WRITEBACK_ENABLED=true`.
+- [x] **RBAC and UI:** The Contract Renewals route, People Team sidebar item, and API are restricted to People Team and Full Access users. The screen exposes sync and notification-run actions, required-only KPIs, search, and the cycle table.
+
+## People Team Status-Change Ownership (Implemented — 06 Dec 2026)
+
+- [x] **People work is claimed through status changes:** When an active People Team member changes the status of a People-owned request, the server assigns that request to the authenticated team member. This applies to People General (`hr_general`), HR Letter (`hr_letter`), and HR Travel Letter (`hr_travel_letter`) requests, for every real status transition.
+- [x] **Server-authoritative assignment:** The assignee is resolved from the signed-in session and active user record in `POST /api/requests`; it is never accepted from browser-supplied assignment fields. The existing `request_auto_assigned` audit event records the actor, prior assignee, new assignee, and status transition.
+
+## Administration SLA Reminders (24 Oct 2026)
+
+- [x] Administration-owned requests have an independently configurable calendar-day reminder threshold in Platform Administration → Settings, defaulting to **7 days**. Approval-required requests begin their timer after recorded approval; all other Administration requests begin at submission.
+- [x] Open requests reaching that threshold create one durable Administration SLA reminder, visible at **Administration Team → SLA Reminders**, delivered to `adminhelpdesk@si-ware.com`, and sent as an in-app notification to active Administration Team and Full Access users.
+- [x] Administration SLA reminders are operational-only: they never create a request-thread comment or user-facing SLA note. Completed, cancelled, delivered, and rejected requests are excluded. Reminder history is included in backups and its creation/email delivery is recorded in the chained server Audit Trail.
+- [x] **Administration dashboard uses real SLA attention, not a generic ageing rule:** its headline, workload table, team analysis, drill-down, and SLA policy view source attention from active Administration SLA reminder records. Long-running Shipping customs work remains visible as workload without being labelled overdue merely because of its age.
+- [x] **Operational dashboard flow:** a visible attention state links directly to the Administration SLA reminder queue when action is required; otherwise it confirms that no follow-up is open. The oldest-open list presents request age as operational context and reserves attention colour for genuine SLA reminders. Finance and People dashboard behaviour remains unchanged.
+- [x] **Strict internal audience:** Administration SLA reminders, their queue, dashboard/link cues, module-queue notices, request-detail banner, API response, and in-app notifications are visible only to active Administration Team members (including configured Administration Team variants) and Full Access users. Notification reads re-check the holder's current role, so former team members cannot retain a stored reminder after access changes. They remain unavailable to requesters and every other function.
+- [x] **Role-controlled reminder page:** Administration SLA Reminders now appears in the Administration section of Platform Administration â†’ Roles as a page permission. It can be enabled or removed for Administration Team roles and Administration Team variants; removing it also stops that role's server-delivered in-app reminders and SLA cues. Full Access remains permanently authorized, while the permission cannot be granted to other functions or requester roles.
+- [x] **Recovery coverage:** Administration SLA reminder history (`admin-sla-reminders.json`) and the Roles configuration that controls its page permission (`roles.json`) are both in the shared on-demand and scheduled backup/restore allow-list. Platform Administration â†’ Database explicitly lists Administration SLA Reminder History alongside the Finance history, so the coverage is visible before a recovery operation.
+- [x] **Live-volume recovery guard:** Before a Synology backup or restore proceeds, the host worker now resolves Docker's live `/app/data` bind mount and requires it to match `APP_DATA_PATH`. A stale service configuration therefore fails safely instead of creating a successful-looking backup of an unused folder or restoring into one.
+- [x] **Protected host recovery:** Each new Synology recovery point also stores an exact source snapshot and an AES-256-GPG encrypted archive of production `.env` files and `/etc/company-portal` configuration. The encryption key is generated only on Ubuntu at `/etc/company-portal/recovery-config.key` with root-only permissions; it is excluded from both Git and Synology. `company-portal-synology-restore-host-config` decrypts a verified selected archive into a root-only staging directory for deliberate host rebuild recovery.
+- [x] **Shell-safe Synology service configuration:** `/etc/company-portal/synology-backup.env` now quotes every value, including the Synology destination containing `Company Portal`. The same file can therefore be consumed safely by both systemd and a deliberate shell-sourced manual recovery run.
+- [x] **Staff-visible reminder cues:** open Administration SLA reminders are highlighted in Administration All Requests and display an actionable SLA attention banner in the corresponding request detail. These cues use the persisted reminder record rather than request age.
+- [x] **Module-queue coverage:** each Administration module queue displays the same linked SLA attention notice for its own open reminder records, including General, Travel, Maintenance, Purchase, Event, Shipping, and HR. The notice is scoped by module and never marks normal long-running Shipping work merely by age.
+
+## Phase 35: Permission-Scoped Smart Search (Implemented - 25 Oct 2026)
+
+- [x] **Scope â€” every request-list experience:** the matcher is active in Administration All Requests, My Requests, Team Requests, General, HR, Maintenance, Purchase, Event, Travel, Shipping, Shipping Sending, Shipping Receiving, Finance General Reimbursement, Finance Travel Reimbursement, and Finance Pre Paid Invoice. It therefore serves Administration, Finance, People, Full Access, requesters, CC recipients, and permitted module users through the same search behaviour rather than a Finance- or Administration-only implementation.
+- [x] **Word-aware matching semantics:** `searchTerms()` breaks the entered query into distinct normalized words. `textMatchesSearch()` requires every entered word to occur somewhere in the same request record, but words may be distributed across fields. For example, `Nahla BUCHI`, `ADM-GEN-2026-10-0011`, `USD 1250`, and `Ahmed supplier` can match requester/company, ID, amount/currency, or assignee/form data respectively. Matching remains case-insensitive and whitespace-insensitive for IDs and numbers.
+- [x] **Complete request-field index:** `getSearchableRecordText()` safely traverses all human-readable primitive values in an `EngineRequest`, including request ID, title, module, current status, requester ID/name/email, company, assignee ID/name/email, request-specific and comment CC recipients, status/comment activity history, and every current or future dynamic payload field. This removes the fragile per-module allow-list; Finance amounts, currencies, PO numbers, cost centres, suppliers, descriptions, managers, and row values are automatically indexed along with fields from all other modules.
+- [x] **Shipping row coverage:** `recordsMatchSearch()` combines the visible shipping table row and its underlying request before applying the all-word rule. Tracking details, carrier, destination, direction-specific fields, and the full request payload therefore remain searchable in Shipping, Sending, and Receiving queues.
+- [x] **Attachment filename search:** request-form attachments from `attachmentStore` and comment attachments from `commentsStore` are searched by file name. A search for either `invoice.pdf` or `invoice` returns the owning request when authorized. File contents, base64 payloads, and storage paths are never copied into the search index or sent to the browser.
+- [x] **Comment and file lookup:** `useCommentSearch()` remains debounced by 300 ms. Its `GET /api/requests/comments/search?q=` endpoint now returns the union of comment-text matches, comment-attachment-name matches, and request-attachment-name matches. The client receives only matching request IDs, never comment text, attachment metadata, paths, or file bytes from this search call.
+- [x] **Server-enforced confidentiality:** `getVisibleRequestIds()` in `src/lib/requestAccess.ts` is the server-side authorization gate for search and request subresources. It applies Full Access, function ownership/shared-module rules, `read`/`read_own`, explicit `readAllModules`, BUCHI company boundaries, requester identity, and CC-recipient access before a result is released. The existing attachment/comment access gate now uses this same company-aware scope.
+- [x] **No identifier or count side-channel:** both `GET /api/requests/comments/search` and `POST /api/requests/comments/batch` require a signed-in session and intersect their results with `getVisibleRequestIds()`. Requests that a user cannot open do not appear in search results and do not return a comment count, even if a browser manually submits their request ID.
+- [x] **Performance and page size:** Administration All Requests retains a 50-row page size. `useCommentCounts()` now keys its cache by the actual request IDs, cancels obsolete requests during rapid pagination/filtering, and fetches counts only for the 50 rows currently displayed rather than all organization requests. Previously visited rows are served from the in-memory count cache.
+- [x] **UX copy and implementation files:** every affected request queue now identifies that it can search all fields, form details, emails, comments, and file names; Finance copy explicitly calls out amounts and currencies. Core implementation is in `src/lib/utils.ts`, `src/lib/requestAccess.ts`, `src/lib/commentsStore.ts`, `src/hooks/useCommentCounts.ts`, and the comments search/count API routes. All affected list pages call `requestMatchesSearch()` or `recordsMatchSearch()`.
+- [x] **Verification and release:** `git diff --check` and `npm.cmd run build` passed. A standalone `npx tsc --noEmit` remains blocked by pre-existing project-wide route and form type errors outside this change; the production build compiles this release successfully. Deploy by pulling commit `da2b5eb` or newer and rebuilding the `app` service.
+
+## Phase 36: Production Performance Baseline and Guardrails (Verified - 25 Oct 2026)
+
+- [x] **Root cause of the prolonged restart/502 incident:** `docker-entrypoint.sh` repairs ownership of the live `/app/data` bind mount before Node starts. The prior local legacy JSON backup archive directory had grown to approximately **15 GB**, so recursive ownership repair delayed port binding and made Docker health checks fail. Cloudflare then correctly reported a 502/1033 because no healthy application upstream was available.
+- [x] **Live-data cleanup and safe recovery boundary:** after successful verified Synology recovery points were created, the obsolete local `data/backups` history was removed. The live application data mount reduced from approximately **16 GB** to **436 MB**; attachments account for approximately **373 MB**. Current production recovery remains Synology's verified data archive, PostgreSQL dump, source snapshot, and encrypted host-configuration archiveâ€”not the retired JSON snapshots.
+- [x] **Startup safeguards:** `.next-dev` is never recursively `chown`ed at runtime; the Docker image assigns its ownership during build. Prisma generation is skipped at boot when the generated Linux client is present. The entrypoint continues to repair ownership only for the real host data mount, wait for PostgreSQL, apply safe Prisma migrations, and then bind the app on port 3003.
+- [x] **Measured healthy baseline:** after cleanup, `company-portal-app` used approximately **0.01% CPU / 243 MiB RAM**, PostgreSQL approximately **0.00% CPU / 38 MiB RAM**, and `GET http://127.0.0.1:3003/api/health` returned **200 in about 12 ms**. The same health call through Cloudflare returned **200 in about 665 ms**, which is expected public tunnel/network overhead rather than an application or database bottleneck.
+- [x] **How to interpret future delays:** slow local health indicates the app, database, CPU, memory, or disk; fast local health combined with a slow public response indicates the Cloudflare tunnel or network; a healthy health endpoint with one slow screen indicates page-specific browser/API work. Use `docker stats --no-stream company-portal-app company-portal-db`, local/public health curls, and `docker compose logs --since=30m app` from the repository directory to isolate the layer.
+- [x] **Request-list guardrail:** Administration All Requests is paged at 50 rows. It no longer asks `/api/requests/comments/batch` for every organization request (627 were observed); it asks only for the 50 visible rows, caches prior pages by their actual IDs, and aborts superseded requests during rapid pagination/filter changes. This prevents a needless Cloudflare round trip and keeps comment badges accurate when two pages have the same row count.
+- [x] **Validation:** the affected production build passed after the request-list optimization and again after the secured all-function search release. Deployment remains `git pull`, `docker compose --env-file .env up -d --build --force-recreate app`, `docker compose ps`, then the local health curl.
+
+## Phase 37: Sunday–Thursday SLA Working Calendar (Implemented - 25 Oct 2026)
+
+- [x] **One working-week rule:** Finance and Administration SLA reminders calculate working days in `Africa/Cairo` from Sunday through Thursday. Friday and Saturday are excluded from both the reminder count and the due-date calculation; the starting submission/approval date is not itself counted.
+- [x] **Administration aligned with Finance:** the Administration scheduler now waits for the configured number of working days after submission or recorded approval, rather than elapsed 24-hour calendar days. Its email, in-app notification, settings control, SLA page, and audit detail explicitly describe the Friday/Saturday exclusion.
+- [x] **Correct live cutover with audit preservation:** legacy calendar-day Administration reminder records and their audit entries are retained for evidence, but are no longer shown as active SLA attention or delivered as in-app notifications. A new `working_days` record is issued, audited, and emailed only when the request reaches the real working-day threshold. This prevents a request that was flagged early under the retired calendar rule from remaining incorrectly highlighted.
+- [x] **Visible Finance confirmation:** the Finance SLA reminder page now explicitly states its Sunday–Thursday calendar, matching its existing scheduler behaviour. For example, a Pre Paid Invoice submitted Tuesday 20 Oct reaches working day 2 on Thursday 22 Oct, skips Friday/Saturday, and reaches working day 3 on Sunday 25 Oct.

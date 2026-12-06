@@ -1,8 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { auth } from '@/auth'
 import { commentsStore } from '@/lib/commentsStore'
+import { canAccessRequest } from '@/lib/requestAccess'
+import { findUserByEmail, findUserById } from '@/lib/userStore'
+
+function withAuthorPicture<T extends { authorId: string; author?: { id: string; name: string; email: string; picture?: string } }>(comment: T): T {
+  if (comment.author?.picture) return comment
+
+  const user = findUserById(comment.authorId)
+    ?? (comment.author?.email ? findUserByEmail(comment.author.email) : undefined)
+  if (!user?.image) return comment
+
+  return {
+    ...comment,
+    author: {
+      id: comment.author?.id ?? comment.authorId,
+      name: comment.author?.name ?? user.name,
+      email: comment.author?.email ?? user.email,
+      picture: user.image,
+    },
+  }
+}
 
 export async function GET(req: NextRequest) {
   try {
+    const session = await auth()
+    if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     const requestId = req.nextUrl.searchParams.get('requestId')
     const limit = parseInt(req.nextUrl.searchParams.get('limit') || '50', 10)
     const offset = parseInt(req.nextUrl.searchParams.get('offset') || '0', 10)
@@ -15,9 +38,12 @@ export async function GET(req: NextRequest) {
         { status: 400 }
       )
     }
+    if (!canAccessRequest(session.user, requestId)) {
+      return NextResponse.json({ error: 'Access restricted' }, { status: 403 })
+    }
 
     const allComments = commentsStore.getComments(requestId)
-    const paginated = allComments.slice(offset, offset + limit)
+    const paginated = allComments.slice(offset, offset + limit).map(withAuthorPicture)
 
     console.log(`[API] Returning ${paginated.length} comments for request ${requestId}`)
 
@@ -46,9 +72,14 @@ export async function GET(req: NextRequest) {
  */
 export async function DELETE(req: NextRequest) {
   try {
+    const session = await auth()
+    if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     const requestId = req.nextUrl.searchParams.get('requestId')
     if (!requestId) {
       return NextResponse.json({ error: 'requestId is required' }, { status: 400 })
+    }
+    if (!canAccessRequest(session.user, requestId)) {
+      return NextResponse.json({ error: 'Access restricted' }, { status: 403 })
     }
     const removed = commentsStore.clearForRequest(requestId)
     return NextResponse.json({ requestId, removed })
@@ -63,6 +94,8 @@ export async function DELETE(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const session = await auth()
+    if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     const formData = await req.formData()
     const requestId = (formData.get('requestId') as string)?.trim()
     const content = (formData.get('content') as string)?.trim() ?? ''
@@ -93,6 +126,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       )
     }
+    if (authorId !== session.user.id || !canAccessRequest(session.user, requestId)) {
+      return NextResponse.json({ error: 'Access restricted' }, { status: 403 })
+    }
 
     // Create comment ID
     const commentId = `CMT-${Date.now()}`
@@ -119,9 +155,9 @@ export async function POST(req: NextRequest) {
       content,
       authorId,
       author: {
-        id: authorId,
-        name: authorName || 'User',
-        email: authorEmail || `user@si-ware.com`,
+        id: session.user.id,
+        name: session.user.name || authorName || 'User',
+        email: session.user.email || authorEmail || 'user@si-ware.com',
       },
       attachments: attachments.length > 0 ? attachments : undefined,
       createdAt: new Date().toISOString(),
@@ -130,7 +166,7 @@ export async function POST(req: NextRequest) {
     // Store comment
     commentsStore.addComment(requestId, comment)
 
-    return NextResponse.json({ data: comment }, { status: 201 })
+    return NextResponse.json({ data: withAuthorPicture(comment) }, { status: 201 })
   } catch (error) {
     console.error('POST /api/requests/comments error:', error)
     return NextResponse.json(

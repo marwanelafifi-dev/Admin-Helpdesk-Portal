@@ -9,6 +9,8 @@
 import { logAuditEvent } from "@/lib/auditLog"
 import { getRequestCompany, type CompanyId } from "@/lib/userCompany"
 import { companyFromEmail } from "@/lib/company"
+import { requiresManagerApproval } from "@/lib/functionRegistry"
+import { hasRecordedApproval } from "@/lib/approvalRules"
 
 // â"€â"€â"€ Types â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
 
@@ -30,7 +32,12 @@ export type RequestModule =
   | "event"
   | "travel"
   | "hr"
+  | "hr_general"
+  | "hr_letter"
   | "general"
+  | "finance_reimbursement"
+  | "finance_travel_reimbursement"
+  | "finance_invoice_payment"
 
 export interface StatusChange {
   status: RequestStatus
@@ -44,6 +51,13 @@ export interface CommentActivity {
   action: 'comment_added'
   changedBy: string
   changedAt: string
+}
+
+export interface CommentCcRecipient {
+  email: string
+  addedByName: string
+  addedByEmail: string
+  addedAt: string
 }
 
 export interface EngineRequest<T = Record<string, unknown>> {
@@ -65,6 +79,8 @@ export interface EngineRequest<T = Record<string, unknown>> {
   commentHistory: CommentActivity[]
   /** Admin-added CC recipients (editable from request detail page) */
   adminCc: string[]
+  /** Attribution for recipients added from the Comments tab. */
+  commentCcRecipients?: CommentCcRecipient[]
   /** Currently assigned Administration Team member, if any. */
   assignedToId?: string | null
   assignedToName?: string | null
@@ -91,6 +107,11 @@ const MODULE_PREFIX: Record<string, string> = {
   event:       "EVT",
   travel:      "TRV",
   hr:          "HR",
+  hr_general:  "HRG",
+  hr_letter:   "HRL",
+  finance_reimbursement: "REI",
+  finance_travel_reimbursement: "TRE",
+  finance_invoice_payment: "INV",
   general:     "GEN",
 }
 
@@ -150,7 +171,13 @@ function stripAttachmentDataToFitQuota(requests: EngineRequest[]): EngineRequest
         mimeType: a?.mimeType,
         sizeBytes: a?.sizeBytes,
         uploadedAt: a?.uploadedAt,
-        // url intentionally omitted to save space
+        // Preserve links to files already stored by the server.  These are
+        // tiny compared with legacy data: URLs, and retaining them prevents a
+        // localStorage quota cleanup from making a live attachment disappear
+        // from its request before the next server sync.
+        url: typeof a?.url === "string" && a.url.startsWith("/api/requests/")
+          ? a.url
+          : undefined,
       }))
     return {
       ...r,
@@ -246,8 +273,11 @@ export async function retryPendingPushes(): Promise<void> {
   savePending()
 }
 
-export async function pushToServer(request: EngineRequest): Promise<void> {
-  if (typeof window === "undefined") return
+export async function pushToServer(
+  request: EngineRequest,
+  audit?: { action: "cc_recipients_updated"; details: string },
+): Promise<boolean> {
+  if (typeof window === "undefined") return false
   // Callers mark pending before writing locally. Keep this as a fallback for
   // retries and older call paths.
   if (!_pendingPush.has(request.id)) markPending(request)
@@ -257,11 +287,19 @@ export async function pushToServer(request: EngineRequest): Promise<void> {
       const res = await fetch("/api/requests", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request }),
+        body: JSON.stringify({ request, audit }),
       })
+      if (res.status === 410) {
+        // A server-side deletion marker is authoritative, even if this tab
+        // still has an older edit queued in localStorage.
+        _pendingPush.delete(request.id)
+        savePending()
+        writeAll(readAll().filter((item) => item.id !== request.id))
+        return false
+      }
       if (!res.ok) {
         if (attempt < ATTEMPTS - 1) { await new Promise(r => setTimeout(r, (attempt + 1) * 2000)); continue }
-        return
+        return false
       }
       const json = await res.json()
       const saved = json?.request as EngineRequest | undefined
@@ -273,7 +311,7 @@ export async function pushToServer(request: EngineRequest): Promise<void> {
       if (!saved) {
         // Push succeeded but no body — notify listeners now that pending is clear
         if (_pendingPush.size === 0) try { window.dispatchEvent(new Event("arp:storage")) } catch {}
-        return
+        return true
       }
 
       // Only mirror this response if no newer update for the same request was
@@ -291,12 +329,13 @@ export async function pushToServer(request: EngineRequest): Promise<void> {
       if (_pendingPush.size === 0) {
         try { window.dispatchEvent(new Event("arp:storage")) } catch {}
       }
-      return
+      return true
     } catch {
       if (attempt < ATTEMPTS - 1) await new Promise(r => setTimeout(r, (attempt + 1) * 2000))
     }
   }
   // Push failed after all retries — leave in _pendingPush so syncFromServer preserves it.
+  return false
 }
 
 async function createOnServer<T extends Record<string, unknown>>(
@@ -375,7 +414,11 @@ export async function syncFromServer(): Promise<void> {
     const remoteIds = new Set(remote.map((r) => r.id))
     const localOnly = local.filter((r) => !remoteIds.has(r.id) && _pendingPush.has(r.id))
     merged.push(...localOnly)
-    writeAll(merged)
+    // Polls often return the same data. Avoid rewriting localStorage and
+    // notifying every request-list subscriber when nothing changed.
+    if (JSON.stringify(merged) !== localStorage.getItem(STORAGE_KEY)) {
+      writeAll(merged)
+    }
   } catch {
     // Network errors leave the cache untouched.
   }
@@ -431,6 +474,13 @@ export async function submitRequest<T extends Record<string, unknown>>(
   const local = readAll().filter((existing) => existing.id !== saved.id)
   writeAll([...local, saved])
   clearCommentsForId(saved.id)
+  if (typeof window !== "undefined") {
+    const notice = { requestId: saved.id, title: saved.title }
+    try {
+      window.sessionStorage.setItem("company-portal:request-submission-success", JSON.stringify(notice))
+    } catch {}
+    window.dispatchEvent(new CustomEvent("company-portal:request-submitted", { detail: notice }))
+  }
   return saved
 }
 
@@ -442,7 +492,8 @@ export async function submitRequest<T extends Record<string, unknown>>(
 export function updateRequest<T extends Record<string, unknown>>(
   id: string,
   payload: T,
-  meta: Partial<SubmitMeta>
+  meta: Partial<SubmitMeta>,
+  sync = true,
 ): EngineRequest<T> | null {
   const requests = readAll()
   const index = requests.findIndex((r) => r.id === id)
@@ -461,7 +512,7 @@ export function updateRequest<T extends Record<string, unknown>>(
   requests[index] = updated
   markPending(updated)
   writeAll(requests)
-  pushToServer(updated)
+  if (sync) void pushToServer(updated)
 
   try {
     logAuditEvent({
@@ -532,12 +583,34 @@ export async function updateStatus(
   changedBy: string,
   comment?: string
 ): Promise<EngineRequest | null> {
+  // Browser state can be stale when another user approves a request. Check
+  // the authoritative record before changing local state or sending any email.
+  if (typeof window !== "undefined" && status === "awaiting_approval") {
+    try {
+      const response = await fetch(`/api/requests?id=${encodeURIComponent(id)}`, { cache: "no-store" })
+      if (response.ok) {
+        const json = await response.json()
+        if (json?.request && hasRecordedApproval(json.request as EngineRequest)) {
+          throw new Error("This request has already been approved and cannot return to Awaiting Approval.")
+        }
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("already been approved")) throw error
+      // A network problem does not bypass the local/server guards below.
+    }
+  }
   const requests = readAll()
   const index    = requests.findIndex((r) => r.id === id)
   if (index === -1) return null
 
   const now     = new Date().toISOString()
   const previousStatus = requests[index].status
+  if (status === "awaiting_approval" && !requiresManagerApproval(requests[index])) {
+    throw new Error("This request does not require manager approval. Move it to In Progress instead.")
+  }
+  if (status === "awaiting_approval" && hasRecordedApproval(requests[index])) {
+    throw new Error("This request was already approved and cannot return to Awaiting Approval.")
+  }
   const updated = {
     ...requests[index],
     status,
@@ -551,22 +624,16 @@ export async function updateStatus(
   requests[index] = updated
   markPending(updated)
   writeAll(requests)
-  await pushToServer(updated)
+  const synced = await pushToServer(updated)
+  if (!synced) {
+    throw new Error("Status update was not accepted by the server. No notification was sent.")
+  }
 
   void import("./emailService").then(({ simulateStatusChangeEmail }) => {
     simulateStatusChangeEmail(updated, previousStatus, status)
   }).catch(() => {
     // Email simulation is best-effort in local dev.
   })
-
-  // Trigger feedback survey creation when request reaches completed or delivered
-  if ((status === "completed" || status === "delivered") && (previousStatus !== "completed" && previousStatus !== "delivered")) {
-    void import("./feedbackService").then(({ createFeedbackSurvey }) => {
-      createFeedbackSurvey(updated)
-    }).catch(() => {
-      // Feedback service is best-effort in local dev.
-    })
-  }
 
   // When a Travel request enters "in_progress", ensure ap@si-ware.com is on the CC list.
   if (
@@ -585,12 +652,30 @@ export async function updateStatus(
     }
   }
 
-  // Purchase, Shipping, and Travel Approval workflow: when a request enters
-  // "Awaiting Approval", fire the special approval email to the selected
-  // Direct Manager with one-click Approve / Reject buttons.
+  // Travel: when a request moves to "in_progress" and had "I need an HR
+  // Letter" checked, auto-create the linked HR Travel Letter request. Mirrors
+  // the same auto-creation that runs when the manager approves via the email
+  // link — an admin can also flip the status manually from the dropdown.
   if (
     typeof window !== "undefined" &&
-    (updated.module === "purchase" || updated.module === "shipping" || updated.module === "travel") &&
+    updated.module === "travel" &&
+    status === "in_progress" &&
+    previousStatus !== "in_progress" &&
+    (updated.payload as any)?.needsHrLetter
+  ) {
+    void fetch(`/api/requests/${encodeURIComponent(id)}/create-hr-letter`, {
+      method: "POST",
+    }).catch(() => {
+      // Best-effort — the email-approval path covers the production case.
+    })
+  }
+
+  // Purchase, Shipping, Travel, and Reimbursement Approval workflow: when a
+  // request enters "Awaiting Approval", fire the special approval email to
+  // the selected Direct Manager with one-click Approve / Reject buttons.
+  if (
+    typeof window !== "undefined" &&
+    requiresManagerApproval(updated) &&
     status === "awaiting_approval" &&
     previousStatus !== "awaiting_approval"
   ) {
@@ -687,21 +772,53 @@ export function recordCommentActivity(
  * updateAdminCc
  * Replaces the admin-managed CC list on a request.
  */
-export function updateAdminCc(id: string, adminCc: string[]): EngineRequest | null {
+export function updateAdminCc(
+  id: string,
+  adminCc: string[],
+  actor: { name?: string; email?: string } = {},
+): EngineRequest | null {
   const requests = readAll()
   const index = requests.findIndex((r) => r.id === id)
   if (index === -1) return null
 
+  const existingCc = Array.isArray(requests[index].adminCc) ? requests[index].adminCc : []
+  const normalizedExisting = new Set(existingCc.map((email) => email.trim().toLowerCase()).filter(Boolean))
+  const normalizedNext = new Set(adminCc.map((email) => email.trim().toLowerCase()).filter(Boolean))
+  const added = adminCc.filter((email) => !normalizedExisting.has(email.trim().toLowerCase()))
+  const removed = existingCc.filter((email) => !normalizedNext.has(email.trim().toLowerCase()))
+  const now = new Date().toISOString()
+  const storedRecipients = Array.isArray(requests[index].commentCcRecipients)
+    ? requests[index].commentCcRecipients
+    : []
+  const retainedRecipients = storedRecipients.filter((recipient) => normalizedNext.has(recipient.email.trim().toLowerCase()))
+  const addedRecipients = added.map((email) => ({
+    email: email.trim(),
+    addedByName: actor.name || actor.email || "Unknown",
+    addedByEmail: actor.email || "",
+    addedAt: now,
+  }))
+
   const updated = {
     ...requests[index],
     adminCc,
-    updatedAt: new Date().toISOString(),
+    commentCcRecipients: [...retainedRecipients, ...addedRecipients],
+    updatedAt: now,
   }
 
   requests[index] = updated
   markPending(updated)
-  writeAll(requests)
-  pushToServer(updated)
+  if (added.length > 0 || removed.length > 0) {
+    const changes = [
+      added.length > 0 ? `Added: ${added.join(", ")}` : "",
+      removed.length > 0 ? `Removed: ${removed.join(", ")}` : "",
+    ].filter(Boolean).join(". ")
+    writeAll(requests)
+    pushToServer(updated, { action: "cc_recipients_updated", details: `CC recipients updated. ${changes}` })
+  } else {
+    writeAll(requests)
+    pushToServer(updated)
+  }
+
   return updated
 }
 
@@ -786,8 +903,8 @@ export function clearStore(): void {
 /**
  * Permanently delete a single request — from localStorage, from the
  * server's data/requests.json, and from comments.json (cascade). Returns
- * true if the local cache changed. The server call is fire-and-forget
- * but normally completes within the same tick.
+ * true if the local cache changed. The server confirms deletion separately;
+ * a failed server response restores the cache and alerts the user.
  */
 export function deleteRequestPermanently(id: string): boolean {
   if (typeof window === "undefined") return false
@@ -795,6 +912,8 @@ export function deleteRequestPermanently(id: string): boolean {
   const req = requests.find((r) => r.id === id)
   const next = requests.filter((r) => r.id !== id)
   const changed = next.length !== requests.length
+  _pendingPush.delete(id)
+  savePending()
   if (changed) {
     writeAll(next)
     if (req) {
@@ -811,21 +930,120 @@ export function deleteRequestPermanently(id: string): boolean {
       } catch {}
     }
   }
-  // Save a snapshot to the recycle bin before the server deletes it.
-  // Fire-and-forget — the server DELETE handler also saves the snapshot,
-  // but this client-side call ensures the snapshot exists even if the
-  // server DELETE races ahead.
-  if (req) {
-    fetch("/api/requests/deleted", {
+  // The server DELETE creates the recycle-bin snapshot atomically with the
+  // live removal. A second client POST can race with a later bin purge.
+  void fetch(`/api/requests?id=${encodeURIComponent(id)}`, { method: "DELETE" })
+    .then(async (response) => {
+      if (!response.ok) throw new Error(`Server rejected deletion (${response.status})`)
+      void fetch(`/api/requests/comments?requestId=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {})
+    })
+    .catch(async (error) => {
+      await syncFromServer()
+      window.alert(`The request could not be deleted from the server and may reappear. ${error instanceof Error ? error.message : "Please try again."}`)
+    })
+  return changed
+}
+
+/**
+ * createHrTravelLetterRequest
+ * Auto-creates an HR Travel Letter request when a Travel request has needsHrLetter = true
+ * Called when Travel request is approved (status → in_progress)
+ */
+export async function createHrTravelLetterRequest(
+  travelRequest: EngineRequest
+): Promise<EngineRequest | null> {
+  const travel = travelRequest.payload as Record<string, unknown>
+  const needsHrLetter = travel.needsHrLetter === true
+
+  if (!needsHrLetter) return null
+
+  const now = new Date().toISOString()
+  const company = getRequestCompany("hr_travel_letter", travelRequest.requesterEmail)
+
+  const hrLetterRequest: EngineRequest = {
+    id: generateRequestId("hr_travel_letter"),
+    module: "hr_travel_letter",
+    title: `HR Letter - ${travelRequest.title}`,
+    status: "new",
+    requesterId: travelRequest.requesterId,
+    requesterName: travelRequest.requesterName,
+    requesterEmail: travelRequest.requesterEmail,
+    ...(company && { companyId: company.id, companyName: company.name }),
+    payload: {
+      // Travel reference data (read-only)
+      linkedTravelRequestId: travelRequest.id,
+      travelRequestCreatedAt: travelRequest.createdAt,
+      travelRequestUpdatedAt: travelRequest.updatedAt,
+
+      travelPurpose: travel.purposeOfTrip || "",
+      destination: travel.destination || "",
+      travelDateFrom: travel.travelDates?.from || travel.travelDates || "",
+      travelDateTo: travel.travelDates?.to || travel.travelDates || "",
+      costCenter: travel.costCenter || "",
+      directManagerName: travel.directManager || "",
+
+      // HR Letter fields (empty for People Team to fill)
+      passportAttachment: null,
+      invitationLetterAttachment: null,
+      letterPreparedBy: null,
+      letterApprovedBy: null,
+      letterContent: "",
+      specialNotes: "",
+
+      ccEmails: (travel.ccEmails as string[]) || [],
+      attachments: [],
+    },
+    statusHistory: [
+      {
+        status: "new",
+        changedBy: "System",
+        changedAt: now,
+        comment: "Auto-created from Travel request approval",
+      },
+    ],
+    commentHistory: [],
+    adminCc: [],
+    createdAt: now,
+    updatedAt: now,
+  }
+
+  // Save the HR Letter request
+  const saved = await submitRequest(
+    "hr_travel_letter",
+    hrLetterRequest.payload,
+    {
+      title: hrLetterRequest.title,
+      requesterId: hrLetterRequest.requesterId,
+      requesterName: hrLetterRequest.requesterName,
+      requesterEmail: hrLetterRequest.requesterEmail,
+    }
+  )
+
+  // Update Travel request with reference to the HR Letter
+  const updatedTravel = updateRequest(
+    travelRequest.id,
+    { ...travel, linkedHrLetterRequestId: saved.id },
+    {
+      requesterName: travelRequest.requesterName,
+      requesterEmail: travelRequest.requesterEmail,
+    }
+  )
+
+  // Notify People Team about the new linked HR Letter request
+  try {
+    fetch("/api/notifications/new-hr-letter", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ request: req, deletedBy: "User" }),
+      body: JSON.stringify({
+        hrLetterRequestId: saved.id,
+        travelRequestId: travelRequest.id,
+        traveler: travelRequest.requesterName,
+        destination: travel.destination,
+      }),
     }).catch(() => {})
-  }
-  // Server delete + comment cascade in parallel.
-  fetch(`/api/requests?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {})
-  fetch(`/api/requests/comments?requestId=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {})
-  return changed
+  } catch {}
+
+  return saved
 }
 
 const PROD_VERSION = "v1-prod"
