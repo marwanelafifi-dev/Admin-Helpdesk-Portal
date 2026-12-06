@@ -334,6 +334,12 @@ Every request must contain the selected module id and the required request field
 
 ## Request Attachments
 
+## Contract Renewals
+
+People Team → **Contract Renewals** shows only Google Workspace employees whose `Contract_Renewal_Required` custom field is `true`. Configure a domain-wide-delegated service account through `GOOGLE_SA_KEY_JSON` (or `GOOGLE_SA_KEY_FILE`) and `GOOGLE_ADMIN_SUBJECT`. The daily 09:00 Africa/Cairo job syncs Directory users, refreshes cycles, sends due notices through the configured People Team mailbox, and marks overdue cycles.
+
+Start safely with `NOTIFICATIONS_DRY_RUN=true` and `GOOGLE_WRITEBACK_ENABLED=false`. The read scope is `https://www.googleapis.com/auth/admin.directory.user.readonly`; do not grant the write scope until HR approves Google write-back. The schema and fields are configurable with `GOOGLE_SCHEMA_NAME`, `GOOGLE_FIELD_START_DATE`, `GOOGLE_FIELD_LAST_RENEWAL`, and `GOOGLE_FIELD_RENEWAL_REQUIRED`. Service-account keys must be deployment secrets and must never be committed.
+
 All request forms persist uploaded files in `payload.attachments` as base64 data URLs so they can be viewed by other users and on other devices. This applies to Shipping, Maintenance, Purchase, Event, Travel, HR onboarding/offboarding, and General requests.
 
 The request detail page loads the complete request from the server before rendering the **Attachments** tab. Browser localStorage is only a fallback because its quota-protection path may remove large attachment data from the local cache. Existing attachments remain stored on the server and reappear when the request detail page refreshes.

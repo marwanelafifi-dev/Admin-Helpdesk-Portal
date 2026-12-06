@@ -39,6 +39,7 @@
       "page:hr-new",
       "page:hr-onboarding",
       "page:hr-offboarding",
+      "page:hr-contract-renewals",
       "page:maintenance",
       "page:maintenance-new",
       "page:purchase",
@@ -178,7 +179,8 @@
       "page:intranet-news",
       "page:intranet-quick-links",
       "page:intranet-directory",
-      "page:intranet-documents"
+      "page:intranet-documents",
+      "page:hr-contract-renewals"
     ],
     "intranetOwners": ["company", "admin", "hr", "finance"],
     "createdAt": "2026-05-13T07:43:15.697Z",

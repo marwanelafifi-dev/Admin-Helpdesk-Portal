@@ -6,9 +6,11 @@ export async function register() {
     const { startAnnouncementScheduler } = await import("@/lib/announcementScheduler")
     const { startFinanceSlaReminderScheduler } = await import("@/lib/financeSlaReminderScheduler")
     const { startAdminSlaReminderScheduler } = await import("@/lib/adminSlaReminderScheduler")
+    const { startContractRenewalScheduler } = await import("@/lib/contractRenewalScheduler")
     startBackupHealthMonitor()
     startAnnouncementScheduler()
     startFinanceSlaReminderScheduler()
     startAdminSlaReminderScheduler()
+    startContractRenewalScheduler()
   }
 }

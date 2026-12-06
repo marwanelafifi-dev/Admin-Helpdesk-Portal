@@ -1,0 +1,48 @@
+export type RenewalStage = "notice_1" | "notice_2" | "notice_3" | "catchup"
+export type RenewalStatus = "scheduled" | "notice_1_sent" | "notice_2_sent" | "notice_3_sent" | "overdue" | "decided_renew" | "decided_not_renew" | "pending_google_update" | "closed_renewed" | "closed_not_renewed" | "missed_before_portal"
+
+export type RenewalEmployee = {
+  email: string; fullName: string; employeeId?: string; title?: string; department?: string; employeeType?: string; orgUnit?: string
+  managerEmail?: string; startDate?: string; lastRenewalDate?: string; renewalRequired: boolean; isActive: boolean; syncedAt: string
+}
+
+export type RenewalCycle = {
+  id: string; employeeEmail: string; baseDate: string; contractEnd: string; notice1: string; notice2: string; notice3: string
+  status: RenewalStatus; decision?: "renew" | "not_renew"; decisionBy?: string; decisionAt?: string; decisionComment?: string
+  closedBy?: string; closedAt?: string; newRenewalDate?: string; googleWritebackStatus?: "not_needed" | "pending" | "completed" | "failed"; googleWritebackError?: string
+  createdAt: string; updatedAt: string
+}
+
+export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string }
+export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
+export type RenewalSyncStatus = { lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
+
+export type RenewalStore = { employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
+
+const bool = (value: string | undefined, fallback = false) => value === undefined ? fallback : value.toLowerCase() === "true"
+export const renewalConfig = () => ({
+  contractLengthMonths: Number(process.env.CONTRACT_LENGTH_MONTHS ?? 12), notice1Months: Number(process.env.NOTICE_1_MONTHS ?? 9),
+  notice2Days: Number(process.env.NOTICE_2_DAYS ?? 7), notice3Days: Number(process.env.NOTICE_3_DAYS ?? 9),
+  shiftWeekend: bool(process.env.SHIFT_WEEKEND_TO_NEXT_WORKDAY), dryRun: bool(process.env.NOTIFICATIONS_DRY_RUN, true),
+  redirectTo: process.env.NOTIFICATIONS_REDIRECT_TO?.trim(), hrEmails: (process.env.HR_NOTIFY_EMAILS ?? "human.resources@si-ware.com").split(",").map((v) => v.trim()).filter(Boolean),
+  writeback: bool(process.env.GOOGLE_WRITEBACK_ENABLED),
+})
+
+export function addMonths(date: string, months: number): string {
+  const [year, month, day] = date.split("-").map(Number)
+  const targetMonth = month - 1 + months; const targetYear = year + Math.floor(targetMonth / 12); const normalizedMonth = ((targetMonth % 12) + 12) % 12
+  const lastDay = new Date(Date.UTC(targetYear, normalizedMonth + 1, 0)).getUTCDate()
+  return `${targetYear}-${String(normalizedMonth + 1).padStart(2, "0")}-${String(Math.min(day, lastDay)).padStart(2, "0")}`
+}
+export function addDays(date: string, days: number): string { const value = new Date(`${date}T00:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10) }
+export function shiftToWorkday(date: string): string { const day = new Date(`${date}T00:00:00Z`).getUTCDay(); return day === 5 ? addDays(date, 2) : day === 6 ? addDays(date, 1) : date }
+export function cycleDates(baseDate: string) {
+  const c = renewalConfig(); const adjust = (value: string) => c.shiftWeekend ? shiftToWorkday(value) : value
+  const notice1 = adjust(addMonths(baseDate, c.notice1Months)); return { contractEnd: adjust(addMonths(baseDate, c.contractLengthMonths)), notice1, notice2: adjust(addDays(notice1, c.notice2Days)), notice3: adjust(addDays(notice1, c.notice3Days)) }
+}
+export function todayCairo(now = new Date()): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now) }
+export function dueStage(cycle: RenewalCycle, today = todayCairo()): RenewalStage | null {
+  if (cycle.decision || ["closed_renewed", "closed_not_renewed", "missed_before_portal", "pending_google_update"].includes(cycle.status)) return null
+  if (today >= cycle.contractEnd) return null
+  if (today >= cycle.notice3) return "notice_3"; if (today >= cycle.notice2) return "notice_2"; if (today >= cycle.notice1) return "notice_1"; return null
+}

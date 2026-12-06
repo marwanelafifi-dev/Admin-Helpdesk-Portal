@@ -36,6 +36,7 @@ import {
   CreditCard,
   Headphones,
   AlarmClock,
+  RefreshCw,
   MessageSquare,
   Home,
 } from "lucide-react"
@@ -148,6 +149,7 @@ const hrNavItems: NavItem[] = [
       { title: "Feedback & Reports", href: "/departments/hr/feedback", icon: BarChart3 },
       { title: "Team Tasks", href: "/departments/hr/tasks", icon: CheckSquare },
       { title: "All Requests", href: "/departments/hr/all-requests", icon: ClipboardList },
+      { title: "Contract Renewals", href: "/departments/hr/contract-renewals", icon: RefreshCw },
     ],
   },
   // Requester-facing module pages live outside the People Team group — one entry
@@ -514,7 +516,7 @@ export function Sidebar({ portal = "admin" }: { portal?: "admin" | "hr" | "finan
             } else if (isHRTeam) {
               expanded = hrTeamExpanded
               setExpandedFn = (val) => setHrTeamExpanded(val)
-              active = pathname === "/departments/hr" || pathname.startsWith("/departments/hr/all-requests") || pathname.startsWith("/departments/hr/tasks") || pathname.startsWith("/departments/hr/feedback")
+              active = pathname === "/departments/hr" || pathname.startsWith("/departments/hr/all-requests") || pathname.startsWith("/departments/hr/tasks") || pathname.startsWith("/departments/hr/feedback") || pathname.startsWith("/departments/hr/contract-renewals")
             } else if (isFinanceTeam) {
               expanded = financeTeamExpanded
               setExpandedFn = (val) => setFinanceTeamExpanded(val)

@@ -95,6 +95,7 @@ export const PAGES: PageDefinition[] = [
   { id: "hr-all-requests",    label: "People All Requests",  path: "/departments/hr/all-requests",                 group: "People" },
   { id: "hr-tasks",           label: "People Team Tasks",    path: "/departments/hr/tasks",                        group: "People" },
   { id: "hr-feedback",        label: "People Feedback & Reports", path: "/departments/hr/feedback",                  group: "People" },
+  { id: "hr-contract-renewals", label: "People Contract Renewals", path: "/departments/hr/contract-renewals",       group: "People" },
   { id: "hr-request-detail",  label: "People Request Detail", path: "/departments/hr/requests/[id]",                group: "People" },
 
   // IT is an external SolarWinds Service Desk integration. The permission

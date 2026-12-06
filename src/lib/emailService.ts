@@ -1934,3 +1934,13 @@ export async function sendFeedbackStatusChangeEmail(
     } : {}),
   })
 }
+
+/** Contract-renewal notices always use the configured People Team mailbox. */
+export async function sendContractRenewalEmail(params: { to: string; cc: string[]; employeeName: string; employeeId?: string; title?: string; department?: string; startDate?: string; lastRenewalDate?: string; contractEnd: string; daysRemaining: number; noticeLabel: string; cycleId: string }) {
+  const transporter = createTransporter("hr")
+  const logoBuffer = getLogoBuffer()
+  const url = `${getBaseUrl()}/departments/hr/contract-renewals/${encodeURIComponent(params.cycleId)}`
+  const detail = [["Employee", params.employeeName], ["Employee ID", params.employeeId || "—"], ["Title", params.title || "—"], ["Department", params.department || "—"], ["Start date", params.startDate || "—"], ["Last renewal", params.lastRenewalDate || "—"], ["Contract end", params.contractEnd], ["Days remaining", String(params.daysRemaining)]].map(([name, value]) => `<tr><td style="padding:7px 0;color:#64748b;width:42%;">${escapeHtml(name)}</td><td style="padding:7px 0;font-weight:600;">${escapeHtml(value)}</td></tr>`).join("")
+  const html = formalEmailShell({ eyebrow: "Si-Ware Portal · People Team", title: "Contract renewal decision required", reference: `${params.noticeLabel} notice`, footer: "Si-Ware Systems · People Team", hasLogo: Boolean(logoBuffer), body: `<div style="padding:28px 40px 32px;color:#334155;font-size:14px;line-height:1.6;"><p>Hello,</p><p>Please confirm whether this employee's annual contract should be renewed.</p><table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">${detail}</table><p style="text-align:center;margin:26px 0 0;"><a href="${url}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:700;">Open renewal decision</a></p></div>` })
+  await sendMailWithRetry(transporter, { from: resolveFromAddress("Si-Ware - People Team Portal", "hr"), to: params.to, cc: params.cc.join(",") || undefined, subject: `[Action required] Contract renewal – ${params.employeeName} – ends ${params.contractEnd}`, text: `Contract renewal decision required for ${params.employeeName}. Contract ends ${params.contractEnd}. Open ${url}`, html, ...(logoBuffer ? { attachments: [{ filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png" }] } : {}) })
+}
