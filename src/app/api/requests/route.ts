@@ -304,6 +304,7 @@ export async function POST(req: Request) {
   }
   const isNew = body.operation === "create" || !existing
   const isFinanceRequest = functionForModule(incoming.module) === "finance"
+  const isPeopleRequest = functionForModule(incoming.module) === "hr"
 
   // Finance work is intentionally claimed by the person who starts or
   // completes it. Do not let a legacy Finance default assignee pre-assign a
@@ -322,19 +323,20 @@ export async function POST(req: Request) {
     }
   }
 
-  // Claim Finance requests from the authenticated status-changing user. A
-  // change to In Progress records who took ownership; a later change to
-  // Completed transfers ownership to the person who completed the work.
-  // Deriving this from the server-side session prevents a browser payload
-  // from assigning the request to a different user.
+  // Claim Finance requests when work starts or completes, and People Team
+  // requests whenever a People Team member changes their status. Deriving
+  // the assignment from the server-side session prevents a browser payload
+  // from assigning a request to a different user.
   const autoAssignment = existing
-    && isFinanceRequest
     && incoming.status !== existing.status
-    && ["in_progress", "completed"].includes(incoming.status)
+    && (
+      (isFinanceRequest && ["in_progress", "completed"].includes(incoming.status))
+      || (isPeopleRequest && roleToFunctionId(session.user.role) === "hr")
+    )
     ? readUsers().find((user) => user.active && (
       user.id === session.user.id
       || user.email.toLowerCase() === (session.user.email ?? "").toLowerCase()
-    ) && roleToFunctionId(user.role) === "finance")
+    ) && roleToFunctionId(user.role) === functionForModule(incoming.module))
     : undefined
 
   if (autoAssignment) {

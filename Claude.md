@@ -2365,6 +2365,19 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] **Public email links:** Transactional links use the configured public `NEXTAUTH_URL` / `AUTH_URL` origin (`https://adminhelpdesk.si-wareapps.com` in production), rather than Docker's internal `localhost:3003` origin. This applies to request action links and comment-attachment "Open in the portal" links, so recipients can open them from mobile devices and external networks after deployment.
 - [x] **Finance comment-email policy:** `ap@si-ware.com` is stripped server-side from both To and CC for every request-comment email, just as `adminhelpdesk@si-ware.com` is for Administration comments. It continues to receive Finance new-request, approval, approval-decision, and SLA reminder emails. Comment notifications continue to go to the requester and any explicitly configured request CC recipients.
 
+## Contract Renewals — People Team (Implemented — 06 Dec 2026)
+
+- [x] **Required employees only:** People Team → Contract Renewals lists and processes only Google Workspace Directory users whose configurable `Contract_Renewal_Required` field is true. Suspended users are excluded from cycle creation and notices; renewal-required users with no manager remain visible for People Team follow-up and never receive a notice.
+- [x] **Directory sync and cycles:** The server syncs the configured Google Directory custom schema into `data/contract-renewals.json`, derives annual renewal cycles from Last Renewal Date or Start Date, uses Cairo calendar dates with month-end clamping, and records missed-before-portal, scheduled, notice, and overdue states idempotently.
+- [x] **Safe notification delivery:** The 09:00 Africa/Cairo scheduler performs sync → cycle refresh → due notices → overdue marking. It uses the existing People Team email transport plus in-app notifications. `NOTIFICATIONS_DRY_RUN=true` remains the safe default; sent stages are recorded so repeat scheduler runs cannot duplicate a notice.
+- [x] **Google access configuration:** Directory access is exclusively through a domain-wide-delegated service account configured by `GOOGLE_SA_KEY_JSON` or `GOOGLE_SA_KEY_FILE` and `GOOGLE_ADMIN_SUBJECT`. No key is stored in source control. Read-only operation needs only `admin.directory.user.readonly`; write-back is disabled until the write scope is approved and `GOOGLE_WRITEBACK_ENABLED=true`.
+- [x] **RBAC and UI:** The Contract Renewals route, People Team sidebar item, and API are restricted to People Team and Full Access users. The screen exposes sync and notification-run actions, required-only KPIs, search, and the cycle table.
+
+## People Team Status-Change Ownership (Implemented — 06 Dec 2026)
+
+- [x] **People work is claimed through status changes:** When an active People Team member changes the status of a People-owned request, the server assigns that request to the authenticated team member. This applies to People General (`hr_general`), HR Letter (`hr_letter`), and HR Travel Letter (`hr_travel_letter`) requests, for every real status transition.
+- [x] **Server-authoritative assignment:** The assignee is resolved from the signed-in session and active user record in `POST /api/requests`; it is never accepted from browser-supplied assignment fields. The existing `request_auto_assigned` audit event records the actor, prior assignee, new assignee, and status transition.
+
 ## Administration SLA Reminders (24 Oct 2026)
 
 - [x] Administration-owned requests have an independently configurable calendar-day reminder threshold in Platform Administration → Settings, defaulting to **7 days**. Approval-required requests begin their timer after recorded approval; all other Administration requests begin at submission.
