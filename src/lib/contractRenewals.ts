@@ -22,8 +22,9 @@ export type RenewalStore = { employees: RenewalEmployee[]; cycles: RenewalCycle[
 const bool = (value: string | undefined, fallback = false) => value === undefined ? fallback : value.toLowerCase() === "true"
 export const renewalConfig = () => ({
   contractLengthMonths: Number(process.env.CONTRACT_LENGTH_MONTHS ?? 12), notice1Months: Number(process.env.NOTICE_1_MONTHS ?? 9),
-  notice2Days: Number(process.env.NOTICE_2_DAYS ?? 7), notice3Days: Number(process.env.NOTICE_3_DAYS ?? 9),
-  shiftWeekend: bool(process.env.SHIFT_WEEKEND_TO_NEXT_WORKDAY), dryRun: bool(process.env.NOTIFICATIONS_DRY_RUN, true),
+  notice2Days: Number(process.env.NOTICE_2_DAYS ?? 7), notice3Days: Number(process.env.NOTICE_3_DAYS ?? 10),
+  // Notices must be delivered during the Egypt working week (Sunday–Thursday).
+  shiftWeekend: bool(process.env.SHIFT_WEEKEND_TO_NEXT_WORKDAY, true), dryRun: bool(process.env.NOTIFICATIONS_DRY_RUN, true),
   redirectTo: process.env.NOTIFICATIONS_REDIRECT_TO?.trim(), hrEmails: (process.env.HR_NOTIFY_EMAILS ?? "human.resources@si-ware.com").split(",").map((v) => v.trim()).filter(Boolean),
   writeback: bool(process.env.GOOGLE_WRITEBACK_ENABLED),
 })
@@ -38,7 +39,7 @@ export function addDays(date: string, days: number): string { const value = new 
 export function shiftToWorkday(date: string): string { const day = new Date(`${date}T00:00:00Z`).getUTCDay(); return day === 5 ? addDays(date, 2) : day === 6 ? addDays(date, 1) : date }
 export function cycleDates(baseDate: string) {
   const c = renewalConfig(); const adjust = (value: string) => c.shiftWeekend ? shiftToWorkday(value) : value
-  const notice1 = adjust(addMonths(baseDate, c.notice1Months)); return { contractEnd: adjust(addMonths(baseDate, c.contractLengthMonths)), notice1, notice2: adjust(addDays(notice1, c.notice2Days)), notice3: adjust(addDays(notice1, c.notice3Days)) }
+  const notice1 = adjust(addMonths(baseDate, c.notice1Months)); return { contractEnd: addMonths(baseDate, c.contractLengthMonths), notice1, notice2: adjust(addDays(notice1, c.notice2Days)), notice3: adjust(addDays(notice1, c.notice3Days)) }
 }
 export function todayCairo(now = new Date()): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now) }
 export function dueStage(cycle: RenewalCycle, today = todayCairo()): RenewalStage | null {
