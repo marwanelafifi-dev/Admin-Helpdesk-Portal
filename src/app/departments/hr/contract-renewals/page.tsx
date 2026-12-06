@@ -1,4 +1,6 @@
 "use client"
+import { RenewalDecision } from "./RenewalDecision"
+import type { RenewalCycle } from "@/lib/contractRenewals"
 import { DeliveryTest } from "./DeliveryTest"
 import { useEffect, useMemo, useState } from "react"
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Clock3, MailCheck, Play, RefreshCw, Search, Users } from "lucide-react"
@@ -6,9 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
 type Employee = { email: string; fullName: string; employeeId?: string; department?: string; managerEmail?: string; startDate?: string; lastRenewalDate?: string; remindersPaused: boolean }
-type Cycle = { id: string; employeeEmail: string; contractEnd: string; notice1: string; notice2: string; notice3: string; status: string }
 type Notice = { id: string; cycleId: string; stage: string; sentAt?: string; to: string; cc: string[]; channel: string; status: string }
-type Data = { employees: Employee[]; cycles: Cycle[]; notifications: Notice[]; sync: { lastSuccessAt?: string }; config: { dryRun: boolean } }
+type Data = { employees: Employee[]; cycles: RenewalCycle[]; notifications: Notice[]; sync: { lastSuccessAt?: string }; config: { dryRun: boolean; writeback: boolean } }
 type SortField = "department" | "managerEmail"
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true })
 const title = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
@@ -38,7 +39,12 @@ export default function ContractRenewalsPage() {
     }
   }
   const load = async () => { const response = await fetch("/api/contract-renewals", { cache: "no-store" }); const body = await response.json(); if (!response.ok) throw new Error(body.error); setData(body) }
-  useEffect(() => { void load().catch((cause) => setError(cause.message)) }, [])
+  useEffect(() => {
+    const refresh = () => { void load().catch(cause => setError(cause.message)) }
+    refresh()
+    window.addEventListener("focus", refresh)
+    return () => window.removeEventListener("focus", refresh)
+  }, [])
   const action = async (value: "sync" | "run") => { setBusy(value); setError(""); try { const response = await fetch("/api/contract-renewals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: value }) }); const body = await response.json(); if (!response.ok) throw new Error(body.error); await load() } catch (cause) { setError(cause instanceof Error ? cause.message : "Action failed") } finally { setBusy(null) } }
   const rows = useMemo(() => {
     const employees = new Map(data?.employees.map(employee => [employee.email, employee]))
@@ -74,6 +80,6 @@ export default function ContractRenewalsPage() {
       value={employee.remindersPaused ? "paused" : "automatic"}
       disabled={busy !== null}
       onChange={event => void changeDelivery(employee.email, event.target.value === "paused")}
-    ><option value="automatic">Automatic</option><option value="paused">Paused</option></select>}</td><td className="px-4 py-3"><span className="rounded-full bg-teal-50 px-2 py-1 text-xs font-semibold text-teal-800">{title(cycle.status)}</span></td></tr>)}{rows.length === 0 && <tr><td colSpan={10} className="px-4 py-14 text-center text-slate-500">No renewal-required employees match this view.</td></tr>}</tbody></table></div></section><section className="overflow-hidden rounded-xl border bg-white dark:bg-slate-950"><div className="border-b px-5 py-4"><h2 className="font-semibold">Notification audit</h2><p className="mt-1 text-xs text-slate-500">HR can see every test, delivery, and failure. Actual emails go to the manager with HR copied.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[780px] text-left text-sm"><thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-900"><tr><th className="px-4 py-3">Time</th><th className="px-4 py-3">Notification</th><th className="px-4 py-3">Manager</th><th className="px-4 py-3">HR copy</th><th className="px-4 py-3">Result</th></tr></thead><tbody className="divide-y">{(data?.notifications ?? []).filter((notice) => notice.channel === "email").slice(0, 50).map((notice) => <tr key={notice.id}><td className="px-4 py-3">{notice.sentAt ? new Date(notice.sentAt).toLocaleString() : "—"}</td><td className="px-4 py-3">{title(notice.stage)}</td><td className="px-4 py-3">{notice.to}</td><td className="px-4 py-3">{notice.cc.join(", ") || "—"}</td><td className="px-4 py-3"><span className="font-medium">{title(notice.status)}</span></td></tr>)}{!(data?.notifications ?? []).some((notice) => notice.channel === "email") && <tr><td colSpan={5} className="px-4 py-12 text-center text-slate-500">No notification tests or deliveries have been recorded.</td></tr>}</tbody></table></div></section></main>
+    ><option value="automatic">Automatic</option><option value="paused">Paused</option></select>}</td><td className="px-4 py-3"><RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load} outcome={data?.notifications.find(n => n.cycleId === cycle.id && n.stage.startsWith("renewal_"))?.status} /></td></tr>)}{rows.length === 0 && <tr><td colSpan={10} className="px-4 py-14 text-center text-slate-500">No renewal-required employees match this view.</td></tr>}</tbody></table></div></section><section className="overflow-hidden rounded-xl border bg-white dark:bg-slate-950"><div className="border-b px-5 py-4"><h2 className="font-semibold">Notification audit</h2><p className="mt-1 text-xs text-slate-500">Manager reminders copy HR. Outcome emails go to HR after a decision.</p></div><div className="overflow-x-auto"><table className="w-full min-w-[780px] text-left text-sm"><thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-900"><tr><th className="px-4 py-3">Time</th><th className="px-4 py-3">Notification</th><th className="px-4 py-3">Recipient</th><th className="px-4 py-3">HR copy</th><th className="px-4 py-3">Result</th></tr></thead><tbody className="divide-y">{(data?.notifications ?? []).filter((notice) => notice.channel === "email").sort((a,b) => (b.sentAt || "").localeCompare(a.sentAt || "")).slice(0, 50).map((notice) => <tr key={notice.id}><td className="px-4 py-3">{notice.sentAt ? new Date(notice.sentAt).toLocaleString() : "—"}</td><td className="px-4 py-3">{notice.cycleId.startsWith("preview-") ? "[TEST] " : ""}{title(notice.stage)}</td><td className="px-4 py-3">{notice.to}</td><td className="px-4 py-3">{notice.cc.join(", ") || "—"}</td><td className="px-4 py-3"><span className="font-medium">{title(notice.status)}</span></td></tr>)}{!(data?.notifications ?? []).some((notice) => notice.channel === "email") && <tr><td colSpan={5} className="px-4 py-12 text-center text-slate-500">No notification tests or deliveries have been recorded.</td></tr>}</tbody></table></div></section></main>
 }
 function Metric({ icon: Icon, label, value }: { icon: typeof Users; label: string; value: string }) { return <div className="rounded-xl border bg-white p-4 shadow-sm dark:bg-slate-950"><div className="flex items-center justify-between"><p className="text-sm font-medium text-slate-600 dark:text-slate-300">{label}</p><Icon className="h-4 w-4 text-teal-600" /></div><p className="mt-2 text-2xl font-bold tabular-nums text-slate-950 dark:text-white">{value}</p></div> }

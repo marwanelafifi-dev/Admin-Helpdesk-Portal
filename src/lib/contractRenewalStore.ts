@@ -5,7 +5,32 @@ import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, 
 const file = path.join(process.cwd(), "data", "contract-renewals.json")
 const empty = (): RenewalStore => ({ pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
 export function readRenewalStore(): RenewalStore { try { if (!fs.existsSync(file)) return empty(); const data = JSON.parse(fs.readFileSync(file, "utf8")); return { ...empty(), ...data } } catch { return empty() } }
-function write(data: RenewalStore) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data, null, 2), "utf8") }
+function write(data: RenewalStore) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = file + "." + process.pid + ".tmp"
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 })
+  fs.renameSync(tmp, file)
+}
+
+export function recordRenewalDecision(cycleId: string, decision: "renew" | "not_renew", actor: string, comment?: string) {
+  const data = readRenewalStore()
+  const cycle = data.cycles.find(item => item.id === cycleId)
+  if (!cycle) throw new Error("Renewal cycle not found.")
+  if (cycle.decision || ["closed_renewed", "closed_not_renewed", "pending_google_update", "missed_before_portal"].includes(cycle.status)) {
+    throw new Error("This renewal is no longer awaiting a decision.")
+  }
+  const at = new Date().toISOString()
+  cycle.decision = decision
+  cycle.decisionBy = actor
+  cycle.decisionAt = at
+  cycle.decisionComment = comment
+  cycle.status = decision === "renew" ? "decided_renew" : "decided_not_renew"
+  cycle.updatedAt = at
+  data.audit.unshift({ id: crypto.randomUUID(), actor, action: `decision_${decision}`, targetEmail: cycle.employeeEmail, newValue: comment, at })
+  data.audit = data.audit.slice(0, 5000)
+  write(data)
+  return cycle
+}
 
 export function setRenewalPaused(email: string, paused: boolean, actor: string) {
   const data = readRenewalStore()
@@ -20,7 +45,48 @@ export function setRenewalPaused(email: string, paused: boolean, actor: string) 
   write(data)
   return true
 }
-export function replaceEmployees(employees: RenewalEmployee[], sync: Partial<RenewalSyncStatus>) { const data = readRenewalStore(); data.employees = employees; data.sync = { ...data.sync, ...sync }; write(data); return data }
+
+export function closeApprovedRenewal(id: string, date: string, actor: string) {
+  const data = readRenewalStore()
+  const cycle = data.cycles.find(c => c.id === id)
+  const employee = data.employees.find(e => e.email === cycle?.employeeEmail)
+  if (!cycle || !employee || cycle.decision !== "renew") throw new Error("Manager approval is required.")
+  if (cycle.newRenewalDate) {
+    if (cycle.newRenewalDate !== date) throw new Error("A different renewal date has already been saved.")
+    return cycle
+  }
+  const parsed = new Date(date + "T00:00:00Z")
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date || date <= cycle.baseDate || date < (employee.lastRenewalDate || "")) {
+    throw new Error("Enter a valid date after the previous renewal or start date.")
+  }
+  const at = new Date().toISOString()
+  cycle.newRenewalDate = date
+  cycle.closedAt = at
+  cycle.closedBy = actor
+  cycle.updatedAt = at
+  cycle.status = "closed_renewed"
+  cycle.googleWritebackStatus = "pending"
+  employee.lastRenewalDate = date
+  data.audit.unshift({ id: crypto.randomUUID(), action: "renewal_date_saved", actor, targetEmail: employee.email, newValue: date, at })
+  write(data)
+  return cycle
+}
+export function replaceEmployees(employees: RenewalEmployee[], sync: Partial<RenewalSyncStatus>) {
+  const data = readRenewalStore()
+  const savedDates = new Map<string, string>()
+  for (const cycle of data.cycles) {
+    if (cycle.newRenewalDate && cycle.newRenewalDate > (savedDates.get(cycle.employeeEmail) || "")) {
+      savedDates.set(cycle.employeeEmail, cycle.newRenewalDate)
+    }
+  }
+  data.employees = employees.map(employee => {
+    const saved = savedDates.get(employee.email)
+    return saved && saved > (employee.lastRenewalDate || "") ? { ...employee, lastRenewalDate: saved } : employee
+  })
+  data.sync = { ...data.sync, ...sync }
+  write(data)
+  return data
+}
 export function saveCycle(cycle: RenewalCycle) { const data = readRenewalStore(); const index = data.cycles.findIndex((item) => item.id === cycle.id); if (index < 0) data.cycles.push(cycle); else data.cycles[index] = cycle; write(data); return cycle }
 export function saveNotification(notification: RenewalNotification) { const data = readRenewalStore(); const index = data.notifications.findIndex((item) => item.cycleId === notification.cycleId && item.stage === notification.stage && item.channel === notification.channel); if (index < 0) data.notifications.push(notification); else data.notifications[index] = notification; write(data); return notification }
 export function addRenewalAudit(entry: RenewalAudit) { const data = readRenewalStore(); data.audit.unshift(entry); data.audit = data.audit.slice(0, 5000); write(data) }

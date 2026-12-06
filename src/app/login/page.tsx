@@ -106,10 +106,10 @@ function LoginFormContent({ callbackUrl, oauthError, forceFreshSession = false }
     // NextAuth may normalize an API callback to the portal landing page.
     // For the tightly-scoped signed approval callback, preserve the original
     // internal route so the manager returns to the decision immediately.
-    if (callbackUrl.startsWith("/api/requests/")) {
+    if (isSafeApprovalCallback(callbackUrl)) {
       try { sessionStorage.removeItem(APPROVAL_CALLBACK_STORAGE_KEY) } catch {}
     }
-    window.location.href = callbackUrl.startsWith("/api/requests/")
+    window.location.href = isSafeApprovalCallback(callbackUrl)
       ? callbackUrl
       : result?.url ?? callbackUrl
   }

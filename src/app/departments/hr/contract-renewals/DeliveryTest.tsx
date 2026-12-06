@@ -21,11 +21,8 @@ export function DeliveryTest({ disabled }: { disabled: boolean }) {
         body: JSON.stringify({ action: "test_delivery" }),
       })
       if (!response.ok) throw new Error()
-      const { bellCreated, emailAccepted } = await response.json()
-      setResult([
-        bellCreated ? "Bell notification created." : "Bell notification failed.",
-        emailAccepted ? "Mail server accepted the test email." : "Email failed. Check the People Team mail settings.",
-      ].join(" "))
+      const { results } = await response.json() as { results: { number: number; bellCreated: boolean; emailAccepted: boolean }[] }
+      setResult(results.map(r => `Notice ${r.number} · ${r.bellCreated ? "Bell created" : "Bell failed"} · ${r.emailAccepted ? "Email accepted" : "Email failed"}`).join("\n"))
     } catch {
       setResult("Could not confirm delivery. Check your bell and inbox before retrying.")
     } finally {
@@ -35,8 +32,8 @@ export function DeliveryTest({ disabled }: { disabled: boolean }) {
 
   return <section className="rounded-lg border bg-card p-4">
     <h2 className="font-semibold">Personal delivery test</h2>
-    <p className="my-2 text-sm text-muted-foreground">Send a real sample email and a People Portal bell alert only to {renewalTestRecipient}. Works in dry-run mode.</p>
+    <p className="my-2 text-sm text-muted-foreground">Send all three manager reminders now to {renewalTestRecipient}. Each includes an email and a bell alert. The decision buttons use a fictional employee.</p>
     <Button variant="outline" onClick={send} disabled={sending || disabled}>{sending ? "Sending…" : "Send test to me"}</Button>
-    <p className="mt-2 text-sm" role="status">{result}</p>
+    <p className="mt-2 whitespace-pre-line text-sm" role="status">{result}</p>
   </section>
 }

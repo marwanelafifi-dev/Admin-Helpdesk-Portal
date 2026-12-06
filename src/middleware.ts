@@ -16,7 +16,7 @@ function isPublicApi(pathname: string) {
     pathname === "/api/email/sync/cron" ||
     pathname === "/api/maintenance/scheduled" ||
     /^\/api\/feedback\/survey\/[^/]+(?:\/submit)?$/.test(pathname) ||
-    /^\/api\/requests\/[^/]+\/(approve|reject)$/.test(pathname)
+    /^\/api\/(requests|contract-renewals)\/[^/]+\/(approve|reject)$/.test(pathname)
   )
 }
 

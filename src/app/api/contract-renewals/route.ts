@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { roleToFunctionId } from "@/lib/functionRegistry"
-import { markOverdueContractRenewals, recordRenewalDecision, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
-import { readRenewalStore, setRenewalPaused } from "@/lib/contractRenewalStore"
-import { renewalConfig } from "@/lib/contractRenewals"
+import { notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
+import { readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused } from "@/lib/contractRenewalStore"
+import { cycleDates, renewalConfig } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
 import { serverNotificationStore } from "@/lib/serverNotificationStore"
@@ -16,7 +16,7 @@ export async function GET() {
   const employees = store.employees.filter(employee => employee.renewalRequired).map(employee => ({
     ...employee, remindersPaused: store.pausedEmployees.includes(employee.email),
   }))
-  return NextResponse.json({ employees, cycles: store.cycles.filter((cycle) => employees.some((employee) => employee.email === cycle.employeeEmail)), notifications: store.notifications, sync: store.sync, config: { ...renewalConfig(), redirectTo: renewalConfig().redirectTo ? "configured" : undefined } })
+  return NextResponse.json({ employees, cycles: store.cycles.filter((cycle) => employees.some((employee) => employee.email === cycle.employeeEmail)), notifications: store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canReceiveRenewalTest(session?.user?.email)), sync: store.sync, config: { ...renewalConfig(), redirectTo: renewalConfig().redirectTo ? "configured" : undefined } })
 }
 export async function POST(request: Request) {
   const session = await auth(); if (!canManage(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
@@ -33,28 +33,54 @@ export async function POST(request: Request) {
       if (!session?.user?.id || !canReceiveRenewalTest(session.user.email)) {
         return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })
       }
-      const [bell, email] = await Promise.allSettled([
-        Promise.resolve().then(() => serverNotificationStore.add({
-          id: `renewal-test-${crypto.randomUUID()}`,
-          userId: session.user.id,
-          type: "contract_renewal_test",
-          title: "Contract renewal delivery test",
-          description: "This is your sample People Team notification. No action is required.",
-          actionUrl: "/departments/hr/contract-renewals",
-          functionIds: ["hr"],
-          createdAt: new Date().toISOString(),
-          read: false,
-        })),
-        sendRenewalDeliveryTest(),
-      ])
-      return NextResponse.json({
-        bellCreated: bell.status === "fulfilled",
-        emailAccepted: email.status === "fulfilled",
-      })
+      const dates = cycleDates("2026-04-01")
+      const previewId = `preview-${crypto.randomUUID()}`
+      const results = []
+      for (const [index, date] of [dates.notice1, dates.notice2, dates.notice3].entries()) {
+        const number = index + 1
+        const [bell, email] = await Promise.allSettled([
+          Promise.resolve().then(() => serverNotificationStore.add({
+            id: `renewal-test-${crypto.randomUUID()}`,
+            userId: session.user.id,
+            type: "contract_renewal_test",
+            title: `[TEST] Contract renewal · Notice ${number} of 3`,
+            description: `Sample Employee · Planned reminder for ${date}. Check your email to try the decision buttons.`,
+            actionUrl: "/departments/hr/contract-renewals",
+            functionIds: ["hr"],
+            createdAt: new Date().toISOString(),
+            read: false,
+          })),
+          sendRenewalDeliveryTest(previewId, number, date, dates.contractEnd),
+        ])
+        saveNotification({ id: crypto.randomUUID(), cycleId: previewId, stage: (["notice_1", "notice_2", "notice_3"] as const)[index],
+          channel: "email", to: session.user.email!, cc: [], sentAt: new Date().toISOString(), status: email.status === "fulfilled" ? "sent" : "failed" })
+        results.push({ number, bellCreated: bell.status === "fulfilled", emailAccepted: email.status === "fulfilled" })
+      }
+      return NextResponse.json({ results, bellCreated: results.every(r => r.bellCreated), emailAccepted: results.every(r => r.emailAccepted) })
     }
     if (action === "sync") return NextResponse.json(await syncContractRenewalEmployees())
     if (action === "run") return NextResponse.json({ created: refreshRenewalCycles(), notices: await runContractRenewalNotifications(), overdue: markOverdueContractRenewals() })
-    if (action === "decision" && (body.decision === "renew" || body.decision === "not_renew")) return NextResponse.json({ cycle: recordRenewalDecision(String(body.cycleId), body.decision, session?.user?.name ?? session?.user?.email ?? "People Team", typeof body.comment === "string" ? body.comment : undefined) })
+    const actor = session?.user?.email || session?.user?.id || "People Team"
+    if (action === "set_last_renewal_date") {
+      const cycle = await saveLastRenewalDate(String(body.cycleId), String(body.date), actor)
+      return NextResponse.json({ cycle })
+    }
+    if (action === "decision" || action === "retry_outcome") {
+      const store = readRenewalStore()
+      let cycle = store.cycles.find(c => c.id === body.cycleId)
+      if (!cycle) return NextResponse.json({ error: "Renewal cycle not found." }, { status: 404 })
+      if (action === "decision") {
+        const comment = typeof body.comment === "string" ? body.comment.trim() : ""
+        if (!["renew", "not_renew"].includes(body.decision) || (body.decision === "not_renew" && !comment) || comment.length > 2000) {
+          return NextResponse.json({ error: "Choose a decision and include a reason for rejection." }, { status: 400 })
+        }
+        cycle = recordRenewalDecision(cycle.id, body.decision, actor, comment || undefined)
+      }
+      if (!cycle.decision) return NextResponse.json({ error: "A manager decision is required." }, { status: 409 })
+      const employee = store.employees.find(e => e.email === cycle.employeeEmail)
+      const result = await notifyRenewalOutcome(cycle.id, employee?.fullName || cycle.employeeEmail, cycle.decisionBy || actor, cycle.decision === "renew", cycle.decisionComment)
+      return NextResponse.json({ cycle, result })
+    }
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 })
   } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Contract renewal action failed" }, { status: 500 }) }
 }

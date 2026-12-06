@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer"
 import { renewalTestRecipient } from "./contractRenewalTest"
+import { signApprovalToken } from "./approvalToken"
 import fs from "fs"
 import path from "path"
 import { FUNCTION_EMAILS, getFunctionEmailSenderName, readEmailConfig, type EmailFunctionId } from "./emailConfig"
@@ -1936,22 +1937,108 @@ export async function sendFeedbackStatusChangeEmail(
   })
 }
 
-/** Contract-renewal notices always use the configured People Team mailbox. */
-export async function sendRenewalDeliveryTest() {
+type ContractRenewalDetails = {
+  employeeName: string
+  employeeId?: string
+  title?: string
+  department?: string
+  startDate?: string
+  lastRenewalDate?: string
+  contractEnd: string
+  daysRemaining: number
+  noticeLabel: string
+}
+
+function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string, managerEmail: string) {
+  const logo = getLogoBuffer()
+  const decisions = (["approve", "reject"] as const).map(action => {
+    const token = signApprovalToken(`contract-renewal:${cycleId}`, action, managerEmail)
+    return {
+      label: action === "approve" ? "Approve renewal" : "Reject renewal",
+      color: action === "approve" ? "#047857" : "#b91c1c",
+      url: `${getBaseUrl()}/api/contract-renewals/${encodeURIComponent(cycleId)}/${action}?token=${token}`,
+    }
+  })
+  const introduction = cycleId.startsWith("preview-")
+    ? "Try either decision with this fictional employee. Both buttons open a personal test."
+    : "Please confirm whether this employee's annual contract should be renewed."
+  const fields: [string, string | undefined][] = [
+    ["Employee", details.employeeName],
+    ["Employee ID", details.employeeId],
+    ["Title", details.title],
+    ["Department", details.department],
+    ["Start date", details.startDate],
+    ["Last renewal", details.lastRenewalDate],
+    ["Contract end", details.contractEnd],
+    ["Days remaining", String(details.daysRemaining)],
+  ]
+  const rows = fields.map(([name, value]) => `<tr>
+    <td style="padding:7px 0;color:#64748b;width:42%;">${escapeHtml(name)}</td>
+    <td style="padding:7px 0;font-weight:600;">${escapeHtml(value || "—")}</td>
+  </tr>`).join("")
+  const title = "Contract renewal decision required"
+  const html = formalEmailShell({
+    eyebrow: "Si-Ware Portal · People Team", title,
+    reference: details.noticeLabel, footer: "Si-Ware Systems · People Team", hasLogo: Boolean(logo),
+    body: `<div style="padding:28px 40px 32px;color:#334155;font-size:14px;line-height:1.6;">
+      <p>Hello,</p><p>${escapeHtml(introduction)}</p>
+      <table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">${rows}</table>
+      <p style="text-align:center;margin:26px 0 0;">${decisions.map(({ label, color, url }) =>
+        `<a href="${escapeHtml(url)}" style="display:inline-block;background:${color};color:#fff;text-decoration:none;padding:12px 20px;margin:4px;border-radius:8px;font-weight:700;">${label}</a>`
+      ).join(" ")}</p>
+    </div>`,
+  })
+  return {
+    from: resolveFromAddress("Si-Ware - People Team Portal", "hr"),
+    html,
+    text: [title, details.noticeLabel, introduction, ...fields.map(([name, value]) => `${name}: ${value || "—"}`), ...decisions.map(d => `${d.label}: ${d.url}`)].join("\n"),
+    ...(logo ? { attachments: [{ filename: "siware-logo.png", content: logo, cid: "siware-logo", contentType: "image/png" }] } : {}),
+  }
+}
+
+export async function sendRenewalDeliveryTest(previewId: string, number: number, noticeDate: string, contractEnd: string) {
+  const sample: ContractRenewalDetails = {
+    employeeName: "Sample Employee", employeeId: "DEMO-001", title: "Project Coordinator",
+    department: "Operations", startDate: "2024-04-01", lastRenewalDate: "2026-04-01",
+    contractEnd, daysRemaining: Math.round((Date.parse(contractEnd) - Date.parse(noticeDate)) / 86400000),
+    noticeLabel: `Notice ${number} of 3 · ${noticeDate} · Personal preview`,
+  }
   await sendMailWithRetry(createTransporter("hr"), {
-    from: resolveFromAddress("People Team", "hr"),
+    ...contractRenewalMessage(sample, previewId, renewalTestRecipient),
     to: renewalTestRecipient,
-    subject: "[TEST] Contract renewal reminder",
-    text: "Marwan, this sample confirms that the People Team portal can email you about contract renewals. No action is required.",
+    subject: `[TEST] Contract renewal reminder – Notice ${number} of 3`,
     headers: { "X-ARP-Audit-Title": "Contract renewal delivery test" },
   }, 1)
 }
 
-export async function sendContractRenewalEmail(params: { to: string; cc: string[]; employeeName: string; employeeId?: string; title?: string; department?: string; startDate?: string; lastRenewalDate?: string; contractEnd: string; daysRemaining: number; noticeLabel: string; cycleId: string }) {
-  const transporter = createTransporter("hr")
-  const logoBuffer = getLogoBuffer()
-  const url = `${getBaseUrl()}/departments/hr/contract-renewals/${encodeURIComponent(params.cycleId)}`
-  const detail = [["Employee", params.employeeName], ["Employee ID", params.employeeId || "—"], ["Title", params.title || "—"], ["Department", params.department || "—"], ["Start date", params.startDate || "—"], ["Last renewal", params.lastRenewalDate || "—"], ["Contract end", params.contractEnd], ["Days remaining", String(params.daysRemaining)]].map(([name, value]) => `<tr><td style="padding:7px 0;color:#64748b;width:42%;">${escapeHtml(name)}</td><td style="padding:7px 0;font-weight:600;">${escapeHtml(value)}</td></tr>`).join("")
-  const html = formalEmailShell({ eyebrow: "Si-Ware Portal · People Team", title: "Contract renewal decision required", reference: `${params.noticeLabel} notice`, footer: "Si-Ware Systems · People Team", hasLogo: Boolean(logoBuffer), body: `<div style="padding:28px 40px 32px;color:#334155;font-size:14px;line-height:1.6;"><p>Hello,</p><p>Please confirm whether this employee's annual contract should be renewed.</p><table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">${detail}</table><p style="text-align:center;margin:26px 0 0;"><a href="${url}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:700;">Open renewal decision</a></p></div>` })
-  await sendMailWithRetry(transporter, { from: resolveFromAddress("Si-Ware - People Team Portal", "hr"), to: params.to, cc: params.cc.join(",") || undefined, subject: `[Action required] Contract renewal – ${params.employeeName} – ends ${params.contractEnd}`, text: `Contract renewal decision required for ${params.employeeName}. Contract ends ${params.contractEnd}. Open ${url}`, html, ...(logoBuffer ? { attachments: [{ filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png" }] } : {}) })
+export async function sendContractRenewalEmail(params: ContractRenewalDetails & { to: string; cc: string[]; cycleId: string; managerEmail: string }) {
+  await sendMailWithRetry(createTransporter("hr"), {
+    ...contractRenewalMessage(params, params.cycleId, params.managerEmail),
+    to: params.to, cc: params.cc.join(",") || undefined,
+    subject: `[Action required] Contract renewal – ${params.employeeName} – ends ${params.contractEnd}`,
+  })
+}
+
+export async function sendRenewalOutcomeEmail(params: {
+  to: string[]; employeeName: string; manager: string; approved: boolean; reason?: string; preview: boolean
+}) {
+  const title = `Contract renewal ${params.approved ? "approved" : "rejected"}`
+  const message = `${params.manager} ${params.approved ? "approved" : "rejected"} the renewal for ${params.employeeName}.`
+  const instruction = params.preview ? "This is a sample HR outcome for your personal test."
+    : params.approved ? "Open Contract Renewals to enter the new last renewal date." : "The decision and reason are available in Contract Renewals."
+  const url = `${getBaseUrl()}/departments/hr/contract-renewals`
+  const logo = getLogoBuffer()
+  const reason = params.reason ? `Reason: ${params.reason}` : ""
+  await sendMailWithRetry(createTransporter("hr"), {
+    from: resolveFromAddress("People Team", "hr"),
+    to: params.preview ? renewalTestRecipient : params.to,
+    subject: `${params.preview ? "[TEST] " : ""}${title} – ${params.employeeName}`,
+    headers: { "X-ARP-Audit-Title": title },
+    text: [message, reason, instruction, url].filter(Boolean).join("\n"),
+    html: formalEmailShell({
+      eyebrow: "Si-Ware Portal · People Team", title, footer: "Si-Ware Systems · People Team", hasLogo: Boolean(logo),
+      body: `<div style="padding:28px 40px;color:#334155"><p>${escapeHtml(message)}</p>${reason ? `<p>${escapeHtml(reason)}</p>` : ""}<p>${instruction}</p><p><a href="${escapeHtml(url)}">Open Contract Renewals</a></p></div>`,
+    }),
+    ...(logo ? { attachments: [{ filename: "siware-logo.png", content: logo, cid: "siware-logo", contentType: "image/png" }] } : {}),
+  })
 }

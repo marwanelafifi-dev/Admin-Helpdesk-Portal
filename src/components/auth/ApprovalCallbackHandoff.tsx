@@ -15,8 +15,9 @@ type PendingApprovalCallback = {
 export function isSafeApprovalCallback(value: string) {
   if (!value.startsWith("/") || value.startsWith("//")) return false
   try {
-    const parsed = new URL(value, window.location.origin)
-    return /^\/api\/requests\/[^/?]+\/(approve|reject)$/.test(parsed.pathname)
+    const parsed = new URL(value, "https://portal.invalid")
+    return parsed.origin === "https://portal.invalid"
+      && /^\/api\/(requests|contract-renewals)\/[^/?]+\/(approve|reject)$/.test(parsed.pathname)
       && parsed.searchParams.has("token")
       && parsed.searchParams.get("fresh") === "1"
   } catch {

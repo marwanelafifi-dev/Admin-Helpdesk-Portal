@@ -13,7 +13,7 @@ export type RenewalCycle = {
   createdAt: string; updatedAt: string
 }
 
-export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string }
+export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage | "renewal_approved" | "renewal_rejected"; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string }
 export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
 export type RenewalSyncStatus = { lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
 
@@ -24,7 +24,9 @@ export const renewalConfig = () => ({
   contractLengthMonths: Number(process.env.CONTRACT_LENGTH_MONTHS ?? 12), notice1Months: Number(process.env.NOTICE_1_MONTHS ?? 9),
   notice2Days: Number(process.env.NOTICE_2_DAYS ?? 7), notice3Days: Number(process.env.NOTICE_3_DAYS ?? 10),
   // Notices must be delivered during the Egypt working week (Sunday–Thursday).
-  shiftWeekend: bool(process.env.SHIFT_WEEKEND_TO_NEXT_WORKDAY, true), dryRun: bool(process.env.NOTIFICATIONS_DRY_RUN, true),
+  shiftWeekend: bool(process.env.SHIFT_WEEKEND_TO_NEXT_WORKDAY, true),
+  // A redirected batch is a rehearsal. Only the personal test sends rehearsal mail.
+  dryRun: bool(process.env.NOTIFICATIONS_DRY_RUN, true) || Boolean(process.env.NOTIFICATIONS_REDIRECT_TO?.trim()),
   redirectTo: process.env.NOTIFICATIONS_REDIRECT_TO?.trim(), hrEmails: (process.env.HR_NOTIFY_EMAILS ?? "human.resources@si-ware.com").split(",").map((v) => v.trim()).filter(Boolean),
   writeback: bool(process.env.GOOGLE_WRITEBACK_ENABLED),
 })
