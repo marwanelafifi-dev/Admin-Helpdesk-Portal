@@ -29,17 +29,28 @@ export function refreshRenewalCycles(today = todayCairo()) {
   return created
 }
 export async function runContractRenewalNotifications(today = todayCairo()) {
+  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay()
+  if (weekday === 5 || weekday === 6) return 0
   const store = readRenewalStore(); const config = renewalConfig(); let processed = 0
   for (const cycle of store.cycles) {
     const employee = store.employees.find((item) => item.email === cycle.employeeEmail); const stage = dueStage(cycle, today)
-    if (!employee || !stage || !employee.managerEmail || store.notifications.some((notice) => notice.cycleId === cycle.id && notice.stage === stage && notice.channel === "email")) continue
+    if (!employee?.isActive || !employee.renewalRequired || !stage || !employee.managerEmail) continue
+    // A previous employee's SMTP send can yield while HR changes the next employee's setting.
+    if (readRenewalStore().pausedEmployees.includes(employee.email)) continue
+    const prior = store.notifications.find((notice) => notice.cycleId === cycle.id && notice.stage === stage && notice.channel === "email")
+    if (prior && (prior.status !== "dry_run" || config.dryRun)) continue
     const to = config.redirectTo || employee.managerEmail; const record = { id: id(), cycleId: cycle.id, stage, to, cc: config.hrEmails, channel: "email" as const, status: config.dryRun ? "dry_run" as const : "pending" as const }
+    if (config.dryRun) {
+      saveNotification({ ...record, status: "dry_run", sentAt: new Date().toISOString() })
+      processed++
+      continue
+    }
     try {
-      if (!config.dryRun) await sendContractRenewalEmail({ to, cc: config.hrEmails, employeeName: employee.fullName, employeeId: employee.employeeId, title: employee.title, department: employee.department, startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate, contractEnd: cycle.contractEnd, daysRemaining: Math.max(0, Math.round((Date.parse(`${cycle.contractEnd}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000)), noticeLabel: stage.replace("_", " "), cycleId: cycle.id })
-      saveNotification({ ...record, status: config.dryRun ? "dry_run" : "sent", sentAt: new Date().toISOString() })
+      await sendContractRenewalEmail({ to, cc: config.hrEmails, employeeName: employee.fullName, employeeId: employee.employeeId, title: employee.title, department: employee.department, startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate, contractEnd: cycle.contractEnd, daysRemaining: Math.max(0, Math.round((Date.parse(`${cycle.contractEnd}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000)), noticeLabel: stage.replace("_", " "), cycleId: cycle.id })
+      saveNotification({ ...record, status: "sent", sentAt: new Date().toISOString() })
     } catch (error) { saveNotification({ ...record, status: "failed", error: error instanceof Error ? error.message : "Email delivery failed" }); continue }
     saveNotification({ ...record, id: id(), channel: "in_app", status: "sent", sentAt: new Date().toISOString() })
-    for (const user of readUsers().filter((user) => user.active && (user.email.toLowerCase() === employee.managerEmail || user.role.startsWith("People Team") || user.role === "Full Access"))) serverNotificationStore.add({ id: `renewal-${cycle.id}-${stage}-${user.id}`, userId: user.id, type: "contract_renewal", title: `Contract renewal decision: ${employee.fullName}`, description: `A ${stage.replace("_", " ")} is due for ${employee.fullName}.`, actionUrl: `/departments/hr/contract-renewals/${cycle.id}`, functionIds: ["hr"], createdAt: new Date().toISOString(), read: false })
+    for (const user of readUsers().filter((user) => user.active && (user.email.toLowerCase() === employee.managerEmail || user.role.startsWith("People Team") || user.role === "Full Access"))) serverNotificationStore.add({ id: `renewal-live-${cycle.id}-${stage}-${user.id}`, userId: user.id, type: "contract_renewal", title: `Contract renewal decision: ${employee.fullName}`, description: `A ${stage.replace("_", " ")} is due for ${employee.fullName}.`, actionUrl: `/departments/hr/contract-renewals/${cycle.id}`, functionIds: ["hr"], createdAt: new Date().toISOString(), read: false })
     cycle.status = stage === "notice_1" ? "notice_1_sent" : stage === "notice_2" ? "notice_2_sent" : "notice_3_sent"; cycle.updatedAt = new Date().toISOString(); saveCycle(cycle); processed++
   }
   return processed

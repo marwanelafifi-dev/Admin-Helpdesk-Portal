@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { serverNotificationStore } from "@/lib/serverNotificationStore"
+import { withdrawnRenewalIds } from "@/lib/renewalPreviewCleanup"
 import { canAccessAdministrationSlaReminders, FUNCTION_IDS, type FunctionId } from "@/lib/functionRegistry"
 
 export const runtime = "nodejs"
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
       canAccessAdministrationSlaReminders(session.user.role, session.user.permissions ?? [])
       && notification.id.startsWith("ADM-SLA-WORKDAY")
     ))
-  return NextResponse.json({ data: notifications })
+  return NextResponse.json({ data: notifications, withdrawnIds: withdrawnRenewalIds(session.user.id) })
 }
 
 // POST /api/notifications/inapp
@@ -48,7 +49,8 @@ export async function POST(req: NextRequest) {
     if (!items.every((item) => item && item.userId === session.user.id)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 })
     }
-    serverNotificationStore.addMany(items)
+    const withdrawn = new Set(withdrawnRenewalIds(session.user.id))
+    serverNotificationStore.addMany(items.filter(item => !withdrawn.has(item.id)))
     return NextResponse.json({ ok: true })
   } catch {
     return NextResponse.json({ error: "Bad request" }, { status: 400 })

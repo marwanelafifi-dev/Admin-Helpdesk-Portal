@@ -41,6 +41,20 @@ function writeToDisk(data: ServerNotification[]) {
 }
 
 class ServerNotificationStore {
+  withdrawRenewalPreviews(
+    isPreview: (notification: ServerNotification) => boolean,
+    recordWithdrawals: (notifications: ServerNotification[]) => void
+  ) {
+    const all = readFromDisk()
+    const previews = all.filter(n => n.type === "contract_renewal" && isPreview(n))
+    if (!previews.length) return 0
+    // Persist the cache invalidations before removing the server copies.
+    recordWithdrawals(previews)
+    const ids = new Set(previews.map(n => n.id))
+    writeToDisk(all.filter(n => !ids.has(n.id)))
+    return previews.length
+  }
+
   add(notification: ServerNotification): void {
     const all = readFromDisk()
     if (all.some((n) => n.id === notification.id)) return

@@ -1,4 +1,5 @@
 import { mockUsers } from "@/lib/mock-data"
+import type { FunctionId } from "@/lib/functionRegistry"
 
 export interface StoredNotification {
   id: string
@@ -13,6 +14,12 @@ export interface StoredNotification {
 }
 
 type RequestUpdateType = "status" | "comment" | "request_updated"
+
+export function notificationActionUrl(notification: StoredNotification, functionId: FunctionId) {
+  if (notification.type === "announcement" || !notification.requestId) return notification.actionUrl
+  const id = encodeURIComponent(notification.requestId)
+  return functionId === "admin" ? `/requests/${id}` : `/departments/${functionId}/requests/${id}`
+}
 
 const STORAGE_KEY = "arp_notifications"
 const ADMIN_HELPDESK_EMAIL = "adminhelpdesk@si-ware.com"
@@ -591,6 +598,16 @@ function deleteNotification(notificationId: string) {
   const channel = getBroadcastChannel()
   if (channel) channel.postMessage({ type: "notifications_updated" })
   subscribers.forEach((cb) => cb(filtered))
+}
+
+export function removeWithdrawnRenewalPreviews(userId: string, ids: string[]) {
+  if (!ids.length) return
+  const withdrawn = new Set(ids)
+  const current = readAllNotifications()
+  const remaining = current.filter(n =>
+    n.userId !== userId || n.type !== "contract_renewal" || !withdrawn.has(n.id)
+  )
+  if (remaining.length !== current.length) writeAllNotifications(remaining)
 }
 
 /**

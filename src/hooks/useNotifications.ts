@@ -5,6 +5,7 @@ import {
   getNotificationsForUser,
   getUnreadNotificationCount,
   subscribeNotifications,
+  removeWithdrawnRenewalPreviews,
   addNotification,
   StoredNotification,
 } from "@/lib/notificationStore"
@@ -35,7 +36,8 @@ export function useNotifications(userId?: string, functionId?: FunctionId) {
       lastPollAt.current = new Date().toISOString()
       const res = await fetch(url)
       if (!res.ok) return
-      const { data } = await res.json()
+      const { data, withdrawnIds } = await res.json()
+      if (Array.isArray(withdrawnIds)) removeWithdrawnRenewalPreviews(userId, withdrawnIds)
       if (!Array.isArray(data) || data.length === 0) return
 
       // Merge server notifications into localStorage — addNotification dedupes by id

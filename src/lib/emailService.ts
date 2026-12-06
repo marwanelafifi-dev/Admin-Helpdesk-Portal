@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer"
+import { renewalTestRecipient } from "./contractRenewalTest"
 import fs from "fs"
 import path from "path"
 import { FUNCTION_EMAILS, getFunctionEmailSenderName, readEmailConfig, type EmailFunctionId } from "./emailConfig"
@@ -1936,6 +1937,16 @@ export async function sendFeedbackStatusChangeEmail(
 }
 
 /** Contract-renewal notices always use the configured People Team mailbox. */
+export async function sendRenewalDeliveryTest() {
+  await sendMailWithRetry(createTransporter("hr"), {
+    from: resolveFromAddress("People Team", "hr"),
+    to: renewalTestRecipient,
+    subject: "[TEST] Contract renewal reminder",
+    text: "Marwan, this sample confirms that the People Team portal can email you about contract renewals. No action is required.",
+    headers: { "X-ARP-Audit-Title": "Contract renewal delivery test" },
+  }, 1)
+}
+
 export async function sendContractRenewalEmail(params: { to: string; cc: string[]; employeeName: string; employeeId?: string; title?: string; department?: string; startDate?: string; lastRenewalDate?: string; contractEnd: string; daysRemaining: number; noticeLabel: string; cycleId: string }) {
   const transporter = createTransporter("hr")
   const logoBuffer = getLogoBuffer()

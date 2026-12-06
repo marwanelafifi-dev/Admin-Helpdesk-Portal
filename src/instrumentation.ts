@@ -7,6 +7,10 @@ export async function register() {
     const { startFinanceSlaReminderScheduler } = await import("@/lib/financeSlaReminderScheduler")
     const { startAdminSlaReminderScheduler } = await import("@/lib/adminSlaReminderScheduler")
     const { startContractRenewalScheduler } = await import("@/lib/contractRenewalScheduler")
+    if (process.env.NEXT_PHASE !== "phase-production-build") {
+      const { withdrawLegacyRenewalPreviews } = await import("@/lib/renewalPreviewCleanup")
+      withdrawLegacyRenewalPreviews()
+    }
     startBackupHealthMonitor()
     startAnnouncementScheduler()
     startFinanceSlaReminderScheduler()
