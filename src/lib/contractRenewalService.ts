@@ -2,11 +2,26 @@ import { cycleDates, dueStage, renewalConfig, todayCairo, type RenewalEmployee }
 import { closeApprovedRenewal, readRenewalStore, replaceEmployees, saveCycle, saveNotification } from "./contractRenewalStore"
 import { listDirectoryUsers, updateDirectoryOrganizationInfo } from "./googleDirectory"
 import { readUsers } from "./userStore"
+import { getCompanyFromEmail } from "./userCompany"
 import { serverNotificationStore } from "./serverNotificationStore"
 import { sendContractRenewalEmail, sendRenewalOutcomeEmail } from "./emailService"
 import { renewalTestRecipient } from "./contractRenewalTest"
 
 const id = () => crypto.randomUUID()
+
+function renewalCc(to: string[], additional: string[] = []) {
+  const recipients = new Set(to.map(email => email.trim().toLowerCase()))
+  const cc = new Set(additional.map(email => email.trim().toLowerCase()))
+  for (const user of readUsers()) {
+    if (!user.active) continue
+    const role = user.role.trim().toLowerCase()
+    const company = user.companyId ?? getCompanyFromEmail(user.email)?.id
+    if (role === "people team - si-ware systems" || (role === "people team" && company === "si_ware")) {
+      cc.add(user.email.trim().toLowerCase())
+    }
+  }
+  return [...cc].filter(email => email && !recipients.has(email))
+}
 
 export async function saveLastRenewalDate(cycleId: string, date: string, actor: string) {
   const cycle = closeApprovedRenewal(cycleId, date, actor)
@@ -32,11 +47,12 @@ export async function notifyRenewalOutcome(cycleId: string, employeeName: string
   const prior = readRenewalStore().notifications.find(n => n.cycleId === cycleId && n.stage === stage && n.channel === "email")
   if (prior && prior.status !== "failed") return prior.status
   const to = preview ? [renewalTestRecipient] : config.hrEmails
-  const notice = { id: id(), cycleId, stage, channel: "email" as const, to: to.join(", "), cc: [], sentAt: new Date().toISOString() }
+  const cc = preview ? [] : renewalCc(to)
+  const notice = { id: id(), cycleId, stage, channel: "email" as const, to: to.join(", "), cc, sentAt: new Date().toISOString() }
   if (!preview && config.dryRun) return saveNotification({ ...notice, status: "dry_run" }).status
   saveNotification({ ...notice, status: "pending" })
   try {
-    await sendRenewalOutcomeEmail({ to, employeeName, manager, approved, reason, preview })
+    await sendRenewalOutcomeEmail({ to, cc, employeeName, manager, approved, reason, preview })
     return saveNotification({ ...notice, status: "sent" }).status
   } catch {
     return saveNotification({ ...notice, status: "failed", error: "People Team email delivery failed." }).status
@@ -76,14 +92,16 @@ export async function runContractRenewalNotifications(today = todayCairo()) {
     if (latest.pausedEmployees.includes(employee.email) || latest.cycles.find(item => item.id === cycle.id)?.decision) continue
     const prior = store.notifications.find((notice) => notice.cycleId === cycle.id && notice.stage === stage && notice.channel === "email")
     if (prior && (prior.status !== "dry_run" || config.dryRun)) continue
-    const to = config.redirectTo || employee.managerEmail; const record = { id: id(), cycleId: cycle.id, stage, to, cc: config.hrEmails, channel: "email" as const, status: config.dryRun ? "dry_run" as const : "pending" as const }
+    const to = config.redirectTo || employee.managerEmail
+    const cc = renewalCc([to], config.hrEmails)
+    const record = { id: id(), cycleId: cycle.id, stage, to, cc, channel: "email" as const, status: config.dryRun ? "dry_run" as const : "pending" as const }
     if (config.dryRun) {
       saveNotification({ ...record, status: "dry_run", sentAt: new Date().toISOString() })
       processed++
       continue
     }
     try {
-      await sendContractRenewalEmail({ to, managerEmail: employee.managerEmail, cc: config.hrEmails, employeeName: employee.fullName, employeeId: employee.employeeId, title: employee.title, department: employee.department, startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate, contractEnd: cycle.contractEnd, daysRemaining: Math.max(0, Math.round((Date.parse(`${cycle.contractEnd}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000)), noticeLabel: stage.replace("_", " "), cycleId: cycle.id })
+      await sendContractRenewalEmail({ to, managerEmail: employee.managerEmail, cc, employeeName: employee.fullName, employeeId: employee.employeeId, title: employee.title, department: employee.department, startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate, contractEnd: cycle.contractEnd, daysRemaining: Math.max(0, Math.round((Date.parse(`${cycle.contractEnd}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000)), noticeLabel: stage.replace("_", " "), cycleId: cycle.id })
       saveNotification({ ...record, status: "sent", sentAt: new Date().toISOString() })
     } catch (error) { saveNotification({ ...record, status: "failed", error: error instanceof Error ? error.message : "Email delivery failed" }); continue }
     saveNotification({ ...record, id: id(), channel: "in_app", status: "sent", sentAt: new Date().toISOString() })

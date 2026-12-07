@@ -2020,7 +2020,7 @@ export async function sendContractRenewalEmail(params: ContractRenewalDetails & 
 }
 
 export async function sendRenewalOutcomeEmail(params: {
-  to: string[]; employeeName: string; manager: string; approved: boolean; reason?: string; preview: boolean
+  to: string[]; cc: string[]; employeeName: string; manager: string; approved: boolean; reason?: string; preview: boolean
 }) {
   const title = `Contract renewal ${params.approved ? "approved" : "rejected"}`
   const message = `${params.manager} ${params.approved ? "approved" : "rejected"} the renewal for ${params.employeeName}.`
@@ -2032,6 +2032,7 @@ export async function sendRenewalOutcomeEmail(params: {
   await sendMailWithRetry(createTransporter("hr"), {
     from: resolveFromAddress("People Team", "hr"),
     to: params.preview ? renewalTestRecipient : params.to,
+    cc: params.preview || !params.cc.length ? undefined : params.cc,
     subject: `${params.preview ? "[TEST] " : ""}${title} – ${params.employeeName}`,
     headers: { "X-ARP-Audit-Title": title },
     text: [message, reason, instruction, url].filter(Boolean).join("\n"),
