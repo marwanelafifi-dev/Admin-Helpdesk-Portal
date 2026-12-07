@@ -17,7 +17,7 @@ export type RenewalNotification = { id: string; cycleId: string; stage: RenewalS
 export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
 export type RenewalSyncStatus = { lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
 
-export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment"> & {
+export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment" | "newRenewalDate" | "closedAt" | "closedBy"> & {
   id: string; cycleId: string; employeeName: string
 }
 export type RenewalStore = { tests: RenewalTest[]; pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }

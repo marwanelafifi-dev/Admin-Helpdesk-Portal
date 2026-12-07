@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { roleToFunctionId } from "@/lib/functionRegistry"
 import { notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
-import { readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
+import { completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
 import { renewalConfig } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
@@ -62,6 +62,10 @@ export async function POST(request: Request) {
     if (action === "sync") return NextResponse.json(await syncContractRenewalEmployees())
     if (action === "run") return NextResponse.json({ created: refreshRenewalCycles(), notices: await runContractRenewalNotifications(), overdue: markOverdueContractRenewals() })
     const actor = session?.user?.email || session?.user?.id || "People Team"
+    if (action === "complete_test_renewal") {
+      if (!canReceiveRenewalTest(session?.user?.email)) return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })
+      return NextResponse.json({ test: completeRenewalTest(String(body.cycleId), String(body.date), actor) })
+    }
     if (action === "set_last_renewal_date") {
       const cycle = await saveLastRenewalDate(String(body.cycleId), String(body.date), actor)
       return NextResponse.json({ cycle })

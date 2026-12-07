@@ -52,6 +52,24 @@ export function recordRenewalTestDecision(id: string, decision: "renew" | "not_r
   return true
 }
 
+export function completeRenewalTest(id: string, date: string, actor: string) {
+  const data = readRenewalStore()
+  const test = data.tests.find(t => t.id === id)
+  const cycle = data.cycles.find(c => c.id === test?.cycleId)
+  if (!test || !cycle || test.decision !== "renew") throw new Error("An approved personal test is required.")
+  const parsed = new Date(date + "T00:00:00Z")
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date || date <= cycle.baseDate) {
+    throw new Error("Enter a valid date after the previous renewal or start date.")
+  }
+  if (test.newRenewalDate) {
+    if (test.newRenewalDate !== date) throw new Error("A different date was already saved for this test.")
+    return test
+  }
+  Object.assign(test, { newRenewalDate: date, closedAt: new Date().toISOString(), closedBy: actor })
+  write(data)
+  return test
+}
+
 export function setRenewalPaused(email: string, paused: boolean, actor: string) {
   const data = readRenewalStore()
   if (!data.employees.some(employee => employee.email === email && employee.renewalRequired)) return false
