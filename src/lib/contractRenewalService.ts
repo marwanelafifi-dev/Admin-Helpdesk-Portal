@@ -1,4 +1,4 @@
-import { hrReminderDate, addDays, shiftToWorkday, cycleDates, dueStage, renewalConfig, todayCairo, type RenewalEmployee, type RenewalNotification } from "./contractRenewals"
+import { renewalSlotAt, nextRenewalRun, hrReminderDate, addDays, shiftToWorkday, cycleDates, dueStage, renewalConfig, todayCairo, type RenewalEmployee, type RenewalNotification } from "./contractRenewals"
 import { prepareSignedRenewal, finishSignedRenewal, readRenewalStore, replaceEmployees, saveCycle, saveNotification } from "./contractRenewalStore"
 import { listDirectoryUsers, updateDirectoryOrganizationInfo } from "./googleDirectory"
 import { readUsers } from "./userStore"
@@ -91,7 +91,7 @@ async function deliverRenewalEmail(
   const now = new Date().toISOString()
   const key = `${cycleId}/${stage}`
   if (delivering.has(key)) return "pending"
-  if (!preview && !isWorkday(todayCairo())) return current?.status || "pending"
+  if (!preview && !renewalSlotAt()) return current?.status || "pending"
   if (current?.status === "failed" && !manual &&
       ((current.attempts || 1) >= 3 || (current.nextRetryAt && current.nextRetryAt > now))) return "failed"
   if (current?.status === "dry_run" && renewalConfig().dryRun) return "dry_run"
@@ -109,7 +109,7 @@ async function deliverRenewalEmail(
     try {
       await send()
     } catch {
-      const nextRetryAt = attempts < 3 ? new Date(Date.now() + (attempts === 1 ? 15 : 60) * 60_000).toISOString() : undefined
+      const nextRetryAt = attempts < 3 ? nextRenewalRun().toISOString() : undefined
       saveNotification({ ...record, status: "failed", error: "Email delivery failed. Check the People Team mail settings.", nextRetryAt })
       return "failed"
     }
@@ -120,7 +120,7 @@ async function deliverRenewalEmail(
 
 export async function notifyRenewalOutcome(cycleId: string, employeeName: string, manager: string, approved: boolean, reason?: string, manual = false) {
   const preview = cycleId.startsWith("preview-")
-  if (manual && !preview && !isWorkday(todayCairo())) throw new Error("Renewal emails are sent Sunday through Thursday.")
+  if (manual && !preview && !renewalSlotAt()) throw new Error("Renewal emails are sent Sunday–Thursday, 09:00–17:00 Cairo time.")
   if (manual && !preview && renewalConfig().dryRun) throw new Error("Live delivery retries require live mode.")
   const to = preview ? [renewalTestRecipient] : renewalConfig().hrEmails
   const cc = preview ? [] : renewalCc(to)
@@ -215,7 +215,7 @@ export async function runRenewalHrFollowups(today = todayCairo(), onlyCycleId?: 
 }
 
 export async function retryRenewalDelivery(notificationId: string) {
-  if (!isWorkday(todayCairo())) throw new Error("Renewal email retries are available Sunday through Thursday.")
+  if (!renewalSlotAt()) throw new Error("Renewal email retries are available Sunday–Thursday, 09:00–17:00 Cairo time.")
   if (renewalConfig().dryRun) throw new Error("Live delivery retries require live mode. Keep using personal delivery tests while testing.")
   const store = readRenewalStore()
   const record = store.notifications.find(n => n.id === notificationId && n.channel === "email")

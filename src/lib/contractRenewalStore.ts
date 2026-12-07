@@ -5,6 +5,13 @@ import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, 
 const file = path.join(process.cwd(), "data", "contract-renewals.json")
 const empty = (): RenewalStore => ({ tests: [], pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
 export function readRenewalStore(): RenewalStore { try { if (!fs.existsSync(file)) return empty(); const data = JSON.parse(fs.readFileSync(file, "utf8")); return { ...empty(), ...data } } catch { return empty() } }
+export function claimRenewalSlot(slot: string) {
+  const data = readRenewalStore()
+  if (data.sync.lastAutomaticSlot && data.sync.lastAutomaticSlot >= slot) return false
+  data.sync.lastAutomaticSlot = slot
+  write(data)
+  return true
+}
 function write(data: RenewalStore) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + "." + process.pid + ".tmp"

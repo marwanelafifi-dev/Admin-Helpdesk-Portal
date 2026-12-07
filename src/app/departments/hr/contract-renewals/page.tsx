@@ -218,7 +218,7 @@ export default function ContractRenewalsPage() {
   return <main className="space-y-6 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-wrap items-end justify-between gap-5">
       <div><h1 className="text-2xl font-bold tracking-tight">Contract Renewals</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Renewal reminders are scheduled Sunday through Thursday.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Automatic runs at 09:00 and 15:00 Cairo time, Sunday–Thursday. Working hours are 09:00–17:00.</p>
       </div>
       <div className="flex gap-2">
         <Button variant="outline" disabled={busy !== null} onClick={() => void action("sync")}><RefreshCw />Sync directory</Button>

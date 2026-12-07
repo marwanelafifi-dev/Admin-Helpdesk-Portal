@@ -16,7 +16,7 @@ export type RenewalCycle = {
 
 export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage | "renewal_approved" | "renewal_rejected" | "escalation" | "hr_action_reminder"; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string; attempts?: number; lastAttemptAt?: string; nextRetryAt?: string }
 export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
-export type RenewalSyncStatus = { lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
+export type RenewalSyncStatus = { lastAutomaticSlot?: string; lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
 
 export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment" | "newRenewalDate" | "closedAt" | "closedBy" | "closureAction" | "closureDate"> & {
   id: string; cycleId: string; employeeName: string
@@ -53,6 +53,39 @@ export function cycleDates(baseDate: string) {
   const notice1 = adjust(addMonths(baseDate, c.notice1Months)); return { contractEnd: addMonths(baseDate, c.contractLengthMonths), notice1, notice2: adjust(addDays(notice1, c.notice2Days)), notice3: adjust(addDays(notice1, c.notice3Days)) }
 }
 export function todayCairo(now = new Date()): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now) }
+
+export function renewalSlotAt(now = new Date()) {
+  const date = todayCairo(now)
+  const day = new Date(date + "T00:00:00Z").getUTCDay()
+  const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", hourCycle: "h23" }).format(now))
+  if (day === 5 || day === 6 || hour < 9 || hour >= 17) return undefined
+  return date + (hour >= 15 ? "T15:00" : "T09:00")
+}
+
+export function nextRenewalRun(now = new Date()) {
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  })
+  for (let days = 0; days <= 7; days++) {
+    const date = addDays(todayCairo(now), days)
+    const day = new Date(date + "T00:00:00Z").getUTCDay()
+    if (day === 5 || day === 6) continue
+    for (const hour of [9, 15]) {
+      const target = Date.parse(date + "T" + String(hour).padStart(2, "0") + ":00:00Z")
+      let timestamp = target
+      // Resolve Cairo wall time through Intl, including seasonal UTC offsets.
+      for (let pass = 0; pass < 2; pass++) {
+        const parts = formatter.formatToParts(new Date(timestamp))
+        const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find(p => p.type === type)?.value)
+        const local = Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second"))
+        timestamp += target - local
+      }
+      if (timestamp > now.getTime()) return new Date(timestamp)
+    }
+  }
+  throw new Error("Could not calculate the next renewal run.")
+}
 export function dueStage(cycle: RenewalCycle, today = todayCairo()): RenewalStage | null {
   if (cycle.decision || ["closed_renewed", "closed_not_renewed", "missed_before_portal", "pending_google_update"].includes(cycle.status)) return null
   if (today >= cycle.contractEnd) return null
