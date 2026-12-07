@@ -70,6 +70,30 @@ export function completeRenewalTest(id: string, date: string, actor: string) {
   return test
 }
 
+export function closeRejectedRenewal(id: string, action: string, date: string, actor: string, personal = false) {
+  const data = readRenewalStore()
+  const record = personal ? data.tests.find(t => t.id === id) : data.cycles.find(c => c.id === id)
+  if (!record || record.decision !== "not_renew") throw new Error("A rejected renewal is required.")
+  const parsed = new Date(date + "T00:00:00Z")
+  if (!action.trim() || action.trim().length > 2000 || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+    throw new Error("Enter a final action of up to 2,000 characters and a valid effective date.")
+  }
+  if (record.closedAt) {
+    if (record.closureAction !== action.trim() || record.closureDate !== date) throw new Error("This rejection has already been closed.")
+    return record
+  }
+  const at = new Date().toISOString()
+  Object.assign(record, { closureAction: action.trim(), closureDate: date, closedAt: at, closedBy: actor })
+  if (!personal) {
+    const cycle = record as RenewalCycle
+    cycle.status = "closed_not_renewed"
+    cycle.updatedAt = at
+    data.audit.unshift({ id: crypto.randomUUID(), action: "rejection_closed", actor, targetEmail: cycle.employeeEmail, newValue: JSON.stringify({ action: action.trim(), date }), at })
+  }
+  write(data)
+  return record
+}
+
 export function setRenewalPaused(email: string, paused: boolean, actor: string) {
   const data = readRenewalStore()
   if (!data.employees.some(employee => employee.email === email && employee.renewalRequired)) return false

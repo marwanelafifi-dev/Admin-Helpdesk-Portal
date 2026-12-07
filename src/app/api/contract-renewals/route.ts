@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { roleToFunctionId } from "@/lib/functionRegistry"
-import { notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
-import { completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
+import { retryRenewalDelivery, runRenewalHrFollowups, notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
+import { closeRejectedRenewal, completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
 import { renewalConfig } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
@@ -60,8 +60,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ results, bellCreated: results.every(r => r.bellCreated), emailAccepted: results.every(r => r.emailAccepted) })
     }
     if (action === "sync") return NextResponse.json(await syncContractRenewalEmployees())
-    if (action === "run") return NextResponse.json({ created: refreshRenewalCycles(), notices: await runContractRenewalNotifications(), overdue: markOverdueContractRenewals() })
+    if (action === "run") {
+      const created = refreshRenewalCycles()
+      const notices = await runContractRenewalNotifications()
+      await runRenewalHrFollowups()
+      return NextResponse.json({ created, notices, overdue: markOverdueContractRenewals() })
+    }
+    if (action === "retry_delivery") return NextResponse.json({ notification: await retryRenewalDelivery(String(body.notificationId)) })
     const actor = session?.user?.email || session?.user?.id || "People Team"
+    if (action === "close_rejected" || action === "close_test_rejected") {
+      const personal = action === "close_test_rejected"
+      if (personal && !canReceiveRenewalTest(session?.user?.email)) return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })
+      return NextResponse.json({ closure: closeRejectedRenewal(String(body.cycleId), String(body.finalAction || ""), String(body.date || ""), actor, personal) })
+    }
     if (action === "complete_test_renewal") {
       if (!canReceiveRenewalTest(session?.user?.email)) return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })
       return NextResponse.json({ test: completeRenewalTest(String(body.cycleId), String(body.date), actor) })
@@ -83,7 +94,7 @@ export async function POST(request: Request) {
       }
       if (!cycle.decision) return NextResponse.json({ error: "A manager decision is required." }, { status: 409 })
       const employee = store.employees.find(e => e.email === cycle.employeeEmail)
-      const result = await notifyRenewalOutcome(cycle.id, employee?.fullName || cycle.employeeEmail, cycle.decisionBy || actor, cycle.decision === "renew", cycle.decisionComment)
+      const result = await notifyRenewalOutcome(cycle.id, employee?.fullName || cycle.employeeEmail, cycle.decisionBy || actor, cycle.decision === "renew", cycle.decisionComment, action === "retry_outcome")
       return NextResponse.json({ cycle, result })
     }
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 })

@@ -12,15 +12,20 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const [finalAction, setFinalAction] = useState("")
+  const [closureDate, setClosureDate] = useState("")
   if (!cycle.decision) return null
   const approved = cycle.decision === "renew"
-  async function save(action: "set_last_renewal_date" | "retry_outcome") {
+  async function save(action: "set_last_renewal_date" | "retry_outcome" | "close_rejected") {
     setBusy(true)
     setError("")
     try {
       const res = await fetch("/api/contract-renewals", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: personal ? "complete_test_renewal" : action, cycleId: cycle.id, date: cycle.pendingRenewalDate || cycle.newRenewalDate || date }),
+        body: JSON.stringify({
+          action: personal ? action === "close_rejected" ? "close_test_rejected" : "complete_test_renewal" : action,
+          cycleId: cycle.id, finalAction, date: action === "close_rejected" ? closureDate : cycle.pendingRenewalDate || cycle.newRenewalDate || date,
+        }),
       })
       const result = await res.json()
       if (!res.ok) throw new Error(result.error || "Could not save the change.")
@@ -34,6 +39,19 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
   return <div className="min-w-52 space-y-2">
     {outcome && <p className="text-xs">HR email · {outcome.replaceAll("_", " ")}</p>}
     {outcome === "failed" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save("retry_outcome")}>Retry HR email</Button>}
+    {!approved && (cycle.closedAt ? <>
+      <p className="font-semibold">{personal ? "Test rejection closed" : "Rejection closed"}</p>
+      <p className="whitespace-pre-wrap break-words">{cycle.closureAction}</p>
+      <p>Effective date · {cycle.closureDate}</p>
+      <p className="text-xs">Recorded · {new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", dateStyle: "medium", timeStyle: "short" }).format(new Date(cycle.closedAt))} · Cairo</p>
+      <p className="break-words text-xs">{cycle.closedBy}</p>
+    </> : editing ? <form className="space-y-2" onSubmit={e => { e.preventDefault(); void save("close_rejected") }}>
+      <label htmlFor={`final-action-${cycle.id}`}>Final HR action</label>
+      <textarea id={`final-action-${cycle.id}`} required maxLength={2000} value={finalAction} onChange={e => setFinalAction(e.target.value)} className="w-full rounded-md border bg-background p-2" />
+      <label htmlFor={`closure-date-${cycle.id}`}>Effective date</label>
+      <Input id={`closure-date-${cycle.id}`} type="date" required value={closureDate} onChange={e => setClosureDate(e.target.value)} />
+      <Button size="sm" disabled={busy || !finalAction.trim() || !closureDate}>{busy ? "Saving…" : personal ? "Confirm test closure" : "Confirm rejection closure"}</Button>
+    </form> : <Button variant="outline" size="sm" onClick={() => setEditing(true)}>{personal ? "Test rejection closure" : "Close rejected renewal"}</Button>)}
     {approved && (cycle.newRenewalDate && (personal || cycle.googleWritebackStatus === "completed") ? <>
       <p className="font-semibold text-teal-700 dark:text-teal-300">{personal ? "Test contract signed / renewed" : "Contract signed / renewed"}</p>
       <p>Renewal date · <time dateTime={cycle.newRenewalDate}>{cycle.newRenewalDate}</time></p>

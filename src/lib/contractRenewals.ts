@@ -11,13 +11,14 @@ export type RenewalCycle = {
   status: RenewalStatus; decision?: "renew" | "not_renew"; decisionBy?: string; decisionAt?: string; decisionComment?: string
   closedBy?: string; closedAt?: string; newRenewalDate?: string; pendingRenewalDate?: string; googleWritebackStatus?: "not_needed" | "pending" | "completed" | "failed"; googleWritebackError?: string
   createdAt: string; updatedAt: string
+  closureAction?: string; closureDate?: string
 }
 
-export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage | "renewal_approved" | "renewal_rejected"; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string }
+export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage | "renewal_approved" | "renewal_rejected" | "escalation" | "hr_action_reminder"; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string; attempts?: number; lastAttemptAt?: string; nextRetryAt?: string }
 export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
 export type RenewalSyncStatus = { lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
 
-export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment" | "newRenewalDate" | "closedAt" | "closedBy"> & {
+export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment" | "newRenewalDate" | "closedAt" | "closedBy" | "closureAction" | "closureDate"> & {
   id: string; cycleId: string; employeeName: string
 }
 export type RenewalStore = { tests: RenewalTest[]; pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
@@ -42,6 +43,11 @@ export function addMonths(date: string, months: number): string {
 }
 export function addDays(date: string, days: number): string { const value = new Date(`${date}T00:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10) }
 export function shiftToWorkday(date: string): string { const day = new Date(`${date}T00:00:00Z`).getUTCDay(); return day === 5 ? addDays(date, 2) : day === 6 ? addDays(date, 1) : date }
+export function hrReminderDate(contractEnd: string) {
+  const date = addDays(contractEnd, -7)
+  const day = new Date(date + "T00:00:00Z").getUTCDay()
+  return day === 5 ? addDays(date, -1) : day === 6 ? addDays(date, -2) : date
+}
 export function cycleDates(baseDate: string) {
   const c = renewalConfig(); const adjust = (value: string) => c.shiftWeekend ? shiftToWorkday(value) : value
   const notice1 = adjust(addMonths(baseDate, c.notice1Months)); return { contractEnd: addMonths(baseDate, c.contractLengthMonths), notice1, notice2: adjust(addDays(notice1, c.notice2Days)), notice3: adjust(addDays(notice1, c.notice3Days)) }

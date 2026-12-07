@@ -1,6 +1,7 @@
 "use client"
 import { RenewalDecision } from "./RenewalDecision"
-import { dueStage, todayCairo, type RenewalCycle, type RenewalTest } from "@/lib/contractRenewals"
+import { hrReminderDate, dueStage, todayCairo, type RenewalCycle, type RenewalTest, type RenewalNotification } from "@/lib/contractRenewals"
+import { RenewalAlerts } from "./RenewalAlerts"
 import { DeliveryTest } from "./DeliveryTest"
 import { useEffect, useMemo, useState } from "react"
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Clock3, MailCheck, Play, RefreshCw, Search, Users } from "lucide-react"
@@ -8,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
 type Employee = { isActive: boolean; email: string; fullName: string; employeeId?: string; department?: string; managerEmail?: string; startDate?: string; lastRenewalDate?: string; remindersPaused: boolean }
-type Notice = { id: string; cycleId: string; stage: string; sentAt?: string; to: string; cc: string[]; channel: string; status: string }
+type Notice = RenewalNotification
 type Data = { tests: RenewalTest[]; employees: Employee[]; cycles: RenewalCycle[]; notifications: Notice[]; sync: { lastSuccessAt?: string }; config: { dryRun: boolean; writeback: boolean } }
 type SortField = "department" | "managerEmail" | "fullName" | "startDate" | "lastRenewalDate" | "contractEnd" | "reminderDate" | "decisionAt"
 type DateField = "reminderDate" | "contractEnd" | "startDate" | "lastRenewalDate" | "decisionAt"
@@ -174,10 +175,35 @@ export default function ContractRenewalsPage() {
     const value = (row: typeof decisions[number]) => sort.field === "decisionAt" ? row.result.decisionAt || "" : baseSortValue(row, sort.field)
     return compareValues(value(a), value(b)) || collator.compare(a.employee.fullName, b.employee.fullName)
   })
+  const failures = emailRecords.filter(n => n.status === "failed" && !n.cycleId.startsWith("preview-")).map(notice => {
+    const cycle = data?.cycles.find(c => c.id === notice.cycleId)
+    const employee = data?.employees.find(e => e.email === cycle?.employeeEmail)
+    const resolved = !cycle || (notice.stage === "escalation" && (cycle.decision || employee?.remindersPaused)) ||
+      (notice.stage === "hr_action_reminder" && (!cycle.decision || cycle.closedAt))
+    const retryable = Boolean(cycle && employee?.isActive && !resolved && (notice.stage.startsWith("notice_")
+      ? !employee.remindersPaused && dueStage(cycle) === notice.stage
+      : true))
+    return { notice, employee: employee?.fullName || notice.cycleId, retryable }
+  })
+  const followups = (data?.cycles ?? []).flatMap(c => {
+    const employee = data?.employees.find(e => e.email === c.employeeEmail)
+    if (!employee?.isActive || ["closed_renewed", "closed_not_renewed", "missed_before_portal"].includes(c.status)) return []
+    if (c.decision && !c.closedAt && today >= hrReminderDate(c.contractEnd)) {
+      return [employee.fullName + " · Contract ends " + c.contractEnd + (c.decision === "renew" ? " · Signing follow-up due" : " · Rejection closure due")]
+    }
+    if (!c.decision && history.get(c.id + "/escalation")?.status === "sent") return [employee.fullName + " · Third reminder unanswered · Escalated to HR"]
+    return []
+  })
   const sentCycles = new Set(emailRecords.filter(n => n.status === "sent" && n.stage.startsWith("notice_") && !n.cycleId.startsWith("preview-")).map(n => n.cycleId))
   const awaiting = (data?.cycles ?? []).filter(c => !c.decision && sentCycles.has(c.id)).length
-  const overdue = (data?.cycles ?? []).filter(c => c.status === "overdue").length
-  const missing = (data?.employees ?? []).filter(e => !e.managerEmail).length
+  const attention = new Set(failures.filter(f => f.retryable).map(f => f.notice.cycleId))
+  for (const cycle of data?.cycles ?? []) {
+    const employee = data?.employees.find(e => e.email === cycle.employeeEmail)
+    if (!employee?.isActive || cycle.closedAt) continue
+    if (!employee.managerEmail || cycle.status === "overdue" || cycle.googleWritebackStatus === "failed" ||
+        (cycle.decision && today >= hrReminderDate(cycle.contractEnd)) ||
+        (!cycle.decision && history.get(cycle.id + "/escalation")?.status === "sent")) attention.add(cycle.id)
+  }
   const showNotifications = tab === "notifications"
   const columns = ["Employee ID", "Employee", "Manager", "Department", ...(showNotifications
     ? ["Start date", "Last renewal", "Contract end", "Status", "Reminder delivery", "Delivery setting"]
@@ -200,10 +226,11 @@ export default function ContractRenewalsPage() {
       </div>
     </header>
     {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">{error}</p>}
+    <RenewalAlerts failures={failures} followups={followups} reload={load} />
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <Metric icon={Users} label="Renewal-required" value={data?.employees.length ?? 0} />
       <Metric icon={Clock3} label="Awaiting manager" value={awaiting} />
-      <Metric icon={AlertTriangle} label="Needs attention" value={overdue + missing} />
+      <Metric icon={AlertTriangle} label="Needs attention" value={attention.size} />
       <Metric icon={MailCheck} label="Email records" value={emailRecords.length} />
     </section>
     <div role="tablist" aria-label="Contract renewals" className="flex gap-1 border-b">
@@ -316,7 +343,7 @@ export default function ContractRenewalsPage() {
                 {personal && <p className="text-xs text-muted-foreground">Personal test</p>}</td>
               <td>{result.decisionBy || "—"}</td><td>{result.decisionAt ? new Date(result.decisionAt).toLocaleString() : "—"}</td>
               <td className="min-w-40 whitespace-pre-wrap break-words">{result.decisionComment || "—"}</td>
-              <td>{personal ? <RenewalDecision key={result.id} personal cycle={{ ...cycle, ...result, pendingRenewalDate: undefined, newRenewalDate: result.newRenewalDate, closedAt: result.closedAt, closedBy: result.closedBy, googleWritebackStatus: undefined, googleWritebackError: undefined }} employeeName={employee.fullName} writeback={false} reload={load} /> : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}
+              <td>{personal ? <RenewalDecision key={result.id} personal cycle={{ ...cycle, ...result, pendingRenewalDate: undefined, newRenewalDate: result.newRenewalDate, closedAt: result.closedAt, closedBy: result.closedBy, googleWritebackStatus: undefined, googleWritebackError: undefined, closureAction: result.closureAction, closureDate: result.closureDate }} employeeName={employee.fullName} writeback={false} reload={load} /> : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}
                 outcome={history.get(`${cycle.id}/${cycle.decision === "renew" ? "renewal_approved" : "renewal_rejected"}`)?.status} />}</td>
             </tr>)}
             {(showNotifications ? notificationRows : filteredDecisions).length === 0 && <tr><td colSpan={columns.length} className="h-24 text-center text-muted-foreground">

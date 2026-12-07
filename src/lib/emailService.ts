@@ -2044,3 +2044,28 @@ export async function sendRenewalOutcomeEmail(params: {
     ...(logo ? { attachments: [{ filename: "siware-logo.png", content: logo, cid: "siware-logo", contentType: "image/png" }] } : {}),
   })
 }
+
+export async function sendRenewalHrReminderEmail(params: {
+  to: string[]; cc: string[]; employeeName: string; employeeId?: string; manager: string; contractEnd: string;
+  kind: "escalation" | "hr_action_reminder"; decision?: "renew" | "not_renew"; reason?: string
+}) {
+  const title = params.kind === "escalation" ? "Contract renewal needs HR attention"
+    : params.decision === "renew" ? "Approved contract awaiting signing" : "Rejected contract awaiting closure"
+  const message = params.kind === "escalation"
+    ? "The third renewal reminder was sent and the manager has not recorded a decision. Please follow up with the manager."
+    : params.decision === "renew" ? "Please confirm the signed contract and update the renewal date before this contract ends."
+    : "Please record the final HR action and effective date to close this rejected renewal."
+  const url = `${getBaseUrl()}/departments/hr/contract-renewals?tab=${params.kind === "escalation" ? "notifications" : "decisions"}`
+  const rows = [["Employee", params.employeeName], ["Employee ID", params.employeeId || "—"],
+    ["Manager", params.manager], ["Contract end", params.contractEnd], ["Manager comment", params.reason || "—"]]
+  const logo = getLogoBuffer()
+  await sendMailWithRetry(createTransporter("hr"), {
+    from: resolveFromAddress("People Team", "hr"), to: params.to, cc: params.cc.length ? params.cc : undefined,
+    subject: `[HR action] ${title} – ${params.employeeName}`, headers: { "X-ARP-Audit-Title": title },
+    text: [message, ...rows.map(([label, value]) => `${label}: ${value}`), url].join("\n"),
+    html: formalEmailShell({ eyebrow: "Si-Ware Portal · People Team", title, hasLogo: Boolean(logo), footer: "Si-Ware Systems · People Team",
+      body: `<div style="padding:28px 40px;color:#334155"><p>${escapeHtml(message)}</p><table style="width:100%">${rows.map(([label, value]) => `<tr><td style="padding:8px 0;color:#475569">${escapeHtml(label)}</td><td style="padding:8px 0">${escapeHtml(value)}</td></tr>`).join("")}</table><p><a href="${escapeHtml(url)}">Open Contract Renewals</a></p></div>`,
+    }),
+    ...(logo ? { attachments: [{ filename: "siware-logo.png", content: logo, cid: "siware-logo", contentType: "image/png" }] } : {}),
+  })
+}
