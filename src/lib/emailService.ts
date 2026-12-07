@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer"
 import { renewalTestRecipient } from "./contractRenewalTest"
+import type { RenewalEmployee } from "./contractRenewals"
 import { signApprovalToken } from "./approvalToken"
 import fs from "fs"
 import path from "path"
@@ -1960,7 +1961,7 @@ function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string
     }
   })
   const introduction = cycleId.startsWith("preview-")
-    ? "Try either decision with this fictional employee. Both buttons open a personal test."
+    ? "Choose a decision to test this renewal. Your response will appear as a personal test in Contract Renewals."
     : "Please confirm whether this employee's annual contract should be renewed."
   const fields: [string, string | undefined][] = [
     ["Employee", details.employeeName],
@@ -1996,17 +1997,17 @@ function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string
   }
 }
 
-export async function sendRenewalDeliveryTest(previewId: string, number: number, noticeDate: string, contractEnd: string) {
-  const sample: ContractRenewalDetails = {
-    employeeName: "Sample Employee", employeeId: "DEMO-001", title: "Project Coordinator",
-    department: "Operations", startDate: "2024-04-01", lastRenewalDate: "2026-04-01",
+export async function sendRenewalDeliveryTest(previewId: string, number: number, noticeDate: string, contractEnd: string, employee: RenewalEmployee) {
+  const details: ContractRenewalDetails = {
+    employeeName: employee.fullName, employeeId: employee.employeeId, title: employee.title,
+    department: employee.department, startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate,
     contractEnd, daysRemaining: Math.round((Date.parse(contractEnd) - Date.parse(noticeDate)) / 86400000),
     noticeLabel: `Notice ${number} of 3 · ${noticeDate} · Personal preview`,
   }
   await sendMailWithRetry(createTransporter("hr"), {
-    ...contractRenewalMessage(sample, previewId, renewalTestRecipient),
+    ...contractRenewalMessage(details, previewId, renewalTestRecipient),
     to: renewalTestRecipient,
-    subject: `[TEST] Contract renewal reminder – Notice ${number} of 3`,
+    subject: `[TEST] Contract renewal – ${employee.fullName} – Notice ${number} of 3`,
     headers: { "X-ARP-Audit-Title": "Contract renewal delivery test" },
   }, 1)
 }
@@ -2028,7 +2029,7 @@ export async function sendRenewalOutcomeEmail(params: {
     : params.approved ? "Open Contract Renewals to enter the new last renewal date." : "The decision and reason are available in Contract Renewals."
   const url = `${getBaseUrl()}/departments/hr/contract-renewals`
   const logo = getLogoBuffer()
-  const reason = params.reason ? `Reason: ${params.reason}` : ""
+  const reason = params.reason ? `${params.approved ? "Comment" : "Reason"}: ${params.reason}` : ""
   await sendMailWithRetry(createTransporter("hr"), {
     from: resolveFromAddress("People Team", "hr"),
     to: params.preview ? renewalTestRecipient : params.to,

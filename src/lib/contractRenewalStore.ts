@@ -3,7 +3,7 @@ import path from "path"
 import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, RenewalStore, RenewalSyncStatus } from "./contractRenewals"
 
 const file = path.join(process.cwd(), "data", "contract-renewals.json")
-const empty = (): RenewalStore => ({ pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
+const empty = (): RenewalStore => ({ tests: [], pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
 export function readRenewalStore(): RenewalStore { try { if (!fs.existsSync(file)) return empty(); const data = JSON.parse(fs.readFileSync(file, "utf8")); return { ...empty(), ...data } } catch { return empty() } }
 function write(data: RenewalStore) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -30,6 +30,26 @@ export function recordRenewalDecision(cycleId: string, decision: "renew" | "not_
   data.audit = data.audit.slice(0, 5000)
   write(data)
   return cycle
+}
+
+export function startRenewalTest(cycleId: string) {
+  const data = readRenewalStore()
+  const cycle = data.cycles.find(c => c.id === cycleId)
+  const employee = data.employees.find(e => e.email === cycle?.employeeEmail)
+  if (!cycle || !employee?.isActive || !employee.renewalRequired || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate)) return null
+  const test = { id: `preview-employee-${crypto.randomUUID()}`, cycleId, employeeName: employee.fullName }
+  data.tests = [...data.tests.filter(t => t.cycleId !== cycleId), test]
+  write(data)
+  return { test, cycle, employee }
+}
+
+export function recordRenewalTestDecision(id: string, decision: "renew" | "not_renew", actor: string, comment: string) {
+  const data = readRenewalStore()
+  const test = data.tests.find(t => t.id === id)
+  if (!test || test.decision) return false
+  Object.assign(test, { decision, decisionBy: actor, decisionComment: comment, decisionAt: new Date().toISOString() })
+  write(data)
+  return true
 }
 
 export function setRenewalPaused(email: string, paused: boolean, actor: string) {

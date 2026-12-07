@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { verifyApprovalToken } from "@/lib/approvalToken"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
-import { readRenewalStore, recordRenewalDecision } from "@/lib/contractRenewalStore"
+import { readRenewalStore, recordRenewalDecision, recordRenewalTestDecision } from "@/lib/contractRenewalStore"
 import { notifyRenewalOutcome } from "@/lib/contractRenewalService"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 
@@ -44,10 +44,17 @@ async function handle(request: Request, context: Context) {
   }
   // Read the submission before checking current ownership and committing the decision.
   const submitted = request.method === "POST"
-  const reason = submitted && action === "reject" ? String((await request.formData()).get("reason") || "").trim() : ""
+  const reason = submitted ? String((await request.formData()).get("reason") || "").trim() : ""
   const approved = action === "approve"
   const label = approved ? "Approve renewal" : "Reject renewal"
   let name = "Sample Employee"
+  const employeeTest = id.startsWith("preview-employee-")
+  if (employeeTest) {
+    const test = readRenewalStore().tests.find(t => t.id === id)
+    if (!test) return page("Test replaced", "Open the latest test email for this employee.", 410)
+    if (test.decision) return page("Test decision already recorded", `${test.employeeName} · ${test.decision === "renew" ? "Approved" : "Rejected"}${test.decisionComment ? " · " + test.decisionComment : ""}`)
+    name = test.employeeName
+  }
   if (!preview) {
     const store = readRenewalStore()
     const cycle = store.cycles.find(c => c.id === id)
@@ -61,10 +68,13 @@ async function handle(request: Request, context: Context) {
     }
     name = employee.fullName
   }
-  if (!submitted || (!approved && (!reason || reason.length > 2000))) {
-    const form = `<form method="post">${approved ? "" : '<label for="reason">Reason for rejection</label><textarea id="reason" name="reason" rows="4" maxlength="2000" required></textarea>'}<button>${label}</button></form>`
-    return page(preview ? `Personal test · ${label}` : label, submitted ? "Enter a reason between 1 and 2,000 characters." :
+  if (!submitted || (!approved && !reason) || reason.length > 2000) {
+    const form = `<form method="post"><label for="reason">${approved ? "Approval comment (optional)" : "Reason for rejection"}</label><textarea id="reason" name="reason" rows="4" maxlength="2000" ${approved ? "" : "required"}>${escape(reason.slice(0, 2000))}</textarea><button>${label}</button></form>`
+    return page(preview ? `Personal test · ${label}` : label, submitted ? "Use up to 2,000 characters. A rejection requires a reason." :
       `${name}. ${preview ? "Confirm to receive the sample HR outcome in your own inbox." : "Confirm your decision for the People Team."}`, submitted ? 400 : 200, form)
+  }
+  if (employeeTest && !recordRenewalTestDecision(id, approved ? "renew" : "not_renew", actor, reason)) {
+    return page("Test unavailable", "Check the latest test status in Contract Renewals.", 409)
   }
   if (!preview) recordRenewalDecision(id, approved ? "renew" : "not_renew", actor, reason || undefined)
   const delivery = await notifyRenewalOutcome(id, name, actor, approved, reason || undefined)

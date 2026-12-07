@@ -2,8 +2,8 @@ import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { roleToFunctionId } from "@/lib/functionRegistry"
 import { notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
-import { readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused } from "@/lib/contractRenewalStore"
-import { cycleDates, renewalConfig } from "@/lib/contractRenewals"
+import { readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
+import { renewalConfig } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
 import { serverNotificationStore } from "@/lib/serverNotificationStore"
@@ -16,7 +16,7 @@ export async function GET() {
   const employees = store.employees.filter(employee => employee.renewalRequired).map(employee => ({
     ...employee, remindersPaused: store.pausedEmployees.includes(employee.email),
   }))
-  return NextResponse.json({ employees, cycles: store.cycles.filter((cycle) => employees.some((employee) => employee.email === cycle.employeeEmail)), notifications: store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canReceiveRenewalTest(session?.user?.email)), sync: store.sync, config: { ...renewalConfig(), redirectTo: renewalConfig().redirectTo ? "configured" : undefined } })
+  return NextResponse.json({ employees, tests: canReceiveRenewalTest(session?.user?.email) ? store.tests : [], cycles: store.cycles.filter((cycle) => employees.some((employee) => employee.email === cycle.employeeEmail)), notifications: store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canReceiveRenewalTest(session?.user?.email)), sync: store.sync, config: { ...renewalConfig(), redirectTo: renewalConfig().redirectTo ? "configured" : undefined } })
 }
 export async function POST(request: Request) {
   const session = await auth(); if (!canManage(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
@@ -33,8 +33,9 @@ export async function POST(request: Request) {
       if (!session?.user?.id || !canReceiveRenewalTest(session.user.email)) {
         return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })
       }
-      const dates = cycleDates("2026-04-01")
-      const previewId = `preview-${crypto.randomUUID()}`
+      const selected = startRenewalTest(body.cycleId)
+      if (!selected) return NextResponse.json({ error: "Select a current renewal for an active employee." }, { status: 400 })
+      const { cycle: dates, employee, test: { id: previewId } } = selected
       const results = []
       for (const [index, date] of [dates.notice1, dates.notice2, dates.notice3].entries()) {
         const number = index + 1
@@ -44,13 +45,13 @@ export async function POST(request: Request) {
             userId: session.user.id,
             type: "contract_renewal_test",
             title: `[TEST] Contract renewal · Notice ${number} of 3`,
-            description: `Sample Employee · Planned reminder for ${date}. Check your email to try the decision buttons.`,
+            description: `${employee.fullName} · Planned reminder for ${date}. Check your email to try the decision buttons.`,
             actionUrl: "/departments/hr/contract-renewals",
             functionIds: ["hr"],
             createdAt: new Date().toISOString(),
             read: false,
           })),
-          sendRenewalDeliveryTest(previewId, number, date, dates.contractEnd),
+          sendRenewalDeliveryTest(previewId, number, date, dates.contractEnd, employee),
         ])
         saveNotification({ id: crypto.randomUUID(), cycleId: previewId, stage: (["notice_1", "notice_2", "notice_3"] as const)[index],
           channel: "email", to: session.user.email!, cc: [], sentAt: new Date().toISOString(), status: email.status === "fulfilled" ? "sent" : "failed" })

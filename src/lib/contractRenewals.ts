@@ -17,7 +17,10 @@ export type RenewalNotification = { id: string; cycleId: string; stage: RenewalS
 export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
 export type RenewalSyncStatus = { lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
 
-export type RenewalStore = { pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
+export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment"> & {
+  id: string; cycleId: string; employeeName: string
+}
+export type RenewalStore = { tests: RenewalTest[]; pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
 
 const bool = (value: string | undefined, fallback = false) => value === undefined ? fallback : value.toLowerCase() === "true"
 export const renewalConfig = () => ({
