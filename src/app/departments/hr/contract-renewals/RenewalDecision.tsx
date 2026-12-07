@@ -11,7 +11,7 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
   const [date, setDate] = useState(cycle.newRenewalDate || "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
-  if (!cycle.decision) return <span>{cycle.status.replaceAll("_", " ")}</span>
+  if (!cycle.decision) return null
   const approved = cycle.decision === "renew"
   async function save(action: "set_last_renewal_date" | "retry_outcome") {
     setBusy(true)
@@ -28,11 +28,6 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
     finally { setBusy(false) }
   }
   return <div className="min-w-52 space-y-2">
-    <strong className={approved ? "text-teal-700 dark:text-teal-300" : "text-red-700 dark:text-red-300"}>
-      {approved ? "Renewal approved" : "Renewal rejected"}
-    </strong>
-    <p className="text-xs">{cycle.decisionBy}{cycle.decisionAt && ` · ${new Date(cycle.decisionAt).toLocaleString()}`}</p>
-    {cycle.decisionComment && <p className="whitespace-pre-wrap break-words">{cycle.decisionComment}</p>}
     {outcome && <p className="text-xs">HR email · {outcome.replaceAll("_", " ")}</p>}
     {outcome === "failed" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save("retry_outcome")}>Retry HR email</Button>}
     {approved && (cycle.newRenewalDate ? <>

@@ -2027,7 +2027,7 @@ export async function sendRenewalOutcomeEmail(params: {
   const message = `${params.manager} ${params.approved ? "approved" : "rejected"} the renewal for ${params.employeeName}.`
   const instruction = params.preview ? "This is a sample HR outcome for your personal test."
     : params.approved ? "Open Contract Renewals to enter the new last renewal date." : "The decision and reason are available in Contract Renewals."
-  const url = `${getBaseUrl()}/departments/hr/contract-renewals`
+  const url = `${getBaseUrl()}/departments/hr/contract-renewals?tab=decisions`
   const logo = getLogoBuffer()
   const reason = params.reason ? `${params.approved ? "Comment" : "Reason"}: ${params.reason}` : ""
   await sendMailWithRetry(createTransporter("hr"), {

@@ -34,7 +34,7 @@ export function DeliveryTest({ disabled, choices, reload }: { disabled: boolean;
 
   return <section className="rounded-lg border bg-card p-4">
     <h2 className="font-semibold">Personal delivery test</h2>
-    <p className="my-2 text-sm text-muted-foreground">Send this employee’s three reminders only to {renewalTestRecipient}. Your decision and comment appear on the employee’s row as a personal test.</p>
+    <p className="my-2 text-sm text-muted-foreground">Send this employee’s three reminders only to {renewalTestRecipient}. Open Decisions to see your response and comment under Personal test.</p>
     <div className="flex flex-wrap items-end gap-3">
       <label className="grid gap-1 text-sm font-medium">Employee to test
         <select className="max-w-full rounded-md border bg-background p-2" disabled={sending || disabled} value={cycleId}
