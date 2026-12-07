@@ -36,5 +36,6 @@ export async function updateDirectoryOrganizationInfo(email: string, changes: Re
   if (process.env.GOOGLE_WRITEBACK_ENABLED !== "true") throw new Error("Google write-back is disabled.")
   const schema = process.env.GOOGLE_SCHEMA_NAME || "Organization_Info"; const current = await directory(`/users/${encodeURIComponent(email)}?projection=custom&customFieldMask=${encodeURIComponent(schema)}`)
   const customSchemas = { ...(current.customSchemas ?? {}), [schema]: { ...(current.customSchemas?.[schema] ?? {}), ...changes } }
-  return directory(`/users/${encodeURIComponent(email)}`, { method: "PATCH", body: JSON.stringify({ customSchemas }) }, true)
+  await directory(`/users/${encodeURIComponent(email)}`, { method: "PATCH", body: JSON.stringify({ customSchemas }) }, true)
+  return directory(`/users/${encodeURIComponent(email)}?projection=custom&customFieldMask=${encodeURIComponent(schema)}`)
 }

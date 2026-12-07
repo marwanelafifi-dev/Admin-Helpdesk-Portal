@@ -1,5 +1,5 @@
 import { cycleDates, dueStage, renewalConfig, todayCairo, type RenewalEmployee } from "./contractRenewals"
-import { closeApprovedRenewal, readRenewalStore, replaceEmployees, saveCycle, saveNotification } from "./contractRenewalStore"
+import { prepareSignedRenewal, finishSignedRenewal, readRenewalStore, replaceEmployees, saveCycle, saveNotification } from "./contractRenewalStore"
 import { listDirectoryUsers, updateDirectoryOrganizationInfo } from "./googleDirectory"
 import { readUsers } from "./userStore"
 import { getCompanyFromEmail } from "./userCompany"
@@ -23,23 +23,37 @@ function renewalCc(to: string[], additional: string[] = []) {
   return [...cc].filter(email => email && !recipients.has(email))
 }
 
-export async function saveLastRenewalDate(cycleId: string, date: string, actor: string) {
-  const cycle = closeApprovedRenewal(cycleId, date, actor)
-  refreshRenewalCycles()
-  if (renewalConfig().writeback && cycle.googleWritebackStatus !== "completed") {
-    const latest = readRenewalStore().employees.find(e => e.email === cycle.employeeEmail)
-    if (latest?.lastRenewalDate !== date) throw new Error("A more recent renewal date is already recorded.")
-    try {
-      await updateDirectoryOrganizationInfo(cycle.employeeEmail, { [process.env.GOOGLE_FIELD_LAST_RENEWAL || "Last_Renewal_Date"]: date })
-      cycle.googleWritebackStatus = "completed"
-    } catch {
-      cycle.googleWritebackStatus = "failed"
-    }
-    saveCycle(cycle)
-  }
-  return cycle
-}
+const signingEmployees = new Set<string>()
 
+export async function saveLastRenewalDate(cycleId: string, date: string, actor: string) {
+  if (!renewalConfig().writeback) throw new Error("Enable Google Directory write access before confirming a signed contract.")
+  const current = readRenewalStore().cycles.find(c => c.id === cycleId)
+  if (!current) throw new Error("Renewal cycle not found.")
+  const key = current.employeeEmail
+  if (signingEmployees.has(key)) throw new Error("This employee's renewal is being updated. Refresh shortly.")
+  signingEmployees.add(key)
+  try {
+    const cycle = prepareSignedRenewal(cycleId, date)
+    if (cycle.googleWritebackStatus !== "completed") {
+      try {
+        const field = process.env.GOOGLE_FIELD_LAST_RENEWAL || "Last_Renewal_Date"
+        const user = await updateDirectoryOrganizationInfo(cycle.employeeEmail, { [field]: date })
+        if (user.customSchemas?.[process.env.GOOGLE_SCHEMA_NAME || "Organization_Info"]?.[field] !== date) {
+          throw new Error("Google Directory did not confirm the renewal date.")
+        }
+      } catch {
+        const message = "Google Directory could not confirm the renewal date. Check the service account write permissions and retry."
+        finishSignedRenewal(cycleId, date, actor, message)
+        throw new Error(message)
+      }
+      finishSignedRenewal(cycleId, date, actor)
+    }
+    refreshRenewalCycles()
+    return readRenewalStore().cycles.find(c => c.id === cycleId)!
+  } finally {
+    signingEmployees.delete(key)
+  }
+}
 export async function notifyRenewalOutcome(cycleId: string, employeeName: string, manager: string, approved: boolean, reason?: string) {
   const preview = cycleId.startsWith("preview-")
   const config = renewalConfig()
@@ -73,6 +87,7 @@ export async function syncContractRenewalEmployees() {
 export function refreshRenewalCycles(today = todayCairo()) {
   const store = readRenewalStore(); let created = 0
   for (const employee of store.employees.filter((item) => item.renewalRequired && item.isActive)) {
+    if (store.cycles.some(c => c.employeeEmail === employee.email && c.pendingRenewalDate)) continue
     const baseDate = employee.lastRenewalDate || employee.startDate; if (!baseDate) continue
     const existing = store.cycles.find((cycle) => cycle.employeeEmail === employee.email && cycle.baseDate === baseDate); if (existing) continue
     const dates = cycleDates(baseDate); const status = dates.contractEnd < today ? "missed_before_portal" : "scheduled"

@@ -213,7 +213,7 @@ export default function ContractRenewalsPage() {
                 {personal && <p className="text-xs text-muted-foreground">Personal test</p>}</td>
               <td>{result.decisionBy || "—"}</td><td>{result.decisionAt ? new Date(result.decisionAt).toLocaleString() : "—"}</td>
               <td className="min-w-40 whitespace-pre-wrap break-words">{result.decisionComment || "—"}</td>
-              <td>{personal ? "—" : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}
+              <td>{personal ? <span className="text-xs text-muted-foreground">Personal test recorded. Contract signing follows live manager approval.</span> : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}
                 outcome={history.get(`${cycle.id}/${cycle.decision === "renew" ? "renewal_approved" : "renewal_rejected"}`)?.status} />}</td>
             </tr>)}
             {(showNotifications ? notificationRows : decisions).length === 0 && <tr><td colSpan={columns.length} className="h-24 text-center text-muted-foreground">

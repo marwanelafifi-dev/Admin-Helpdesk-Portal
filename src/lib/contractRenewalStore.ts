@@ -66,28 +66,55 @@ export function setRenewalPaused(email: string, paused: boolean, actor: string) 
   return true
 }
 
-export function closeApprovedRenewal(id: string, date: string, actor: string) {
+export function prepareSignedRenewal(id: string, date: string) {
   const data = readRenewalStore()
   const cycle = data.cycles.find(c => c.id === id)
   const employee = data.employees.find(e => e.email === cycle?.employeeEmail)
   if (!cycle || !employee || cycle.decision !== "renew") throw new Error("Manager approval is required.")
-  if (cycle.newRenewalDate) {
-    if (cycle.newRenewalDate !== date) throw new Error("A different renewal date has already been saved.")
-    return cycle
+  const savedDate = cycle.newRenewalDate || cycle.pendingRenewalDate
+  if (savedDate && savedDate !== date) throw new Error("A different renewal date has already been submitted.")
+  if (data.cycles.some(c => c.id !== id && c.employeeEmail === employee.email && c.pendingRenewalDate)) {
+    throw new Error("Complete the employee's pending renewal first.")
   }
   const parsed = new Date(date + "T00:00:00Z")
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date || date <= cycle.baseDate || date < (employee.lastRenewalDate || "")) {
     throw new Error("Enter a valid date after the previous renewal or start date.")
   }
   const at = new Date().toISOString()
+  if (cycle.googleWritebackStatus === "completed" && cycle.newRenewalDate === date) return cycle
+  cycle.pendingRenewalDate = date
+  cycle.updatedAt = at
+  cycle.status = "pending_google_update"
+  cycle.googleWritebackStatus = "pending"
+  cycle.googleWritebackError = undefined
+  write(data)
+  return cycle
+}
+
+export function finishSignedRenewal(id: string, date: string, actor: string, error?: string) {
+  const data = readRenewalStore()
+  const cycle = data.cycles.find(c => c.id === id)
+  const employee = data.employees.find(e => e.email === cycle?.employeeEmail)
+  if (!cycle || !employee || cycle.decision !== "renew" || (cycle.pendingRenewalDate || cycle.newRenewalDate) !== date) throw new Error("The renewal has changed. Refresh and try again.")
+  if (cycle.googleWritebackStatus === "completed" && cycle.newRenewalDate === date) return cycle
+  if (error) {
+    cycle.googleWritebackStatus = "failed"
+    cycle.googleWritebackError = error
+    write(data)
+    return cycle
+  }
+  if (date < (employee.lastRenewalDate || "")) throw new Error("A newer renewal date is already recorded.")
+  const at = new Date().toISOString()
   cycle.newRenewalDate = date
+  cycle.pendingRenewalDate = undefined
   cycle.closedAt = at
   cycle.closedBy = actor
   cycle.updatedAt = at
   cycle.status = "closed_renewed"
-  cycle.googleWritebackStatus = "pending"
+  cycle.googleWritebackStatus = "completed"
+  cycle.googleWritebackError = undefined
   employee.lastRenewalDate = date
-  data.audit.unshift({ id: crypto.randomUUID(), action: "renewal_date_saved", actor, targetEmail: employee.email, newValue: date, at })
+  data.audit.unshift({ id: crypto.randomUUID(), action: "contract_signed_renewed", actor, targetEmail: employee.email, newValue: date, at })
   write(data)
   return cycle
 }
