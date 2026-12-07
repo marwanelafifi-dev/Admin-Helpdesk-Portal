@@ -10,7 +10,11 @@ import { Input } from "@/components/ui/input"
 type Employee = { isActive: boolean; email: string; fullName: string; employeeId?: string; department?: string; managerEmail?: string; startDate?: string; lastRenewalDate?: string; remindersPaused: boolean }
 type Notice = { id: string; cycleId: string; stage: string; sentAt?: string; to: string; cc: string[]; channel: string; status: string }
 type Data = { tests: RenewalTest[]; employees: Employee[]; cycles: RenewalCycle[]; notifications: Notice[]; sync: { lastSuccessAt?: string }; config: { dryRun: boolean; writeback: boolean } }
-type SortField = "department" | "managerEmail"
+type SortField = "department" | "managerEmail" | "fullName" | "startDate" | "lastRenewalDate" | "contractEnd" | "reminderDate" | "decisionAt"
+type DateField = "reminderDate" | "contractEnd" | "startDate" | "lastRenewalDate" | "decisionAt"
+const dateLabels: Record<DateField, string> = {
+  reminderDate: "Reminder date", contractEnd: "Contract end", startDate: "Start date", lastRenewalDate: "Last renewal", decisionAt: "Decision date",
+}
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true })
 const title = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
 export default function ContractRenewalsPage() {
@@ -26,8 +30,15 @@ export default function ContractRenewalsPage() {
     url.searchParams.set("tab", next)
     window.history.replaceState(window.history.state, "", url)
     setTab(next)
+    setSort(null)
   }
   const [decision, setDecision] = useState<"all" | "renew" | "not_renew" | "test_renew" | "test_not_renew">("all")
+  const [department, setDepartment] = useState("")
+  const [manager, setManager] = useState("")
+  const [notificationStatus, setNotificationStatus] = useState("pending")
+  const [dateField, setDateField] = useState<DateField>("reminderDate")
+  const [dateFrom, setDateFrom] = useState("")
+  const [dateTo, setDateTo] = useState("")
   const [sort, setSort] = useState<{ field: SortField; direction: "ascending" | "descending" } | null>(null)
   function toggleSort(field: SortField) {
     setSort(previous => ({ field, direction: previous?.field === field && previous.direction === "ascending" ? "descending" : "ascending" }))
@@ -57,7 +68,8 @@ export default function ContractRenewalsPage() {
     const refresh = () => { void load().catch(cause => setError(cause.message)) }
     refresh()
     window.addEventListener("focus", refresh)
-    return () => window.removeEventListener("focus", refresh)
+    const interval = window.setInterval(refresh, 30_000)
+    return () => { window.removeEventListener("focus", refresh); window.clearInterval(interval) }
   }, [])
   const action = async (value: "sync" | "run") => { setBusy(value); setError(""); try { const response = await fetch("/api/contract-renewals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: value }) }); const body = await response.json(); if (!response.ok) throw new Error(body.error); await load() } catch (cause) { setError(cause instanceof Error ? cause.message : "Action failed") } finally { setBusy(null) } }
   const rows = useMemo(() => {
@@ -65,19 +77,12 @@ export default function ContractRenewalsPage() {
     const search = query.trim().toLowerCase()
     const matches = (data?.cycles ?? []).flatMap(cycle => {
       const employee = employees.get(cycle.employeeEmail)
-      if (!employee) return []
+      if (!employee || (department && employee.department !== department) || (manager && employee.managerEmail !== manager)) return []
       const fields = [employee.fullName, employee.employeeId, employee.department, employee.managerEmail]
       return fields.join(" ").toLowerCase().includes(search) ? [{ cycle, employee }] : []
     })
-    if (!sort) return matches
-    return matches.sort((a, b) => {
-      const left = a.employee[sort.field]?.trim() || ""
-      const right = b.employee[sort.field]?.trim() || ""
-      if (Boolean(left) !== Boolean(right)) return left ? -1 : 1
-      const order = collator.compare(left, right)
-      return (sort.direction === "ascending" ? order : -order) || collator.compare(a.employee.fullName, b.employee.fullName)
-    })
-  }, [data, query, sort])
+    return matches
+  }, [data, query, department, manager])
   const testByCycle = new Map(data?.tests?.map(test => [test.cycleId, test]))
   const choices = (data?.cycles ?? []).flatMap(cycle => {
     const employee = data?.employees.find(e => e.email === cycle.employeeEmail)
@@ -87,6 +92,20 @@ export default function ContractRenewalsPage() {
   const emailRecords = (data?.notifications ?? []).filter(n => n.channel === "email")
   const history = new Map(emailRecords.map(n => [`${n.cycleId}/${n.stage}`, n]))
   const today = todayCairo()
+  const inDateRange = (date?: string) => Boolean(date && (!dateFrom || date >= dateFrom) && (!dateTo || date <= dateTo))
+  const datesInvalid = Boolean(dateFrom && dateTo && dateFrom > dateTo)
+  const dateFiltered = Boolean(dateFrom || dateTo)
+  const calendarDate = (value?: string) => value ? todayCairo(new Date(value)) : ""
+  const compareValues = (a: string, b: string) => {
+    if (Boolean(a) !== Boolean(b)) return a ? -1 : 1
+    const order = collator.compare(a, b)
+    return sort?.direction === "descending" ? -order : order
+  }
+  const baseSortValue = (row: typeof rows[number], field: SortField) => {
+    if (field === "contractEnd") return row.cycle.contractEnd
+    if (field === "reminderDate" || field === "decisionAt") return ""
+    return row.employee[field] || ""
+  }
   const notificationRows = rows.flatMap(row => {
     const { cycle, employee } = row
     const due = dueStage(cycle, today)
@@ -94,23 +113,43 @@ export default function ContractRenewalsPage() {
       const stage = `notice_${i + 1}`
       const email = history.get(`${cycle.id}/${stage}`)
       if (email?.status === "sent") {
-        return [{ number: i + 1, date: email.sentAt ? new Date(email.sentAt).toLocaleString() : "Date unavailable", status: "Sent" }]
+        return [{ number: i + 1, date: email.sentAt ? new Date(email.sentAt).toLocaleString() : "Date unavailable", dateKey: calendarDate(email.sentAt), status: "Sent" }]
       }
       if (cycle.decision || !employee.isActive || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) ||
           ["closed_renewed", "closed_not_renewed", "pending_google_update", "missed_before_portal"].includes(cycle.status) ||
           today >= cycle.contractEnd || date >= cycle.contractEnd || (date <= today && due !== stage)) return []
-      if (email && email.status !== "dry_run") return []
+      if (email && (email.status === "failed" || email.status === "pending")) {
+        return [{ number: i + 1, date, dateKey: date, status: email.status === "failed" ? "Failed" : "Sending" }]
+      }
       const status = employee.remindersPaused ? "Paused" : !employee.managerEmail ? "Missing manager" : due === stage ? "Due" : "Upcoming"
-      return [{ number: i + 1, date, status }]
+      return [{ number: i + 1, date, dateKey: date, status }]
     })
     const test = testByCycle.get(cycle.id)
     if (test) {
       for (const number of [1, 2, 3]) {
         const email = history.get(`${test.id}/notice_${number}`)
-        if (email?.status === "sent") notices.push({ number, date: email.sentAt ? new Date(email.sentAt).toLocaleString() : "Date unavailable", status: "Test sent" })
+        if (email?.status === "sent") notices.push({ number, date: email.sentAt ? new Date(email.sentAt).toLocaleString() : "Date unavailable", dateKey: calendarDate(email.sentAt), status: "Test sent" })
       }
     }
-    return notices.length ? [{ ...row, notices }] : []
+    const result = cycle.decision ? cycle : test?.decision ? test : undefined
+    const signed = Boolean(result?.newRenewalDate && (result === test || cycle.googleWritebackStatus === "completed"))
+    const state = signed ? "signed" : result?.decision === "renew" ? "approved" : result?.decision === "not_renew" ? "rejected" : "pending"
+    const personal = !cycle.decision && Boolean(test?.decision)
+    const label = state === "signed" ? "Signed / renewed" : state === "approved" ? "Approved · awaiting signing" : state === "rejected" ? "Rejected" : "Awaiting decision"
+    if (notificationStatus !== "all" && notificationStatus !== state &&
+        !notices.some(n => n.status.toLowerCase() === notificationStatus && (notificationStatus === "sent" || state === "pending"))) return []
+    const relevantDateField = dateField === "decisionAt" ? "reminderDate" : dateField
+    const dateMatches = relevantDateField === "reminderDate" ? notices.some(n => inDateRange(n.dateKey))
+      : inDateRange(relevantDateField === "contractEnd" ? cycle.contractEnd : employee[relevantDateField])
+    if (datesInvalid || (dateFiltered && !dateMatches)) return []
+    const next = notices.filter(n => !["Sent", "Test sent"].includes(n.status)).map(n => n.dateKey).sort()[0]
+    const reminderDate = next || notices.map(n => n.dateKey).filter(Boolean).sort()[0] || ""
+    return notices.length || result ? [{ ...row, notices, state, label, personal, reminderDate }] : []
+  })
+  notificationRows.sort((a, b) => {
+    const field = sort?.field || "reminderDate"
+    const value = (row: typeof notificationRows[number]) => field === "reminderDate" ? row.reminderDate : baseSortValue(row, field)
+    return compareValues(value(a), value(b)) || collator.compare(a.employee.fullName, b.employee.fullName)
   })
   const decisions = rows.flatMap(row => {
     const entries = []
@@ -124,15 +163,31 @@ export default function ContractRenewalsPage() {
     }
     return entries
   })
-  if (!sort) decisions.sort((a, b) => (b.result.decisionAt || "").localeCompare(a.result.decisionAt || ""))
-  const awaiting = (data?.cycles ?? []).filter(c => !c.decision && c.status.includes("notice_")).length
+  const filteredDecisions = decisions.filter(row => {
+    if (datesInvalid) return false
+    if (!dateFiltered) return true
+    const field = dateField === "reminderDate" ? "decisionAt" : dateField
+    return inDateRange(field === "decisionAt" ? calendarDate(row.result.decisionAt) : field === "contractEnd" ? row.cycle.contractEnd : row.employee[field])
+  })
+  filteredDecisions.sort((a, b) => {
+    if (!sort) return (b.result.decisionAt || "").localeCompare(a.result.decisionAt || "")
+    const value = (row: typeof decisions[number]) => sort.field === "decisionAt" ? row.result.decisionAt || "" : baseSortValue(row, sort.field)
+    return compareValues(value(a), value(b)) || collator.compare(a.employee.fullName, b.employee.fullName)
+  })
+  const sentCycles = new Set(emailRecords.filter(n => n.status === "sent" && n.stage.startsWith("notice_") && !n.cycleId.startsWith("preview-")).map(n => n.cycleId))
+  const awaiting = (data?.cycles ?? []).filter(c => !c.decision && sentCycles.has(c.id)).length
   const overdue = (data?.cycles ?? []).filter(c => c.status === "overdue").length
   const missing = (data?.employees ?? []).filter(e => !e.managerEmail).length
   const showNotifications = tab === "notifications"
   const columns = ["Employee ID", "Employee", "Manager", "Department", ...(showNotifications
-    ? ["Start date", "Last renewal", "Contract end", "Reminder delivery", "Delivery setting"]
+    ? ["Start date", "Last renewal", "Contract end", "Status", "Reminder delivery", "Delivery setting"]
     : ["Contract end", "Decision", "Decided by", "Decision date", "Comment", "HR follow-up"])]
   const tabs = ["notifications", "decisions"] as const
+  const departments = [...new Set(data?.employees.map(e => e.department).filter((v): v is string => Boolean(v)))].sort(collator.compare)
+  const managers = [...new Set(data?.employees.map(e => e.managerEmail).filter((v): v is string => Boolean(v)))].sort(collator.compare)
+  const dateOptions: DateField[] = [showNotifications ? "reminderDate" : "decisionAt", "contractEnd", "startDate", "lastRenewalDate"]
+  const effectiveDateField = dateField === "decisionAt" && showNotifications ? "reminderDate" : dateField === "reminderDate" && !showNotifications ? "decisionAt" : dateField
+  const shownCount = (showNotifications ? notificationRows : filteredDecisions).length
 
   return <main className="space-y-6 p-4 sm:p-6 lg:p-8">
     <header className="flex flex-wrap items-end justify-between gap-5">
@@ -176,6 +231,13 @@ export default function ContractRenewalsPage() {
             {showNotifications && <p className="mt-1 text-xs text-muted-foreground">Last directory sync: {data?.sync.lastSuccessAt ? new Date(data.sync.lastSuccessAt).toLocaleString() : "Not yet run"}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {showNotifications && <label className="flex items-center gap-2 text-sm">Status
+              <select className="rounded-md border bg-background p-2" value={notificationStatus} onChange={e => setNotificationStatus(e.target.value)}>
+                <option value="pending">Awaiting decision</option><option value="all">All renewals</option>
+                <option value="approved">Approved</option><option value="rejected">Rejected</option><option value="signed">Signed / renewed</option>
+                <option value="due">Due</option><option value="upcoming">Upcoming</option><option value="sent">Sent</option><option value="paused">Paused</option><option value="failed">Failed delivery</option>
+              </select>
+            </label>}
             {!showNotifications && <label className="flex items-center gap-2 text-sm">Decision
               <select className="rounded-md border bg-background p-2" value={decision} onChange={e => setDecision(e.target.value as typeof decision)}>
                 <option value="all">All decisions</option><option value="renew">Approved</option><option value="not_renew">Rejected</option>
@@ -187,27 +249,68 @@ export default function ContractRenewalsPage() {
             </div>
           </div>
         </div>
+        <div className="flex flex-wrap items-end gap-3 border-b bg-muted/20 px-5 py-3 text-sm">
+          <label className="grid gap-1">Department
+            <select className="max-w-64 rounded-md border bg-background p-2" value={department} onChange={e => setDepartment(e.target.value)}>
+              <option value="">All departments</option>{departments.map(v => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1">Manager
+            <select className="max-w-64 rounded-md border bg-background p-2" value={manager} onChange={e => setManager(e.target.value)}>
+              <option value="">All managers</option>{managers.map(v => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1">Date field
+            <select className="rounded-md border bg-background p-2" value={effectiveDateField} onChange={e => setDateField(e.target.value as DateField)}>
+              {dateOptions.map(v => <option key={v} value={v}>{dateLabels[v]}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1">From<Input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} /></label>
+          <label className="grid gap-1">To<Input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} /></label>
+          <label className="grid gap-1">Sort by
+            <select className="rounded-md border bg-background p-2" value={sort?.field || (showNotifications ? "reminderDate" : "decisionAt")}
+              onChange={e => setSort({ field: e.target.value as SortField, direction: "ascending" })}>
+              <option value="fullName">Employee</option><option value="department">Department</option><option value="managerEmail">Manager</option>
+              {dateOptions.map(v => <option key={v} value={v}>{dateLabels[v]}</option>)}
+            </select>
+          </label>
+          <Button variant="outline" size="sm" aria-label="Reverse sort direction" onClick={() => setSort({
+            field: sort?.field || (showNotifications ? "reminderDate" : "decisionAt"),
+            direction: (sort?.direction || (showNotifications ? "ascending" : "descending")) === "ascending" ? "descending" : "ascending",
+          })}>{(sort?.direction || (showNotifications ? "ascending" : "descending")) === "ascending" ? "Ascending" : "Descending"}</Button>
+          <Button variant="ghost" size="sm" onClick={() => {
+            setDepartment(""); setManager(""); setDateFrom(""); setDateTo(""); setQuery(""); setSort(null); setDecision("all"); setNotificationStatus("pending")
+          }}>Reset filters</Button>
+          <p className="w-full text-xs text-muted-foreground" role="status">
+            {datesInvalid ? "Choose an end date on or after the start date." : `${shownCount} renewal${shownCount === 1 ? "" : "s"} shown`}
+          </p>
+        </div>
         <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-left text-sm [&_td]:px-4 [&_td]:py-3">
           <thead className="bg-muted/50 text-xs text-muted-foreground"><tr>{columns.map(heading => {
-            const field = heading === "Department" ? "department" : heading === "Manager" ? "managerEmail" : null
-            const active = field !== null && sort?.field === field
-            return <th key={heading} scope="col" className="px-4 py-3" aria-sort={active ? sort.direction : undefined}>
+            const fields: Record<string, SortField> = { Department: "department", Manager: "managerEmail", Employee: "fullName", "Start date": "startDate", "Last renewal": "lastRenewalDate", "Contract end": "contractEnd", "Reminder delivery": "reminderDate", "Decision date": "decisionAt" }
+            const field = fields[heading]
+            const active = Boolean(field) && sort?.field === field
+            return <th key={heading} scope="col" className="px-4 py-3" aria-sort={active ? sort?.direction : undefined}>
               {field ? <button type="button" onClick={() => toggleSort(field)} aria-label={`Sort by ${heading}`} className="inline-flex items-center gap-1">
-                {heading}{active ? (sort.direction === "ascending" ? <ArrowUp size={14} /> : <ArrowDown size={14} />) : <ArrowUpDown size={14} />}
+                {heading}{active ? (sort?.direction === "ascending" ? <ArrowUp size={14} /> : <ArrowDown size={14} />) : <ArrowUpDown size={14} />}
               </button> : heading}
             </th>
           })}</tr></thead>
           <tbody className="divide-y">
-            {showNotifications ? notificationRows.map(({ cycle, employee, notices }) => <tr key={cycle.id}>
+            {showNotifications ? notificationRows.map(({ cycle, employee, notices, state, label, personal }) => <tr key={cycle.id}>
               <EmployeeCells employee={employee} /><td>{employee.startDate || "—"}</td><td>{employee.lastRenewalDate || "—"}</td><td>{cycle.contractEnd}</td>
+              <td><strong>{notices.some(n => n.status === "Failed") && state === "pending" ? "Delivery failed" : label}</strong>
+                {personal && <p className="text-xs text-muted-foreground">Personal test</p>}
+                {state !== "pending" && <button type="button" className="block text-xs text-primary underline underline-offset-4" onClick={() => selectTab("decisions")}>View decision</button>}
+              </td>
               <td><ul className="space-y-1 whitespace-nowrap text-xs">{notices.map(n =>
                 <li key={`${n.number}-${n.status}`}>Notice {n.number} · <strong>{n.status}</strong> · {n.date}</li>)}</ul></td>
-              <td><select aria-label={`Reminder delivery for ${employee.fullName}`} className="rounded-md border bg-background p-1.5"
+              <td>{cycle.decision ? <span className="text-xs">Reminders stopped</span> : <select aria-label={`Reminder delivery for ${employee.fullName}`} className="rounded-md border bg-background p-1.5"
                 value={employee.remindersPaused ? "paused" : "automatic"} disabled={busy !== null}
                 onChange={e => void changeDelivery(employee.email, e.target.value === "paused")}>
                 <option value="automatic">Automatic</option><option value="paused">Paused</option>
-              </select></td>
-            </tr>) : decisions.map(({ cycle, employee, result, personal }) => <tr key={result.id}>
+              </select>}</td>
+            </tr>) : filteredDecisions.map(({ cycle, employee, result, personal }) => <tr key={result.id}>
               <EmployeeCells employee={employee} /><td>{cycle.contractEnd}</td>
               <td><strong className={result.decision === "renew" ? "text-teal-700 dark:text-teal-300" : "text-red-700 dark:text-red-300"}>{result.decision === "renew" ? "Approved" : "Rejected"}</strong>
                 {personal && <p className="text-xs text-muted-foreground">Personal test</p>}</td>
@@ -216,7 +319,7 @@ export default function ContractRenewalsPage() {
               <td>{personal ? <RenewalDecision key={result.id} personal cycle={{ ...cycle, ...result, pendingRenewalDate: undefined, newRenewalDate: result.newRenewalDate, closedAt: result.closedAt, closedBy: result.closedBy, googleWritebackStatus: undefined, googleWritebackError: undefined }} employeeName={employee.fullName} writeback={false} reload={load} /> : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}
                 outcome={history.get(`${cycle.id}/${cycle.decision === "renew" ? "renewal_approved" : "renewal_rejected"}`)?.status} />}</td>
             </tr>)}
-            {(showNotifications ? notificationRows : decisions).length === 0 && <tr><td colSpan={columns.length} className="h-24 text-center text-muted-foreground">
+            {(showNotifications ? notificationRows : filteredDecisions).length === 0 && <tr><td colSpan={columns.length} className="h-24 text-center text-muted-foreground">
               {!data ? "Loading renewals…" : showNotifications ? "No sent or upcoming reminders match this view." : "No approved or rejected renewals match this view."}
             </td></tr>}
           </tbody>
