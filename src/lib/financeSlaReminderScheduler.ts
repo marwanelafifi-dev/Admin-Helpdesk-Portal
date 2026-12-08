@@ -1,3 +1,4 @@
+import { addWorkingDays, cairoDate, dateKey, isWorkingDay, type LocalDate } from "./requestSlaCalendar"
 import { functionForModule, requestDetailPathForModule, roleToFunctionId } from "@/lib/functionRegistry"
 import { slaReminderStores, type SlaPortal } from "@/lib/financeSlaReminderStore"
 import { FUNCTION_EMAILS } from "@/lib/emailConfig"
@@ -16,45 +17,11 @@ import type { EngineRequest } from "@/services/engineService"
 const CHECK_INTERVAL_MS = 60 * 60 * 1000
 const teamName = { finance: "Finance", hr: "People Team" } as const
 const TERMINAL_STATUSES = new Set(["completed", "cancelled", "delivered", "rejected"])
-const CAIRO_TIME_ZONE = "Africa/Cairo"
 
-type LocalDate = { year: number; month: number; day: number }
 type SlaStart = { at: string; basis: "submission" | "approval" }
 
 let started = false
 const sendingReminderEmails = new Set<string>()
-
-function cairoDate(value: Date): LocalDate {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: CAIRO_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(value)
-  const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((item) => item.type === type)?.value)
-  return { year: part("year"), month: part("month"), day: part("day") }
-}
-
-function dateKey(value: LocalDate): string {
-  return `${value.year}-${String(value.month).padStart(2, "0")}-${String(value.day).padStart(2, "0")}`
-}
-
-function addCalendarDay(value: LocalDate): LocalDate {
-  const next = new Date(Date.UTC(value.year, value.month - 1, value.day + 1))
-  return { year: next.getUTCFullYear(), month: next.getUTCMonth() + 1, day: next.getUTCDate() }
-}
-
-function isWorkingDay(value: LocalDate): boolean {
-  const weekday = new Date(Date.UTC(value.year, value.month - 1, value.day)).getUTCDay()
-  return weekday !== 5 && weekday !== 6
-}
-
-function addWorkingDays(value: LocalDate, count: number): LocalDate {
-  let current = value
-  let added = 0
-  while (added < count) {
-    current = addCalendarDay(current)
-    if (isWorkingDay(current)) added += 1
-  }
-  return current
-}
 
 function approvalReceivedAt(request: EngineRequest): string | null {
   const history = [...(request.statusHistory ?? [])].sort((a, b) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
@@ -177,7 +144,7 @@ export function runRequestSlaReminderCheck(portal: SlaPortal, now = new Date()):
   let created = 0
   for (const request of requestStore.getAll()) {
     if (functionForModule(request.module) !== portal || TERMINAL_STATUSES.has(String(request.status))) continue
-    if (portal === "hr" && request.status === "draft") continue
+    if (request.status === "draft") continue
     const slaStart: SlaStart | null = portal === "hr" ? { at: request.createdAt, basis: "submission" } : resolveSlaStart(request)
     if (!slaStart || !Number.isFinite(new Date(slaStart.at).getTime())) continue
     const existing = records.get(JSON.stringify([request.id, slaStart.at]))
@@ -190,8 +157,7 @@ export function runRequestSlaReminderCheck(portal: SlaPortal, now = new Date()):
     const daysRemaining = slaDays - reminderDay
     const startDate = cairoDate(new Date(slaStart.at))
     const due = dateKey(addWorkingDays(startDate, reminderDay))
-    // Past the original date, retry only a previously raised, undelivered reminder.
-    if (due > todayKey || (due < todayKey && (!existing || existing.emailSentAt))) continue
+    if (due > todayKey || (due < todayKey && existing?.emailSentAt)) continue
 
     const deadlineDate = addWorkingDays(startDate, slaDays)
     const recordId = existing?.id ?? `${portal === "finance" ? "FIN" : "HR"}-SLA-DAY${reminderDay}-${request.id}-${dateKey(startDate)}`
@@ -212,7 +178,7 @@ export function runRequestSlaReminderCheck(portal: SlaPortal, now = new Date()):
     if (!commentsStore.getComments(request.id).some((comment) => comment.id === commentId)) {
       commentsStore.addComment(request.id, {
         id: commentId,
-        content: `${team} SLA reminder: this request has reached working day ${reminderDay} ${slaStart.basis === "approval" ? "after approval" : "after submission"}. Please review it before the SLA deadline on ${formatDeadline(deadlineDate)}.`,
+        content: `${team} SLA reminder: this request has reached working day ${reminderDay} ${slaStart.basis === "approval" ? "after approval" : "after submission"}. The SLA deadline is ${formatDeadline(deadlineDate)}.`,
         authorId: `system-${portal}-sla`,
         author: { id: `system-${portal}-sla`, name: `${team} SLA Monitor`, email: "system@si-ware.com" },
         createdAt: sentAt,
@@ -230,7 +196,7 @@ export function runRequestSlaReminderCheck(portal: SlaPortal, now = new Date()):
     }) : recipients
     const notifications: ServerNotification[] = audience.map((user) => ({
       id: `${recordId}-${user.id}`, userId: user.id, type: `${portal}_sla_reminder`,
-      title: `${daysRemaining} working ${daysRemaining === 1 ? "day" : "days"} left: ${request.id}`,
+      title: todayKey !== due ? `SLA reminder: ${request.id} (due ${dateKey(deadlineDate)})` : `${daysRemaining} working ${daysRemaining === 1 ? "day" : "days"} left: ${request.id}`,
       description: `${request.title} has reached working day ${reminderDay} ${basisText}. The ${slaDays}-working-day SLA is due ${formatDeadline(deadlineDate)}.`,
       requestId: request.id, actionUrl: requestDetailPathForModule(request.module, request.id),
       functionIds: [portal], createdAt: sentAt, read: false,

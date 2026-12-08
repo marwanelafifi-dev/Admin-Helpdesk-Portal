@@ -168,7 +168,8 @@ test("all renewal sends and bells exclude the employee even with overlapping HR,
   for (const id of ["hr", "employee-full-access"]) assert.deepEqual(serverNotificationStore.getForUser(id), [])
 })
 
-test("SLA, personal feedback, welcome and targeted announcements retain their delivery rules", async () => {
+test("SLA, personal feedback, welcome and targeted announcements retain their delivery rules", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-08T08:00:00Z") })
   const info = { requestId: "REQ", requestTitle: "Fixture", requesterName: "Employee", status: "new", slaBasis: "submission", deadline: "2027-01-01" }
   await mail.sendFinanceSlaReminderEmail({ ...info, module: "finance_reimbursement", reminderWorkingDay: 3, slaWorkingDays: 7 })
   audience(messages.at(-1), [ap])
@@ -188,7 +189,7 @@ test("SLA, personal feedback, welcome and targeted announcements retain their de
 test("request email actions use the same request scope as attachments", () => {
   const { requestStore } = load("@/lib/requestStore")
   const { canAccessRequest } = load("@/lib/requestAccess")
-  const saved = requestStore.create({ ...request("hr_general"), createdAt: new Date().toISOString(), requesterId: "requester" })
+  const saved = requestStore.create({ ...request("hr_general"), status: "completed", createdAt: new Date().toISOString(), requesterId: "requester" })
   const finance = { role: roles.finance, permissions: ["read", "read_own"], email: staff.finance }
   assert.equal(canAccessRequest(finance, saved.id), false)
   assert.equal(canAccessRequest({ ...finance, email: copy }, saved.id), true)
@@ -196,7 +197,8 @@ test("request email actions use the same request scope as attachments", () => {
   assert.equal(canAccessRequest({ ...finance, role: roles.hr, email: staff.hr }, saved.id), true)
 })
 
-test("an open Finance SLA reminder waits for a dedicated sender and retries on a later working day", async () => {
+test("an open Finance SLA reminder waits for a dedicated sender and retries on a later working day", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-09T10:00:00Z") })
   const { runFinanceSlaReminderCheck } = load("@/lib/financeSlaReminderScheduler")
   const { readFinanceSlaReminders } = load("@/lib/financeSlaReminderStore")
   const { requestStore } = load("@/lib/requestStore")
@@ -204,7 +206,8 @@ test("an open Finance SLA reminder waits for a dedicated sender and retries on a
   const { finance, ...otherAccounts } = config.accounts
   const before = messages.length
   const run = async date => {
-    runFinanceSlaReminderCheck(new Date(date + "T10:00:00Z"))
+    t.mock.timers.setTime(Date.parse(date + "T10:00:00Z"))
+    runFinanceSlaReminderCheck()
     await new Promise(resolve => setImmediate(resolve))
   }
   write("platform-settings", { feedbackSurveyEnabled: true, financeSlaWorkingDays: 4, financeSlaReminderDay: 1 })
@@ -234,6 +237,7 @@ test("an open Finance SLA reminder waits for a dedicated sender and retries on a
 })
 
 test("People Team settings and open-request reminders use an independent policy, history and sender", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T10:00:00Z") })
   const { runRequestSlaReminderCheck } = load("@/lib/financeSlaReminderScheduler")
   const { slaReminderStores } = load("@/lib/financeSlaReminderStore")
   const { requestStore } = load("@/lib/requestStore")
@@ -266,7 +270,8 @@ test("People Team settings and open-request reminders use an independent policy,
   for (const status of ["draft", "completed", "cancelled", "delivered", "rejected"]) create("hr_general", status)
   for (const module of ["hr", "travel", "finance_invoice_payment"]) create(module)
   const run = async day => {
-    const result = runRequestSlaReminderCheck("hr", new Date(day + "T10:00:00Z"))
+    t.mock.timers.setTime(Date.parse(day + "T10:00:00Z"))
+    const result = runRequestSlaReminderCheck("hr")
     await new Promise(resolve => setImmediate(resolve))
     return result
   }
@@ -498,4 +503,56 @@ test("every portal configuration test uses the saved live transport and tester a
       assert.equal(messages.length, before)
     }
   }
+})
+
+test("all request SLA workers skip the Cairo weekend and recover a missed reminder once", async t => {
+  // Wednesday submission, reminder on Thursday. The worker is offline all Thursday.
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2020-01-08T12:00:00Z") })
+  const { runAdminSlaReminderCheck } = load("@/lib/adminSlaReminderScheduler")
+  const { runRequestSlaReminderCheck } = load("@/lib/financeSlaReminderScheduler")
+  const { requestStore } = load("@/lib/requestStore")
+  const { slaReminderStores } = load("@/lib/financeSlaReminderStore")
+  const { readAdminSlaReminders } = load("@/lib/adminSlaReminderStore")
+  const settings = JSON.parse(fs.readFileSync("data/platform-settings.json", "utf8"))
+  t.after(() => write("platform-settings", settings))
+  write("platform-settings", { ...settings, adminSlaReminderDay: "1", financeSlaReminderDay: "1",
+    peopleSlaReminderDay: "1", financeSlaWorkingDays: "2", peopleSlaWorkingDays: "2" })
+  const expected = new Map()
+  const create = (module, date, status) => requestStore.create({
+    ...request(module), status, requesterId: "fixture", createdAt: date,
+  })
+  for (const [module, mailbox] of [["general", help], ["hr_general", hr], ["finance_reimbursement", ap]]) {
+    for (const day of ["08", "09"]) {
+      const open = create(module, "2020-01-" + day + "T12:00:00Z", "new")
+      expected.set(open.id, mailbox)
+    }
+    create(module, "2020-01-08T12:00:00Z", "completed")
+    create(module, "2020-01-08T12:00:00Z", "draft")
+  }
+  const before = messages.length
+  async function run(instant) {
+    t.mock.timers.setTime(Date.parse(instant))
+    const count = runAdminSlaReminderCheck() + runRequestSlaReminderCheck("finance") + runRequestSlaReminderCheck("hr")
+    await new Promise(resolve => setImmediate(resolve))
+    return count
+  }
+  assert.equal(await run("2020-01-08T12:00:00Z"), 0)
+  assert.equal(await run("2020-01-09T22:00:00Z"), 0) // Friday midnight in Cairo
+  assert.equal(await run("2020-01-11T21:59:59Z"), 0) // Saturday evening in Cairo
+  await assert.rejects(mail.sendAdminSlaReminderEmail({ requestId: "weekend", module: "general", requestTitle: "Fixture",
+    requesterName: "Employee", status: "new", slaBasis: "submission", reminderDay: 1 }), /next Cairo working day/)
+  assert.equal(messages.length, before)
+  assert.equal(await run("2020-01-11T22:00:00Z"), 6) // Sunday midnight in Cairo
+  assert.equal(await run("2020-01-12T12:00:00Z"), 0)
+  assert.equal(await run("2020-01-13T12:00:00Z"), 0)
+  const sent = messages.slice(before)
+  assert.equal(sent.length, expected.size)
+  assert.deepEqual(new Set(sent.map(m => m.headers["X-ARP-Request-ID"])), new Set(expected.keys()))
+  for (const m of sent) audience(m, [expected.get(m.headers["X-ARP-Request-ID"])])
+  for (const store of [slaReminderStores.hr, slaReminderStores.finance]) {
+    const records = store.read().filter(r => expected.has(r.requestId))
+    assert.deepEqual(records.map(r => r.deadlineDate).sort(), ["2020-01-12", "2020-01-13"])
+    assert.ok(records.every(r => r.emailSentAt))
+  }
+  assert.equal(readAdminSlaReminders().filter(r => expected.has(r.requestId) && r.emailSentAt).length, 2)
 })

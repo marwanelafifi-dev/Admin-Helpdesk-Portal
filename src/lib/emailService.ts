@@ -1,3 +1,4 @@
+import { requireSlaWorkingDay } from "./requestSlaCalendar"
 import nodemailer from "nodemailer"
 import { renewalTestRecipient } from "./contractRenewalTest"
 import type { RenewalEmployee } from "./contractRenewals"
@@ -315,7 +316,7 @@ function recipientFields(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [value]
 }
 
-async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries = 3) {
+async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries = 3, beforeAttempt?: () => void) {
   // Each caller supplies individual mailboxes. Reject malformed legacy records
   // before SMTP can interpret a single field as a list or group of recipients.
   const primary = recipientFields(mailOptions.to)
@@ -337,6 +338,7 @@ async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries 
   const recipientList = (value: unknown) => Array.isArray(value) ? value.filter(Boolean).join(", ") : String(value ?? "")
   const deliveryDetails = `Function: ${senderFunction}; From: ${from}; To: ${recipientList(mailOptions.to)}; CC: ${recipientList(mailOptions.cc) || "None"}; Subject: ${String(mailOptions.subject ?? "")}${auditContext ? `; ${auditContext}` : ""}`
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    beforeAttempt?.()
     try {
       const result = await transporter.sendMail(mailOptions)
       logServerAudit({
@@ -647,7 +649,7 @@ export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", para
   const body = `
     <div style="padding:30px 40px;color:#334155;font-size:14px;line-height:1.65;">
       <p style="margin:0 0 16px;">Dear ${team},</p>
-      <p style="margin:0;">This request has reached its ${label} SLA reminder point and requires review before its deadline.</p>
+      <p style="margin:0;">This request has reached its ${label} SLA reminder point and requires review.</p>
       <div style="margin:22px 0;background:#fff8e7;border:1px solid #f5c451;border-left:4px solid #f59e0b;border-radius:10px;padding:16px 18px;">
         <table role="presentation" style="width:100%;border-collapse:collapse;">
           <tr><td style="padding:5px 0;width:120px;color:#64748b;font-weight:700;">Request</td><td style="padding:5px 0;color:#102a4c;font-weight:700;">${value(params.requestTitle)}</td></tr>
@@ -685,7 +687,7 @@ export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", para
     attachments: logoBuffer ? [{
       filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png",
     }] : [],
-  })
+  }, 3, requireSlaWorkingDay)
 }
 
 /** Operational reminder for Administration-owned work. This is internal only:
@@ -714,7 +716,7 @@ export async function sendAdminSlaReminderEmail(params: {
     from: resolveFromAddress("Si-Ware Administration Team", "admin"), to: "adminhelpdesk@si-ware.com",
     subject: `[Action required] Administration SLA reminder — ${params.requestId}`, html,
     headers: { "X-ARP-Request-ID": params.requestId, "X-ARP-Notification-Type": "admin_sla_reminder", "X-ARP-Audit-Title": "Administration SLA reminder email" },
-  })
+  }, 3, requireSlaWorkingDay)
 }
 
 export async function sendAnnouncementEmail(params: {

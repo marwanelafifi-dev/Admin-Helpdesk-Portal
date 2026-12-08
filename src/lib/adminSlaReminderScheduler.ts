@@ -1,3 +1,4 @@
+import { addWorkingDays, cairoDate, dateKey, isWorkingDay } from "./requestSlaCalendar"
 import { canAccessAdministrationSlaReminders, MODULE_REGISTRY, requiresManagerApproval } from "@/lib/functionRegistry"
 import { addAdminSlaReminder, markAdminSlaReminder, readAdminSlaReminders } from "@/lib/adminSlaReminderStore"
 import { sendAdminSlaReminderEmail } from "@/lib/emailService"
@@ -11,46 +12,8 @@ import type { EngineRequest } from "@/services/engineService"
 
 const CHECK_INTERVAL_MS = 60 * 60 * 1000
 const TERMINAL = new Set(["completed", "cancelled", "delivered", "rejected"])
-const CAIRO_TIME_ZONE = "Africa/Cairo"
 let started = false
 const sending = new Set<string>()
-
-type LocalDate = { year: number; month: number; day: number }
-
-function cairoDate(value: Date): LocalDate {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: CAIRO_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(value)
-  const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((item) => item.type === type)?.value)
-  return { year: part("year"), month: part("month"), day: part("day") }
-}
-
-function addCalendarDay(value: LocalDate): LocalDate {
-  const next = new Date(Date.UTC(value.year, value.month - 1, value.day + 1))
-  return { year: next.getUTCFullYear(), month: next.getUTCMonth() + 1, day: next.getUTCDate() }
-}
-
-/** Cairo working week: Sunday through Thursday. Friday and Saturday are holidays. */
-function isWorkingDay(value: LocalDate): boolean {
-  const weekday = new Date(Date.UTC(value.year, value.month - 1, value.day)).getUTCDay()
-  return weekday !== 5 && weekday !== 6
-}
-
-function addWorkingDays(value: LocalDate, count: number): LocalDate {
-  let current = value
-  let added = 0
-  while (added < count) {
-    current = addCalendarDay(current)
-    if (isWorkingDay(current)) added += 1
-  }
-  return current
-}
-
-function hasReachedWorkingDay(start: string, reminderDay: number, now: Date): boolean {
-  const due = addWorkingDays(cairoDate(new Date(start)), reminderDay)
-  const today = cairoDate(now)
-  return Date.UTC(today.year, today.month - 1, today.day) >= Date.UTC(due.year, due.month - 1, due.day)
-}
 
 function approvalReceivedAt(request: EngineRequest): string | null {
   const history = [...(request.statusHistory ?? [])].sort((a, b) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
@@ -91,7 +54,11 @@ function audit(recordId: string, request: EngineRequest, basis: "submission" | "
 }
 
 export function runAdminSlaReminderCheck(now = new Date()) {
-  const reminderDay = Math.min(60, Math.max(1, Number.parseInt(loadSettingsServer().adminSlaReminderDay, 10) || 7))
+  const today = cairoDate(now)
+  if (!isWorkingDay(today)) return 0
+  const todayKey = dateKey(today)
+  const records = new Map(readAdminSlaReminders().filter(r => r.calculationMethod === "working_days").map(r => [JSON.stringify([r.requestId, r.slaStartedAt]), r]))
+  const configuredDay = Math.min(60, Math.max(1, Number.parseInt(loadSettingsServer().adminSlaReminderDay, 10) || 7))
   const recipients = readUsers().filter((user) =>
     user.active && canAccessAdministrationSlaReminders(user.role, findRoleByName(user.role)?.permissions),
   )
@@ -99,8 +66,11 @@ export function runAdminSlaReminderCheck(now = new Date()) {
   for (const request of requestStore.getAll()) {
     if (MODULE_REGISTRY[request.module]?.owner !== "admin" || TERMINAL.has(String(request.status))) continue
     const start = resolveStart(request)
-    if (!start || !hasReachedWorkingDay(start.at, reminderDay, now)) continue
-    const recordId = `ADM-SLA-WORKDAY${reminderDay}-${request.id}-${start.at.slice(0, 10)}`
+    if (request.status === "draft" || !start || !Number.isFinite(Date.parse(start.at))) continue
+    const existing = records.get(JSON.stringify([request.id, start.at]))
+    const reminderDay = existing?.reminderDay ?? configuredDay
+    if (dateKey(addWorkingDays(cairoDate(new Date(start.at)), reminderDay)) > todayKey) continue
+    const recordId = existing?.id ?? `ADM-SLA-WORKDAY${reminderDay}-${request.id}-${start.at.slice(0, 10)}`
     const added = addAdminSlaReminder({ id: recordId, requestId: request.id, requestTitle: request.title, module: request.module, requesterName: request.requesterName, slaStartedAt: start.at, slaBasis: start.basis, reminderDay, calculationMethod: "working_days", sentAt: now.toISOString() })
     audit(recordId, request, start.basis, reminderDay)
     queueEmail(recordId, request, start.basis, reminderDay)
