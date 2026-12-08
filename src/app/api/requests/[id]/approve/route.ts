@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { verifyApprovalToken } from "@/lib/approvalToken"
 import { requestStore } from "@/lib/requestStore"
-import { resolveRequestManagerEmail, resolveRequestManagerName, notifyDecision } from "@/lib/approvalNotify"
+import { resolveRequestManagerEmail, resolveRequestManagerName, makeDecisionEmail, deliverDecision } from "@/lib/approvalNotify"
 import { commentsStore } from "@/lib/commentsStore"
 import { AUTO_CC_EMAIL } from "@/services/engineService"
 import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
@@ -95,6 +95,7 @@ export async function GET(
   const managerName = resolveRequestManagerName(request) ?? verified.managerEmail
 
   // When a Travel request is approved (→ in_progress), ensure ap@si-ware.com is on CC.
+  const jobId = crypto.randomUUID()
   const updated = requestStore.transitionIfStatus(id, AWAITING_STATUSES, (current) => {
     const existingAdminCc: string[] = Array.isArray(current.adminCc) ? current.adminCc : []
     const adminCc = current.module === "travel" && !existingAdminCc.map(e => e.toLowerCase()).includes(AUTO_CC_EMAIL.toLowerCase())
@@ -107,7 +108,7 @@ export async function GET(
       adminCc,
       statusHistory: [...(current.statusHistory ?? []), { status: "in_progress" as const, changedBy: signedInEmail, changedAt: now, comment: `Approved by ${approverLabel}` }],
     }
-  })
+  }, record => makeDecisionEmail(record, jobId, "approved", signedInEmail, managerName))
   if (!updated) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: signedInEmail, outcome: "denied", details: "Concurrent decision already recorded" })
     return htmlResponse({ title: "Already processed", body: `<p>This request was already decided. No change made.</p>` }, 200)
@@ -128,17 +129,12 @@ export async function GET(
     createdAt: now,
   })
 
-  await notifyDecision({
-    request: updated,
-    action: "approved",
-    managerEmail: verified.managerEmail,
-    managerName,
-  })
+  await deliverDecision(id, jobId).catch(error => console.error("[decision-email] Outcome remains queued", id, error))
 
   return htmlResponse({
     title: "Request approved",
     body: `<p>Thank you. <strong>${escapeHtml(request.title)}</strong> (${escapeHtml(request.id)}) is now <strong>In Progress</strong>.</p>
-           <p style="color:#64748b;font-size:13px;margin-top:8px;">A comment "Approved" has been added to the request thread. The team has been notified.</p>`,
+           <p style="color:#64748b;font-size:13px;margin-top:8px;">A comment "Approved" has been added to the request thread. Outcome email delivery is tracked on the request.</p>`,
     accent: "emerald",
   })
 }

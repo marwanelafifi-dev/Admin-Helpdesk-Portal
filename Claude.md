@@ -2012,6 +2012,9 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] **Email delivery evidence:**
   - The central mail sender logs every successful or failed system email in the **Email** Audit Trail category with Function, linked Request ID when available, From, To, CC, subject, and delivery outcome. Bodies and attachments are never logged.
   - A manual **Resend Approval Email** creates both the delivery event and a distinct **Approval email resent** event identifying the actor, request, manager recipient, and CC list.
+  - Newly recorded Administration and Finance manager decisions commit the outcome email job in the same atomic write as the request status. A startup worker recovers pending jobs. Each attempt intersects the original audience with the current request's portal routing rules and uses the owning portal's sender.
+  - On the request detail page, the owning team and Full Access users can inspect the mail server's result for each recipient. Confirmed temporary failures retry after 15 minutes and then one hour. Permanent failures and exhausted retries show **Email needs attention**. An interrupted attempt with unknown acceptance shows **Delivery unconfirmed** after its lease expires. Resending to that address requires explicit confirmation.
+  - **Retry email** attempts delivery only to the selected eligible address and records the operator in the audit. Existing approvals from before this feature have no delivery job. The shared SMTP audit distinguishes recipient acceptance from rejection or uncertain delivery.
 - [x] **Logging hardening:**
   - Audit values are sanitized and bounded before persistence to prevent log injection through carriage returns, line feeds, or null characters.
   - The protected Audit Log API verifies the SHA-256 chain and returns the verification result for monitoring/integration use.

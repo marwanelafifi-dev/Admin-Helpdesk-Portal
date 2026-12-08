@@ -15,7 +15,11 @@ fs.mkdirSync("data")
 const write = (name, value) => fs.writeFileSync(path.join("data", name + ".json"), JSON.stringify(value))
 const messages = []
 const transport = nodemailer.createTransport
-nodemailer.createTransport = options => ({ sendMail: async message => { messages.push({ ...message, smtpUser: options.auth.user }) } })
+let smtpReply = message => ({ accepted: [...message.to, ...(message.cc ?? [])], rejected: [] })
+nodemailer.createTransport = options => ({ sendMail: async message => {
+  messages.push({ ...message, smtpUser: options.auth.user })
+  return smtpReply(message)
+} })
 after(() => {
   nodemailer.createTransport = transport
   process.chdir(originalDir)
@@ -555,4 +559,139 @@ test("all request SLA workers skip the Cairo weekend and recover a missed remind
     assert.ok(records.every(r => r.emailSentAt))
   }
   assert.equal(readAdminSlaReminders().filter(r => expected.has(r.requestId) && r.emailSentAt).length, 2)
+})
+
+test("saved decisions recover per mailbox and only the owning team can retry an uncertain send", async t => {
+  const { requestStore } = load("@/lib/requestStore")
+  const { makeDecisionEmail, deliverDecision, recoverDecisionEmails } = load("@/lib/approvalNotify")
+  const normal = smtpReply
+  t.after(() => { smtpReply = normal })
+  function save() {
+    const saved = requestStore.create({ ...request("travel", true), status: "awaiting_approval", statusHistory: [] })
+    const id = crypto.randomUUID()
+    requestStore.transitionIfStatus(saved.id, ["awaiting_approval"], current => ({
+      ...current, status: "in_progress", updatedAt: new Date().toISOString(), adminCc: [ap],
+      statusHistory: [{ status: "in_progress", changedBy: manager, changedAt: new Date().toISOString(), comment: "Approved by Authorized Manager" }],
+    }), record => makeDecisionEmail(record, id, "approved", manager, "Manager"))
+    return { requestId: saved.id, id }
+  }
+  const { requestId, id } = save()
+  const job = () => requestStore.decisionJobs(requestId)[0]
+  const recipient = email => job().recipients.find(r => r.email === email)
+  assert.equal(job().recipients.every(r => r.status === "pending"), true)
+  assert.equal(requestStore.get(requestId).decisionEmailJobs, undefined)
+  requestStore.upsert({ ...requestStore.get(requestId), decisionEmailJobs: [] })
+  assert.equal(job().id, id)
+  // No immediate send took place. Startup recovers the saved intent once.
+  const before = messages.length
+  smtpReply = m => ({ accepted: [...m.to, ...m.cc].filter(address => ![hr, copy, staff.hr].includes(address)),
+    rejected: [hr, copy, staff.hr], rejectedErrors: [hr, copy, staff.hr].map(email =>
+      ({ recipient: email, responseCode: email === copy ? 550 : 450 })) })
+  await Promise.all([recoverDecisionEmails(), recoverDecisionEmails()])
+  assert.equal(messages.length, before + 1)
+  assert.equal(recipient(manager).status, "accepted")
+  assert.equal(recipient(hr).status, "temporary")
+  assert.equal(recipient(copy).status, "failed")
+  const savedHistory = requestStore.get(requestId).statusHistory
+  const users = JSON.parse(fs.readFileSync("data/users.json", "utf8"))
+  t.after(() => write("users", users))
+  write("users", users.filter(u => u.email !== staff.hr))
+  requestStore.editDecision(requestId, id, j => { j.retryAt = new Date(0).toISOString(); return true })
+  smtpReply = normal
+  await recoverDecisionEmails()
+  audience(messages.at(-1), [], [hr])
+  assert.equal(recipient(staff.hr).status, "excluded")
+  const afterRetry = messages.length
+  await recoverDecisionEmails()
+  assert.equal(messages.length, afterRetry)
+  const audit = JSON.parse(fs.readFileSync("data/audit-log.json", "utf8")).find(e =>
+    e.targetId === requestId && e.action === "email_failed")
+  assert.ok(audit.details.includes(manager + ": accepted"))
+  assert.ok(audit.details.includes(hr + ": temporary"))
+
+  // A process disappeared after claiming an SMTP attempt. Its outcome is unknown.
+  requestStore.editDecision(requestId, id, j => {
+    j.attemptId = "interrupted"; j.leaseUntil = 0
+    j.recipients.find(r => r.email === copy).status = "sending"
+    return true
+  })
+  await recoverDecisionEmails()
+  assert.equal(recipient(copy).status, "unconfirmed")
+  assert.equal(messages.length, afterRetry)
+  const authPath = path.join(dir, "outcome-session.cjs")
+  fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
+  const fixture = require(authPath)
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const endpoint = routes("@/app/api/requests/[id]/outcome-email/route")
+  const context = { params: Promise.resolve({ id: requestId }) }
+  const post = (confirmUnconfirmed, attempts = 1) => endpoint.POST(new Request("https://example.test/api/outcome", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jobId: id, email: copy, attempts, confirmUnconfirmed }),
+  }), context)
+  fixture.session = { user: { role: roles.finance, email: copy, permissions: ["read"] } }
+  assert.equal((await endpoint.GET(null, context)).status, 403)
+  assert.equal((await post(true)).status, 403)
+  fixture.session = { user: { role: roles.admin, email: staff.admin, permissions: ["read"] } }
+  assert.equal((await endpoint.GET(null, context)).status, 200)
+  assert.equal((await post(false)).status, 409)
+  assert.equal((await post(true)).status, 200)
+  audience(messages.at(-1), [copy])
+  assert.equal((await post(true)).status, 409)
+  assert.equal(messages.length, afterRetry + 1)
+  assert.deepEqual(requestStore.get(requestId).statusHistory, savedHistory)
+  assert.equal(requestStore.get(requestId).status, "in_progress")
+
+  const next = save()
+  smtpReply = () => { throw Object.assign(new Error("connection lost"), { code: "ECONNECTION", command: "CONN" }) }
+  await deliverDecision(next.requestId, next.id)
+  assert.ok(requestStore.decisionJobs(next.requestId)[0].recipients.every(r => r.status === "unconfirmed"))
+  const last = messages.length
+  await recoverDecisionEmails()
+  assert.equal(messages.length, last)
+})
+
+test("Finance holds an outcome when its sender is unavailable and overlapping workers only claim it once", async t => {
+  const { requestStore } = load("@/lib/requestStore")
+  const { makeDecisionEmail, deliverDecision } = load("@/lib/approvalNotify")
+  const config = JSON.parse(fs.readFileSync("data/email-config.json", "utf8"))
+  t.after(() => write("email-config", config))
+  const record = requestStore.create({ ...request("finance_reimbursement"), status: "awaiting_approval" })
+  const id = crypto.randomUUID()
+  requestStore.transitionIfStatus(record.id, ["awaiting_approval"], r => ({ ...r, status: "cancelled" }),
+    r => makeDecisionEmail(r, id, "rejected", manager, "Manager", "Correction needed"))
+  const { finance, ...others } = config.accounts
+  write("email-config", { accounts: others })
+  const before = messages.length
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await deliverDecision(record.id, id)
+    const job = requestStore.decisionJobs(record.id)[0]
+    assert.ok(job.recipients.every(r => r.attempts === attempt && r.status === (attempt === 3 ? "failed" : "temporary")))
+    if (attempt < 3) {
+      assert.ok(Date.parse(job.retryAt) > Date.now())
+      requestStore.editDecision(record.id, id, j => { j.retryAt = new Date(0).toISOString(); return true })
+    }
+  }
+  assert.equal(messages.length, before)
+  write("email-config", config)
+  const script = `
+    const { createRequire } = require("node:module")
+    const use = createRequire(process.argv[1])
+    const fs = require("node:fs")
+    const [src, requestId, jobId, email] = process.argv.slice(2)
+    use("nodemailer").createTransport = options => ({ sendMail: async msg => {
+      fs.appendFileSync("deliveries.jsonl", JSON.stringify([options.auth.user, msg.to, msg.cc]) + "\\n")
+      await new Promise(resolve => setTimeout(resolve, 100))
+      return { accepted: [...msg.to, ...msg.cc] }
+    } })
+    const load = use("jiti")(process.argv[1], { alias: { "@": src }, cache: false })
+    load("@/lib/approvalNotify").deliverDecision(requestId, jobId, {email, attempts:3, confirmUnconfirmed:false})
+      .catch(err => { console.error(err); process.exitCode = 1 })
+  `
+  const exec = require("node:util").promisify(require("node:child_process").execFile)
+  const run = () => exec(process.execPath, ["-e", script, __filename, src, record.id, id, ap], { cwd: dir })
+  await Promise.all([run(), run()])
+  const deliveries = fs.readFileSync("deliveries.jsonl", "utf8").trim().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(deliveries, [[finance.smtp_user || finance.values.smtp_user, [ap], []]])
+  assert.equal(requestStore.decisionJobs(record.id)[0].recipients.find(r => r.email === ap).status, "accepted")
+  assert.equal(requestStore.get(record.id).status, "cancelled")
 })

@@ -1,3 +1,4 @@
+import { SmtpDeliveryError, smtpResults, type SmtpResult } from "./smtpDelivery"
 import { requireSlaWorkingDay } from "./requestSlaCalendar"
 import nodemailer from "nodemailer"
 import { renewalTestRecipient } from "./contractRenewalTest"
@@ -132,6 +133,9 @@ function configKey(saved: ReturnType<typeof readEmailConfig>) {
 
 const POOL_OPTIONS = {
   pool: true,
+  // A closed connection can mean the server accepted DATA before its reply was lost.
+  // Only our recipient-aware delivery code may decide to retry.
+  maxRequeues: 0,
   // Gmail aggressively throttles concurrent SMTP connections from the same
   // sender. One persistent connection is the sweet spot for our volume.
   maxConnections: 1,
@@ -321,7 +325,7 @@ async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries 
   // before SMTP can interpret a single field as a list or group of recipients.
   const primary = recipientFields(mailOptions.to)
   const copies = recipientFields(mailOptions.cc)
-  if (!primary.length || [...primary, ...copies].some(address => !singleMailbox(address))) {
+  if (!(primary.length || copies.length) || [...primary, ...copies].some(address => !singleMailbox(address))) {
     throw new Error("Email delivery requires a valid mailbox for each recipient")
   }
   const to = mailboxList(primary)
@@ -337,45 +341,34 @@ async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries 
   const auditContext = String(mailOptions.headers?.["X-ARP-Audit-Context"] ?? "")
   const recipientList = (value: unknown) => Array.isArray(value) ? value.filter(Boolean).join(", ") : String(value ?? "")
   const deliveryDetails = `Function: ${senderFunction}; From: ${from}; To: ${recipientList(mailOptions.to)}; CC: ${recipientList(mailOptions.cc) || "None"}; Subject: ${String(mailOptions.subject ?? "")}${auditContext ? `; ${auditContext}` : ""}`
+  let remaining = [...to, ...cc]
+  const outcomes = new Map<string, SmtpResult>()
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     beforeAttempt?.()
+    let results: SmtpResult[]
     try {
-      const result = await transporter.sendMail(mailOptions)
-      logServerAudit({
-        actor: "System", actorEmail: "", action: "email_sent", targetId: requestId,
-        targetTitle: auditTitle, details: deliveryDetails,
-        category: "email", outcome: "success", functionName: senderFunction,
-      })
-      return result
+      const reply = await transporter.sendMail({ ...mailOptions,
+        to: to.filter(email => remaining.includes(email)), cc: cc.filter(email => remaining.includes(email)) })
+      results = smtpResults(remaining, reply)
     } catch (error) {
-      const err = error as Error
-      const msg = err.message || ""
-      // Gmail rate-limit responses always look like "421 4.7.0 ...". When we
-      // see those, wait longer than usual so the per-IP throttle has time
-      // to clear before the next attempt.
-      const isThrottle = /\b421\b/.test(msg) || msg.includes("Try again later")
-      console.error(`Email send attempt ${attempt} failed${isThrottle ? " (throttled)" : ""}:`, msg)
-
-      if (attempt < maxRetries) {
-        // Throttle: 6s, 18s. Other errors: 2s, 4s.
-        const baseMs = isThrottle ? 6000 * attempt : Math.pow(2, attempt) * 1000
-        await new Promise(r => setTimeout(r, baseMs))
-        continue
-      }
-
-      console.error(`Email delivery failed after ${maxRetries} attempts:`, {
-        to: mailOptions.to,
-        subject: mailOptions.subject,
-        error: msg,
-      })
-      logServerAudit({
-        actor: "System", actorEmail: "", action: "email_failed", targetId: requestId,
-        targetTitle: auditTitle, details: `${deliveryDetails}; Error: ${msg.slice(0, 300)}`,
-        category: "email", outcome: "failure", functionName: senderFunction,
-      })
-      throw error
+      results = smtpResults(remaining, undefined, error as Parameters<typeof smtpResults>[2])
     }
+    for (const result of results) outcomes.set(result.email, result)
+    remaining = results.filter(result => result.status === "temporary").map(result => result.email)
+    if (!remaining.length || attempt === maxRetries) break
+    const throttled = results.some(result => result.detail === "SMTP 421")
+    await new Promise(resolve => setTimeout(resolve, throttled ? 6000 * attempt : 2 ** attempt * 1000))
   }
+  const results = [...outcomes.values()]
+  const success = results.every(result => result.status === "accepted")
+  const report = new SmtpDeliveryError(results)
+  logServerAudit({
+    actor: "System", actorEmail: "", action: success ? "email_sent" : "email_failed", targetId: requestId,
+    targetTitle: auditTitle, details: "SMTP accepted " + results.filter(r => r.status === "accepted").length +
+      "/" + results.length + ". " + report.message + "; " + deliveryDetails,
+    category: "email", outcome: success ? "success" : "failure", functionName: senderFunction,
+  })
+  if (!success) throw report
 }
 
 function getEmailFunctionForAudit(from: string): "Administration" | "People" | "Finance" {
@@ -494,6 +487,7 @@ export async function sendRequestUpdateEmail(params: {
   cc?: string[]
   updateType: "status" | "comment" | "request_updated" | "assignment"
   decisionSummary?: string
+  onOutcomeAttempt?: () => void
   requestId: string
   requestTitle: string
   module: string
@@ -509,7 +503,7 @@ export async function sendRequestUpdateEmail(params: {
   }>
 }) {
   const recipients = Array.from(new Set(params.to.filter(Boolean)))
-  if (recipients.length === 0) return
+  if (!recipients.length && !(params.onOutcomeAttempt && params.cc?.length)) return
 
   const emailFn = functionForModule(params.module)
   const functionIdentity = functionEmailIdentity(emailFn)
@@ -615,7 +609,7 @@ export async function sendRequestUpdateEmail(params: {
       }] : []),
       ...(params.updateType === "comment" ? (params.commentAttachments ?? []) : []),
     ],
-  })
+  }, params.onOutcomeAttempt ? 1 : 3, params.onOutcomeAttempt)
 }
 
 interface RequestSlaReminderEmail {

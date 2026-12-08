@@ -10,6 +10,8 @@ export async function register() {
     if (process.env.NEXT_PHASE !== "phase-production-build") {
       const { withdrawLegacyRenewalPreviews } = await import("@/lib/renewalPreviewCleanup")
       withdrawLegacyRenewalPreviews()
+      const { startDecisionEmailWorker } = await import("@/lib/approvalNotify")
+      startDecisionEmailWorker()
     }
     startBackupHealthMonitor()
     startAnnouncementScheduler()

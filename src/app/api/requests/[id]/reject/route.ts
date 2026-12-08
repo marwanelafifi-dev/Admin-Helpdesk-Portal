@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { verifyApprovalToken } from "@/lib/approvalToken"
 import { requestStore } from "@/lib/requestStore"
-import { resolveRequestManagerEmail, resolveRequestManagerName, notifyDecision } from "@/lib/approvalNotify"
+import { resolveRequestManagerEmail, resolveRequestManagerName, makeDecisionEmail, deliverDecision } from "@/lib/approvalNotify"
 import { commentsStore } from "@/lib/commentsStore"
 import { auth } from "@/auth"
 import { requestApproverLabel, requiresManagerApproval } from "@/lib/functionRegistry"
@@ -198,12 +198,13 @@ export async function POST(
   const managerName = resolveRequestManagerName(request) ?? verified.managerEmail
   const commentContent = `Rejected\nReason: ${reason}`
 
+  const jobId = crypto.randomUUID()
   const updated = requestStore.transitionIfStatus(id, AWAITING_STATUSES, (current) => ({
     ...current,
     status: "cancelled" as const,
     updatedAt: now,
     statusHistory: [...(current.statusHistory ?? []), { status: "cancelled" as const, changedBy: signedInEmail, changedAt: now, comment: `Rejected by ${approverLabel}: ${reason}` }],
-  }))
+  }), record => makeDecisionEmail(record, jobId, "rejected", signedInEmail, managerName, reason))
   if (!updated) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: "Concurrent decision already recorded" })
     return htmlResponse({ title: "Already processed", body: `<p>This request was already decided. No change made.</p>` }, 200)
@@ -218,19 +219,13 @@ export async function POST(
     createdAt: now,
   })
 
-  await notifyDecision({
-    request: updated,
-    action: "rejected",
-    managerEmail: verified.managerEmail,
-    managerName,
-    reason,
-  })
+  await deliverDecision(id, jobId).catch(error => console.error("[decision-email] Outcome remains queued", id, error))
 
   return htmlResponse({
     title: "Request rejected",
     body: `<p><strong>${escapeHtml(request.title)}</strong> (${escapeHtml(request.id)}) has been <strong>cancelled</strong>.</p>
            <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:10px 14px;font-size:13px;color:#991b1b;margin-top:12px;"><strong>Reason:</strong> ${escapeHtml(reason)}</div>
-           <p style="color:#64748b;font-size:13px;margin-top:12px;">This reason has been added as a comment on the request and the team has been notified.</p>`,
+           <p style="color:#64748b;font-size:13px;margin-top:12px;">This reason has been added as a comment on the request. Outcome email delivery is tracked on the request.</p>`,
     accent: "red",
   })
 }

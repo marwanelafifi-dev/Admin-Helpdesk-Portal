@@ -14,8 +14,9 @@ import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
 import { cn, fmtDate, fmtDateTime } from "@/lib/utils"
 import { hasPermission } from "@/lib/access"
-import { requiresManagerApproval, requestApproverLabel } from "@/lib/functionRegistry"
+import { requiresManagerApproval, requestApproverLabel, roleToFunctionId, functionForModule } from "@/lib/functionRegistry"
 import { createRequestUpdateNotifications, createAssignmentNotifications } from "@/lib/notificationStore"
+import { DecisionEmailStatus } from "@/components/request/DecisionEmailStatus"
 import { CommentsTab } from "@/components/request/CommentsTab"
 import { invalidateCommentCountCache } from "@/hooks/useCommentCounts"
 import {
@@ -859,6 +860,8 @@ export default function RequestDetailPage() {
                 <MarkdownDisplay content={request.description} />
               </div>
             )}
+
+            {(session?.user?.role === "Full Access" || roleToFunctionId(session?.user?.role) === functionForModule(request.module)) && requiresManagerApproval(request) && <DecisionEmailStatus key={request.id} requestId={request.id} />}
 
             {requiresManagerApproval(request) && request.status === "awaiting_approval" && (
               <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">

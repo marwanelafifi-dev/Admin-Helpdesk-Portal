@@ -45,6 +45,7 @@ export type ServerAuditAction =
   | "admin_sla_reminder_raised"
   | "admin_sla_email_delivered"
   | "approval_email_resent"
+  | "outcome_email_retry"
   | "approval_link_opened"
   | "approval_approved"
   | "approval_rejected"
