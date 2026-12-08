@@ -1,5 +1,7 @@
 import fs from "fs"
 import path from "path"
+import { employeeOwnsMailbox } from "./emailAudience"
+import { renewalTestRecipient } from "./contractRenewalTest"
 import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, RenewalStore, RenewalSyncStatus } from "./contractRenewals"
 
 const file = path.join(process.cwd(), "data", "contract-renewals.json")
@@ -44,6 +46,7 @@ export function startRenewalTest(cycleId: string) {
   const cycle = data.cycles.find(c => c.id === cycleId)
   const employee = data.employees.find(e => e.email === cycle?.employeeEmail)
   if (!cycle || !employee?.isActive || !employee.renewalRequired || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate)) return null
+  if (employeeOwnsMailbox(employee, renewalTestRecipient)) return null
   const test = { id: `preview-employee-${crypto.randomUUID()}`, cycleId, employeeName: employee.fullName }
   data.tests = [...data.tests.filter(t => t.cycleId !== cycleId), test]
   write(data)

@@ -13,7 +13,7 @@ function canManage(session: { user?: { role?: string | null } } | null) { return
 export async function GET() {
   const session = await auth(); if (!canManage(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   const store = readRenewalStore()
-  const employees = store.employees.filter(employee => employee.renewalRequired).map(employee => ({
+  const employees = store.employees.filter(employee => employee.renewalRequired).map(({ aliases: _aliases, ...employee }) => ({
     ...employee, remindersPaused: store.pausedEmployees.includes(employee.email),
   }))
   return NextResponse.json({ employees, tests: canReceiveRenewalTest(session?.user?.email) ? store.tests : [], cycles: store.cycles.filter((cycle) => employees.some((employee) => employee.email === cycle.employeeEmail)), notifications: store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canReceiveRenewalTest(session?.user?.email)), sync: store.sync, config: { ...renewalConfig(), redirectTo: renewalConfig().redirectTo ? "configured" : undefined } })
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })
       }
       const selected = startRenewalTest(body.cycleId)
-      if (!selected) return NextResponse.json({ error: "Select a current renewal for an active employee." }, { status: 400 })
+      if (!selected) return NextResponse.json({ error: "Choose another employee with an active renewal. Personal delivery tests exclude your own contract." }, { status: 400 })
       const { cycle: dates, employee, test: { id: previewId } } = selected
       const results = []
       for (const [index, date] of [dates.notice1, dates.notice2, dates.notice3].entries()) {

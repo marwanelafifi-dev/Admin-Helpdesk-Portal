@@ -21,6 +21,11 @@ export function DeliveryTest({ disabled, choices, reload }: { disabled: boolean;
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "test_delivery", cycleId }),
       })
+      if (response.status === 400) {
+        const body = await response.json()
+        setResult(body.error || "Choose another employee with an active renewal.")
+        return
+      }
       if (!response.ok) throw new Error()
       const { results } = await response.json() as { results: { number: number; bellCreated: boolean; emailAccepted: boolean }[] }
       setResult(results.map(r => `Notice ${r.number} · ${r.bellCreated ? "Bell created" : "Bell failed"} · ${r.emailAccepted ? "Email accepted" : "Email failed"}`).join("\n"))

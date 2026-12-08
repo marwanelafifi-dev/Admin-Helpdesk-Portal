@@ -16,6 +16,11 @@ export function baseMailbox(address: string) {
   return address.replace(/\+[^@]*@/, "@")
 }
 
+export function employeeOwnsMailbox(employee: { email: string; aliases?: string[] }, address: string) {
+  const recipient = baseMailbox(address.trim().toLowerCase())
+  return mailboxList([employee.email, ...(employee.aliases ?? [])]).some(email => baseMailbox(email) === recipient)
+}
+
 /** Include separately configured sending accounts such as Finance's sender as well as AP. */
 export function portalMailboxes(owner: EmailFunctionId) {
   const own = new Set<string>()

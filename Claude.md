@@ -2388,6 +2388,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - Approved and rejected live renewals still awaiting HR completion receive one HR action reminder seven calendar days before contract end. Friday/Saturday due dates move back to Thursday, preserving at least a week of planned notice. Late catch-up runs process overdue reminders on the next workday. Sent reminders are audited and create HR bell alerts. Signing or rejection closure stops the corresponding follow-up.
 - Rejected renewals have a Close rejected renewal action requiring final HR action and effective date. The portal records closure timestamp, actor, and audit entry, and changes the cycle to closed_not_renewed. Marwan can rehearse rejection closure on his personal test without changing live records.
 - Dry-run mode and redirected rehearsals keep all automatic sends and HR bells silent. Personal test mail continues to target Marwan only.
+- The employee under review is excluded from all contract renewal email and bell recipients, including manager and HR roles, configured HR recipients, Full Access bell alerts, retries, and personal tests. Delivery checks the employee's primary address, synced Google aliases and plus-address variants. Marwan may test another employee's renewal. An employee listed as their own manager receives no reminder or decision link.
 
 ## People Team Status-Change Ownership (Implemented — 06 Dec 2026)
 

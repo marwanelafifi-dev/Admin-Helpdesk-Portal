@@ -2,7 +2,7 @@ import { renewalSlotAt, nextRenewalRun, hrReminderDate, addDays, shiftToWorkday,
 import { prepareSignedRenewal, finishSignedRenewal, readRenewalStore, replaceEmployees, saveCycle, saveNotification } from "./contractRenewalStore"
 import { listDirectoryUsers, updateDirectoryOrganizationInfo } from "./googleDirectory"
 import { readUsers } from "./userStore"
-import { mailboxList, portalMailboxes, singleMailbox, baseMailbox } from "./emailAudience"
+import { mailboxList, portalMailboxes, singleMailbox, baseMailbox, employeeOwnsMailbox } from "./emailAudience"
 import { roleToFunctionId } from "./functionRegistry"
 import { getCompanyFromEmail } from "./userCompany"
 import { serverNotificationStore } from "./serverNotificationStore"
@@ -13,7 +13,7 @@ const id = () => crypto.randomUUID()
 
 /** HR contacts come from the configured HR list and active Si-Ware People roster.
  * Only the named manager can cross the team boundary as a manager recipient. */
-export function renewalEmailRecipients(configuredHr: string[], manager?: string) {
+export function renewalEmailRecipients(employee: Pick<RenewalEmployee, "email" | "aliases">, configuredHr: string[], manager?: string) {
   const boxes = portalMailboxes("hr")
   const users = readUsers()
   const hrMembers = users.filter(user => {
@@ -26,12 +26,15 @@ export function renewalEmailRecipients(configuredHr: string[], manager?: string)
     const team = roleToFunctionId(user.role)
     return !user.active || (team && team !== "hr")
   }).map(user => baseMailbox(user.email.trim().toLowerCase())))
-  const hr = mailboxList(configuredHr).filter(email => !boxes.isForeign(email) && !excluded.has(baseMailbox(email)))
+  const allowedHr = mailboxList(configuredHr).filter(email => !boxes.isForeign(email) && !excluded.has(baseMailbox(email)))
+  const hr = allowedHr.filter(email => !employeeOwnsMailbox(employee, email))
   const managerEmail = singleMailbox(manager)
   let to = hr
-  if (manager !== undefined) to = managerEmail && boxes.isPersonal(managerEmail) ? [managerEmail] : []
+  if (manager !== undefined) to = managerEmail && boxes.isPersonal(managerEmail) && !employeeOwnsMailbox(employee, managerEmail) ? [managerEmail] : []
   const cc = mailboxList([...hr, ...hrMembers]).filter(email =>
-    !boxes.isForeign(email) && !excluded.has(baseMailbox(email)) && !to.includes(email))
+    !boxes.isForeign(email) && !excluded.has(baseMailbox(email)) && !employeeOwnsMailbox(employee, email) && !to.includes(email))
+  // When the only configured HR addressee is the employee, deliver HR follow-ups to the remaining HR roster.
+  if (manager === undefined && !to.length && allowedHr.length && cc.length) return { to: cc, cc: [] }
   return { to, cc }
 }
 
@@ -71,7 +74,8 @@ function normalizeGoogleUser(user: any): RenewalEmployee {
   const schema = process.env.GOOGLE_SCHEMA_NAME || "Organization_Info"; const custom = user.customSchemas?.[schema] ?? {}; const primary = (user.organizations ?? []).find((item: any) => item.primary) ?? {}
   const external = (user.externalIds ?? []).find((item: any) => item.type === "organization")?.value
   const manager = (user.relations ?? []).find((item: any) => item.type === "manager")?.value
-  return { email: String(user.primaryEmail ?? "").toLowerCase(), fullName: user.name?.fullName ?? user.primaryEmail ?? "Unknown", employeeId: external, title: primary.title, employeeType: primary.description, department: primary.department, orgUnit: user.orgUnitPath, managerEmail: manager?.toLowerCase(), startDate: asDate(custom[process.env.GOOGLE_FIELD_START_DATE || "Start_Date"]), lastRenewalDate: asDate(custom[process.env.GOOGLE_FIELD_LAST_RENEWAL || "Last_Renewal_Date"]), renewalRequired: custom[process.env.GOOGLE_FIELD_RENEWAL_REQUIRED || "Contract_Renewal_Required"] === true || custom[process.env.GOOGLE_FIELD_RENEWAL_REQUIRED || "Contract_Renewal_Required"] === "true", isActive: !user.suspended && !user.archived, syncedAt: new Date().toISOString() }
+  const aliases = mailboxList([...(user.aliases ?? []), ...(user.nonEditableAliases ?? [])])
+  return { aliases, email: String(user.primaryEmail ?? "").toLowerCase(), fullName: user.name?.fullName ?? user.primaryEmail ?? "Unknown", employeeId: external, title: primary.title, employeeType: primary.description, department: primary.department, orgUnit: user.orgUnitPath, managerEmail: manager?.toLowerCase(), startDate: asDate(custom[process.env.GOOGLE_FIELD_START_DATE || "Start_Date"]), lastRenewalDate: asDate(custom[process.env.GOOGLE_FIELD_LAST_RENEWAL || "Last_Renewal_Date"]), renewalRequired: custom[process.env.GOOGLE_FIELD_RENEWAL_REQUIRED || "Contract_Renewal_Required"] === true || custom[process.env.GOOGLE_FIELD_RENEWAL_REQUIRED || "Contract_Renewal_Required"] === "true", isActive: !user.suspended && !user.archived, syncedAt: new Date().toISOString() }
 }
 export async function syncContractRenewalEmployees() {
   const started = new Date().toISOString()
@@ -135,7 +139,18 @@ export async function notifyRenewalOutcome(cycleId: string, employeeName: string
   const preview = cycleId.startsWith("preview-")
   if (manual && !preview && !renewalSlotAt()) throw new Error("Renewal emails are sent Sunday–Thursday, 09:00–17:00 Cairo time.")
   if (manual && !preview && renewalConfig().dryRun) throw new Error("Live delivery retries require live mode.")
-  const { to, cc } = preview ? { to: [renewalTestRecipient], cc: [] } : renewalEmailRecipients(renewalConfig().hrEmails)
+  const store = readRenewalStore()
+  const employeeTest = cycleId.startsWith("preview-employee-")
+  const realCycleId = employeeTest ? store.tests.find(test => test.id === cycleId)?.cycleId : cycleId
+  const cycle = store.cycles.find(item => item.id === realCycleId)
+  const employee = store.employees.find(item => item.email === cycle?.employeeEmail)
+  let audience: { to: string[]; cc: string[] } = { to: [], cc: [] }
+  if (preview) {
+    if (!employeeTest || (employee && !employeeOwnsMailbox(employee, renewalTestRecipient))) audience.to.push(renewalTestRecipient)
+  } else if (employee) {
+    audience = renewalEmailRecipients(employee, renewalConfig().hrEmails)
+  }
+  const { to, cc } = audience
   return deliverRenewalEmail(cycleId, approved ? "renewal_approved" : "renewal_rejected", to, cc,
     () => sendRenewalOutcomeEmail({ to, cc, employeeName, manager, approved, reason, preview }), manual)
 }
@@ -154,7 +169,7 @@ export async function runContractRenewalNotifications(today = todayCairo(), only
     const prior = store.notifications.find(n => n.cycleId === cycle.id && n.stage === stage && n.channel === "email")
     if (prior?.status === "sent" || prior?.status === "pending") continue
     const config = renewalConfig()
-    const { to, cc } = renewalEmailRecipients(config.hrEmails, config.redirectTo || employee.managerEmail)
+    const { to, cc } = renewalEmailRecipients(employee, config.hrEmails, config.redirectTo || employee.managerEmail)
     const result = await deliverRenewalEmail(cycle.id, stage, to, cc, () => sendContractRenewalEmail({
       to: to[0], cc, managerEmail: employee.managerEmail!, employeeName: employee.fullName,
       employeeId: employee.employeeId, title: employee.title, department: employee.department,
@@ -163,7 +178,7 @@ export async function runContractRenewalNotifications(today = todayCairo(), only
       noticeLabel: stage.replace("_", " "), cycleId: cycle.id,
     }), manual)
     if (result !== "sent") continue
-    for (const user of readUsers().filter(user => user.active && (user.role === "Full Access" || to.includes(user.email.toLowerCase()) || cc.includes(user.email.toLowerCase())))) {
+    for (const user of readUsers().filter(user => user.active && !employeeOwnsMailbox(employee, user.email) && (user.role === "Full Access" || to.includes(user.email.toLowerCase()) || cc.includes(user.email.toLowerCase())))) {
       serverNotificationStore.add({
         id: `renewal-live-${cycle.id}-${stage}-${user.id}`, userId: user.id, type: "contract_renewal",
         title: `Contract renewal decision: ${employee.fullName}`, description: `A ${stage.replace("_", " ")} is due.`,
@@ -206,7 +221,7 @@ export async function runRenewalHrFollowups(today = todayCairo(), onlyCycleId?: 
     const actionDue = cycle.decision && !cycle.closedAt && today >= hrReminderDate(cycle.contractEnd)
     if (!escalation && !actionDue) continue
     const kind = escalation ? "escalation" as const : "hr_action_reminder" as const
-    const { to, cc } = renewalEmailRecipients(renewalConfig().hrEmails)
+    const { to, cc } = renewalEmailRecipients(employee, renewalConfig().hrEmails)
     const result = await deliverRenewalEmail(cycle.id, kind, to, cc, () => sendRenewalHrReminderEmail({
       to, cc, employeeName: employee.fullName, employeeId: employee.employeeId, manager: employee.managerEmail || "Missing manager",
       contractEnd: cycle.contractEnd, kind, decision: cycle.decision, reason: cycle.decisionComment,

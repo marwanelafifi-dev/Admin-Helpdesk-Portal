@@ -2,7 +2,7 @@ export type RenewalStage = "notice_1" | "notice_2" | "notice_3" | "catchup"
 export type RenewalStatus = "scheduled" | "notice_1_sent" | "notice_2_sent" | "notice_3_sent" | "overdue" | "decided_renew" | "decided_not_renew" | "pending_google_update" | "closed_renewed" | "closed_not_renewed" | "missed_before_portal"
 
 export type RenewalEmployee = {
-  email: string; fullName: string; employeeId?: string; title?: string; department?: string; employeeType?: string; orgUnit?: string
+  email: string; aliases?: string[]; fullName: string; employeeId?: string; title?: string; department?: string; employeeType?: string; orgUnit?: string
   managerEmail?: string; startDate?: string; lastRenewalDate?: string; renewalRequired: boolean; isActive: boolean; syncedAt: string
 }
 

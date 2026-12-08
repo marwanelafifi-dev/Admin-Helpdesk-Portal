@@ -98,9 +98,16 @@ test("only the selected manager receives actionable Travel approval links", asyn
 
 test("renewal manager, HR follow-up, escalation and personal test audiences stay distinct", async () => {
   const configured = [hr, ap, financeSender, help, staff.admin, staff.finance]
-  audience(renewalEmailRecipients(configured, staff.finance), [staff.finance], [hr, staff.hr])
-  audience(renewalEmailRecipients(configured), [hr], [staff.hr])
-  assert.deepEqual(renewalEmailRecipients(configured, ap).to, [])
+  const employee = { email: owner }
+  audience(renewalEmailRecipients(employee, configured, staff.finance), [staff.finance], [hr, staff.hr])
+  audience(renewalEmailRecipients(employee, configured), [hr], [staff.hr])
+  assert.deepEqual(renewalEmailRecipients(employee, configured, ap).to, [])
+  const employeeInHr = { email: staff.hr, aliases: ["old-address@example.test"] }
+  const hrWithEmployee = [hr, staff.hr, "OLD-ADDRESS+renewal@example.test"]
+  audience(renewalEmailRecipients(employeeInHr, hrWithEmployee, manager), [manager], [hr])
+  audience(renewalEmailRecipients(employeeInHr, hrWithEmployee), [hr])
+  audience(renewalEmailRecipients(employeeInHr, hrWithEmployee, "PEOPLE+manager@example.test"), [], [hr])
+  audience(renewalEmailRecipients(employee, [owner]), [staff.hr])
   await mail.sendRenewalOutcomeEmail({ to: configured, cc: configured, employeeName: "Fixture", manager, approved: false, preview: true })
   audience(messages.at(-1), ["marwan.elafifi@si-ware.com"])
 })
@@ -116,6 +123,49 @@ test("survey retry uses the current requester and invalidates a mismatched pendi
   assert.equal((await deliverFeedbackSurveyForRequest(record)).reason, "already_sent")
   assert.equal((await deliverFeedbackSurveyForRequest({ ...record, requesterEmail: financeSender })).reason, "invalid_recipient")
   assert.equal((await deliverFeedbackSurveyForRequest({ ...record, module: "unknown" })).reason, "unknown_module")
+})
+
+test("all renewal sends and bells exclude the employee even with overlapping HR, Full Access and test identities", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-08T08:00:00Z") })
+  const { startRenewalTest, readRenewalStore, saveCycle, saveNotification } = load("@/lib/contractRenewalStore")
+  const { runContractRenewalNotifications, runRenewalHrFollowups, notifyRenewalOutcome, retryRenewalDelivery } = load("@/lib/contractRenewalService")
+  const { serverNotificationStore } = load("@/lib/serverNotificationStore")
+  const { renewalTestRecipient } = load("@/lib/contractRenewalTest")
+  const users = JSON.parse(fs.readFileSync("data/users.json", "utf8"))
+  const env = { NOTIFICATIONS_DRY_RUN: "false", NOTIFICATIONS_REDIRECT_TO: "", HR_NOTIFY_EMAILS: [hr, staff.hr, owner].join(","), AUTH_SECRET: "synthetic-portal-test-key-for-mocked-email" }
+  for (const [key, value] of Object.entries(env)) {
+    const original = process.env[key]
+    t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original })
+    process.env[key] = value
+  }
+  t.after(() => write("users", users))
+  write("users", [...users, { id: "employee-full-access", email: owner, role: "Full Access", active: true }])
+  const employee = { email: owner, aliases: [staff.hr, renewalTestRecipient], fullName: "Employee", managerEmail: manager, startDate: "2025-12-15", isActive: true, renewalRequired: true }
+  const cycle = { id: "renewal-fixture", employeeEmail: owner, baseDate: employee.startDate, contractEnd: "2026-12-15", notice1: "2026-09-15", notice2: "2026-09-22", notice3: "2026-09-25", status: "scheduled" }
+  const preview = { id: "preview-employee-existing", cycleId: cycle.id, employeeName: employee.fullName }
+  write("contract-renewals", { employees: [employee], cycles: [cycle], tests: [preview] })
+  const before = messages.length
+  assert.equal(startRenewalTest(cycle.id), null)
+  assert.equal(await notifyRenewalOutcome(preview.id, employee.fullName, renewalTestRecipient, true), "failed")
+  assert.equal(messages.length, before)
+
+  // Retry an existing failure whose stored audience includes the employee.
+  saveNotification({ id: "old-delivery", cycleId: cycle.id, channel: "email", stage: "notice_3", status: "failed", to: owner, cc: [staff.hr] })
+  assert.equal((await retryRenewalDelivery("old-delivery")).status, "sent")
+  audience(messages.at(-1), [manager], [hr])
+  assert.equal(await runContractRenewalNotifications(), 0)
+  const third = readRenewalStore().notifications.find(n => n.id === "old-delivery")
+  saveNotification({ ...third, sentAt: "2026-12-07T08:00:00Z" })
+  await runRenewalHrFollowups()
+  for (const decision of ["renew", "not_renew"]) {
+    const decided = { ...cycle, id: decision, decision }
+    saveCycle(decided)
+    await runRenewalHrFollowups(undefined, decided.id)
+  }
+  const followups = messages.slice(before + 1)
+  assert.equal(followups.length, 5) // escalation and both outcomes with their HR deadline reminders
+  for (const message of followups) audience(message, [hr])
+  for (const id of ["hr", "employee-full-access"]) assert.deepEqual(serverNotificationStore.getForUser(id), [])
 })
 
 test("SLA, personal feedback, welcome and targeted announcements retain their delivery rules", async () => {
