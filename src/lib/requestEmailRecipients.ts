@@ -28,8 +28,7 @@ export function requestEmailRecipients(request: EngineRequest, event: RequestEma
 
   switch (event) {
     case "submission":
-      to.push(mailbox, ...activeTeamEmails(owner))
-      if (owner !== "finance") to.push(request.requesterEmail)
+      to.push(mailbox, ...activeTeamEmails(owner), request.requesterEmail)
       cc.push(...formCc, manager)
       break
     case "assignment":

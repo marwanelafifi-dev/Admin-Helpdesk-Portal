@@ -56,8 +56,7 @@ test("each portal addresses only the recipients for the event", () => {
     const box = { admin: help, finance: ap, hr }[fn]
     for (const module of services) {
       const record = request(module)
-      const main = [box, staff[fn]]
-      if (fn !== "finance") main.push(owner)
+      const main = [box, staff[fn], owner]
       audience(requestEmailRecipients(record, "submission"), main, [copy, manager])
       for (const event of ["decision", "status"]) audience(requestEmailRecipients(record, event), [box, owner, copy, manager])
       audience(requestEmailRecipients(record, "comment"), [owner, copy, manager])
