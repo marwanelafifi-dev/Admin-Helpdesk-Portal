@@ -490,6 +490,7 @@ export async function sendRequestUpdateEmail(params: {
   to: string[]
   cc?: string[]
   updateType: "status" | "comment" | "request_updated"
+  decisionSummary?: string
   requestId: string
   requestTitle: string
   module: string
@@ -577,6 +578,7 @@ export async function sendRequestUpdateEmail(params: {
         <div><span class="label">Request ID</span>${escapeHtml(params.requestId)}</div>
         <div><span class="label">Module</span>${escapeHtml(moduleLabel)}</div>
         <div><span class="label">Update</span>${escapeHtml(detail)}</div>
+        ${params.decisionSummary ? `<div><span class="label">Decision</span>${escapeHtml(params.decisionSummary)}</div>` : ""}
       </div>
       ${commentAttachmentNote}
       <a href="${actionUrl}" class="btn">Open request</a>
@@ -1805,9 +1807,15 @@ export async function sendInvoicePaymentApprovalEmail(params: {
       </tr>`
   }
 
-  const amountDisplay = typeof params.amount === "number"
-    ? `${params.amount.toLocaleString()} ${params.currency ?? ""}`.trim()
-    : "—"
+  const invoiceTotals: Record<string, number> = {}
+  for (const item of params.invoiceRows ?? []) {
+    if (typeof item.currency === "string" && Number.isFinite(item.amount)) {
+      invoiceTotals[item.currency] = (invoiceTotals[item.currency] ?? 0) + item.amount
+    }
+  }
+  const totals = Object.keys(invoiceTotals).length ? invoiceTotals : params.totalsByCurrency
+  const amountDisplay = Object.entries(totals ?? {}).map(([currency, amount]) => money(amount, currency)).join(" · ")
+    || (typeof params.amount === "number" ? money(params.amount, params.currency) : "—")
   const poDisplay = params.poNumbers && params.poNumbers.length > 0 ? params.poNumbers.join(", ") : undefined
 
   const detailsTable = `
@@ -1822,7 +1830,7 @@ export async function sendInvoicePaymentApprovalEmail(params: {
   const lineItemsTable = financeLineItemsTable(
     ["Supplier", "PO / contract", "Amount", "Method"],
     (params.invoiceRows ?? []).map((item) => [item.supplier || item.supplierName || "—", item.poNumber || item.otherDescription || "—", money(item.amount, item.currency), item.paymentMethod || "—"]),
-    params.totalsByCurrency,
+    totals,
   )
 
   const wrapper = (body: string) => `<!doctype html>

@@ -94,6 +94,12 @@ export function requiresManagerApproval(request: { module: string; payload?: unk
   return true
 }
 
+export function requestApproverLabel(request: { module: string; payload?: unknown }) {
+  if (request.module === "travel" || request.module === "finance_travel_reimbursement") return "Authorized Manager"
+  if (request.module === "finance_invoice_payment" && (request.payload as { poOrContract?: string })?.poOrContract === "po") return "Selected Approver"
+  return "Direct Manager"
+}
+
 /** True if `fn` is allowed to see requests from `moduleId`. Unregistered module ids are hidden from everyone by default. */
 export function isModuleVisibleToFunction(moduleId: string, fn: FunctionId): boolean {
   const entry = MODULE_REGISTRY[moduleId]

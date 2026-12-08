@@ -6,7 +6,7 @@ import { commentsStore } from "@/lib/commentsStore"
 import { AUTO_CC_EMAIL } from "@/services/engineService"
 import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
 import { auth } from "@/auth"
-import { requiresManagerApproval } from "@/lib/functionRegistry"
+import { requestApproverLabel, requiresManagerApproval } from "@/lib/functionRegistry"
 import { logApprovalAttempt } from "@/lib/approvalSecurity"
 import { hasRecordedApproval } from "@/lib/approvalRules"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
@@ -55,7 +55,7 @@ export async function GET(
   // Strict manager check — token must carry managerEmail and it must match
   // the request's current Direct Manager. No legacy fallback bypass.
   const currentManager = resolveRequestManagerEmail(request)
-  const approverLabel = request.module === "finance_invoice_payment" && (request.payload as any)?.poOrContract === "po" ? "selected approver" : "Direct Manager"
+  const approverLabel = requestApproverLabel(request)
   if (!verified.managerEmail || !currentManager || currentManager !== verified.managerEmail) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: verified.managerEmail, outcome: "denied", details: "Token manager does not match the request manager" })
     return htmlResponse({
@@ -105,7 +105,7 @@ export async function GET(
       status: "in_progress" as const,
       updatedAt: now,
       adminCc,
-      statusHistory: [...(current.statusHistory ?? []), { status: "in_progress" as const, changedBy: signedInEmail, changedAt: now, comment: approverLabel === "selected approver" ? "Approved by Selected Approver" : "Approved by Direct Manager" }],
+      statusHistory: [...(current.statusHistory ?? []), { status: "in_progress" as const, changedBy: signedInEmail, changedAt: now, comment: `Approved by ${approverLabel}` }],
     }
   })
   if (!updated) {

@@ -14,6 +14,7 @@ import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
 import { cn, fmtDate, fmtDateTime } from "@/lib/utils"
 import { hasPermission } from "@/lib/access"
+import { requiresManagerApproval, requestApproverLabel } from "@/lib/functionRegistry"
 import { createRequestUpdateNotifications, createAssignmentNotifications } from "@/lib/notificationStore"
 import { CommentsTab } from "@/components/request/CommentsTab"
 import { invalidateCommentCountCache } from "@/hooks/useCommentCounts"
@@ -234,10 +235,10 @@ export default function RequestDetailPage() {
 
       // Update in engineService
       await updateStatus(request.id, newStatus as any, currentUserId)
-      if ((request.module === "purchase" || request.module === "shipping") && newStatus === "awaiting_approval" && oldStatus !== newStatus) {
+      if (requiresManagerApproval(request) && newStatus === "awaiting_approval" && oldStatus !== newStatus) {
         setApprovalEmailStatus({
           type: "success",
-          message: "Approval email sent to the Direct Manager.",
+          message: `Approval email sent to the ${requestApproverLabel(request)}.`,
         })
       }
 
@@ -495,7 +496,7 @@ export default function RequestDetailPage() {
     }, 250)
   }
 
-  const getStatusesByModule = (module: string): string[] => {
+  const getStatusesByModule = (request: RequestDetail): string[] => {
     const moduleStatuses: Record<string, string[]> = {
       shipping:    ['new', 'awaiting_approval', 'in_progress', 'in_customs', 'delivered', 'cancelled'],
       hr:          ['new', 'in_progress', 'completed'],
@@ -505,10 +506,12 @@ export default function RequestDetailPage() {
       travel:      ['new', 'awaiting_approval', 'in_progress', 'completed', 'cancelled'],
       general:     ['new', 'in_progress', 'completed', 'cancelled'],
     }
-    return moduleStatuses[module] || ['new', 'in_progress', 'completed', 'cancelled']
+    return moduleStatuses[request.module] ?? (requiresManagerApproval(request)
+      ? ['new', 'awaiting_approval', 'in_progress', 'completed', 'cancelled']
+      : ['new', 'in_progress', 'completed', 'cancelled'])
   }
 
-  const STATUSES = request ? getStatusesByModule(request.module) : ['new', 'in_progress', 'completed', 'cancelled']
+  const STATUSES = request ? getStatusesByModule(request) : ['new', 'in_progress', 'completed', 'cancelled']
 
   useEffect(() => {
     const fetchRequest = async () => {
@@ -857,10 +860,10 @@ export default function RequestDetailPage() {
               </div>
             )}
 
-            {(request.module === "purchase" || request.module === "shipping" || request.module === "travel") && request.status === "awaiting_approval" && (
+            {requiresManagerApproval(request) && request.status === "awaiting_approval" && (
               <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <p className="text-sm font-medium text-amber-800">{request.module === "travel" ? "Authorized Manager" : "Direct Manager"} approval is required</p>
+                  <p className="text-sm font-medium text-amber-800">{requestApproverLabel(request)} approval is required</p>
                   {approvalEmailStatus.message && (
                     <p className={cn(
                       "mt-1 text-xs",

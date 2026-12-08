@@ -182,3 +182,84 @@ test("an open Finance SLA reminder waits for a dedicated sender and retries on a
     write("email-config", config)
   }
 })
+
+test("Finance approval emails and signed decisions follow each form's approval rules", async () => {
+  const authPath = path.join(dir, "approval-session.cjs")
+  fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
+  const fixture = require(authPath)
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const route = name => routes("@/app/api/requests/[id]/" + name + "/route")
+  const dispatch = route("send-approval-email").POST
+  const approve = route("approve").GET
+  const reject = route("reject")
+  const { requestStore } = routes("@/lib/requestStore")
+  const previousSecret = process.env.AUTH_SECRET
+  process.env.AUTH_SECRET = "approval-test-fixture-secret-at-least-32-characters"
+  const save = (module, payload, status = "awaiting_approval") => requestStore.create({
+    ...request(module), payload: { ccEmails: [copy, help, hr], ...payload },
+    requesterId: "requester", createdAt: new Date().toISOString(), status, statusHistory: [],
+  })
+  const context = id => ({ params: Promise.resolve({ id }) })
+  const send = id => dispatch(new Request("https://example.test/api/requests/" + id + "/send-approval-email", { method: "POST" }), context(id))
+  const signIn = email => { fixture.session = { user: { id: email, email, role: email === staff.finance ? roles.finance : "Employee", permissions: ["read"] } } }
+  const invoiceRows = [{ supplier: "Fixture A", amount: 10, currency: "USD" }, { supplier: "Fixture B", amount: 20, currency: "EUR" }]
+  const cases = [
+    ["finance_reimbursement", { poOption: "no_po", directManagerEmail: manager }, manager, "approve"],
+    ["finance_travel_reimbursement", { authorizedManager: manager }, manager, "reject"],
+    ["finance_invoice_payment", { poOrContract: "contract", directManagerEmail: manager, invoiceRows }, manager, "approve"],
+    ["finance_invoice_payment", { poOrContract: "other", directManagerEmail: manager }, manager, "reject"],
+    ["finance_invoice_payment", { poOrContract: "po", approverEmail: copy, directManagerEmail: manager }, copy, "approve"],
+  ]
+  try {
+    for (const [module, payload, recipient, decision] of cases) {
+      const record = save(module, payload)
+      signIn(staff.finance)
+      const before = messages.length
+      assert.equal((await send(record.id)).status, 200)
+      const [action, information] = messages.slice(before)
+      assert.equal(messages.length, before + 2)
+      audience(action, [recipient])
+      audience(information, [ap, owner, ...(recipient === copy ? [] : [copy])])
+      assert.equal(action.smtpUser, financeSender)
+      assert.equal(information.smtpUser, financeSender)
+      if (payload.invoiceRows) {
+        assert.match(action.html, /10\.00 USD/)
+        assert.match(action.html, /20\.00 EUR/)
+      }
+      assert.ok(!information.html.includes("?token="))
+      const url = new URL(action.html.match(new RegExp('href="([^"]*/' + decision + '\\?token=[^"]+)"'))[1])
+      url.searchParams.set("fresh", "1")
+      const ctx = context(record.id)
+      const open = decision === "approve" ? approve : reject.GET
+      signIn(owner)
+      assert.equal((await open(new Request(url), ctx)).status, 403)
+      signIn(recipient)
+      assert.equal((await open(new Request(url), ctx)).status, 200)
+      if (decision === "reject") {
+        const post = reason => reject.POST(new Request(url, {
+          method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: url.searchParams.get("token"), reason }),
+        }), ctx)
+        assert.equal((await post("")).status, 400)
+        assert.equal((await post("Needs correction")).status, 200)
+        assert.ok(messages.at(-1).html.includes("Needs correction"))
+      }
+      const saved = requestStore.get(record.id)
+      assert.equal(saved.status, decision === "approve" ? "in_progress" : "cancelled")
+      assert.equal(saved.statusHistory.at(-1).changedBy, recipient)
+      assert.equal(messages.length, before + 3)
+      audience(messages.at(-1), [...new Set([ap, owner, copy, recipient])])
+      assert.equal(messages.at(-1).smtpUser, financeSender)
+      signIn(staff.finance)
+      assert.equal((await send(record.id)).status, 409)
+    }
+    const before = messages.length
+    assert.equal((await send(save("finance_reimbursement", { poOption: "has_po" }).id)).status, 400)
+    assert.equal((await send(save("finance_invoice_payment", { poOrContract: "po" }).id)).status, 400)
+    assert.equal((await send(save("finance_travel_reimbursement", { authorizedManager: manager }, "new").id)).status, 409)
+    assert.equal(messages.length, before)
+  } finally {
+    if (previousSecret === undefined) delete process.env.AUTH_SECRET
+    else process.env.AUTH_SECRET = previousSecret
+  }
+})

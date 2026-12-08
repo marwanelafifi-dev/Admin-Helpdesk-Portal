@@ -13,7 +13,7 @@ export function resolveRequestManagerEmail(request: EngineRequest): string | und
   }
 
   // Shipping uses approvers.directManager.{name,email}
-  const shippingMgrEmail = payload?.approvers?.directManager?.email
+  const shippingMgrEmail = request.module === "shipping" && payload?.approvers?.directManager?.email
   if (typeof shippingMgrEmail === "string" && shippingMgrEmail.trim()) {
     return shippingMgrEmail.trim().toLowerCase()
   }
@@ -52,7 +52,7 @@ export function resolveRequestManagerName(request: EngineRequest): string | unde
   }
 
   // Shipping — name stored directly
-  const shippingMgrName = payload?.approvers?.directManager?.name
+  const shippingMgrName = request.module === "shipping" && payload?.approvers?.directManager?.name
   if (typeof shippingMgrName === "string" && shippingMgrName.trim()) return shippingMgrName.trim()
 
   // Travel uses authorizedManager; Purchase/HR use directManager

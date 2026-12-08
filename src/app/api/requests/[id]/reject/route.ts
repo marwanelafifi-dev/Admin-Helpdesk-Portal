@@ -4,7 +4,7 @@ import { requestStore } from "@/lib/requestStore"
 import { resolveRequestManagerEmail, resolveRequestManagerName, notifyDecision } from "@/lib/approvalNotify"
 import { commentsStore } from "@/lib/commentsStore"
 import { auth } from "@/auth"
-import { requiresManagerApproval } from "@/lib/functionRegistry"
+import { requestApproverLabel, requiresManagerApproval } from "@/lib/functionRegistry"
 import { logApprovalAttempt } from "@/lib/approvalSecurity"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
 
@@ -48,7 +48,7 @@ export async function GET(
 
   // Strict manager check — no legacy bypass
   const currentManager = resolveRequestManagerEmail(request)
-  const approverLabel = request.module === "finance_invoice_payment" && (request.payload as any)?.poOrContract === "po" ? "selected approver" : "Direct Manager"
+  const approverLabel = requestApproverLabel(request)
   if (!verified.managerEmail || !currentManager || currentManager !== verified.managerEmail) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: verified.managerEmail, outcome: "denied", details: "Token manager does not match the request manager" })
     return htmlResponse({
@@ -76,7 +76,7 @@ export async function GET(
     return htmlResponse({ title: "Not authorized", body: `<p>Sign in as the assigned ${approverLabel} to reject this request.</p>`, accent: "red" }, 403)
   }
 
-  if (!AWAITING_STATUSES.includes(request.status)) {
+  if (request.status !== "awaiting_approval") {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: `Request already processed (current status: ${request.status})` })
     return htmlResponse({
       title: "Already processed",
@@ -165,7 +165,7 @@ export async function POST(
   }
 
   const currentManager = resolveRequestManagerEmail(request)
-  const approverLabel = request.module === "finance_invoice_payment" && (request.payload as any)?.poOrContract === "po" ? "selected approver" : "Direct Manager"
+  const approverLabel = requestApproverLabel(request)
   if (!verified.managerEmail || !currentManager || currentManager !== verified.managerEmail) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: verified.managerEmail, outcome: "denied", details: "Token manager does not match the request manager" })
     return htmlResponse({
@@ -186,7 +186,7 @@ export async function POST(
     return htmlResponse({ title: "Not authorized", body: `<p>Sign in as the assigned ${approverLabel} to reject this request.</p>`, accent: "red" }, 403)
   }
 
-  if (!AWAITING_STATUSES.includes(request.status)) {
+  if (request.status !== "awaiting_approval") {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: `Request already processed (current status: ${request.status})` })
     return htmlResponse({
       title: "Already processed",
@@ -202,7 +202,7 @@ export async function POST(
     ...current,
     status: "cancelled" as const,
     updatedAt: now,
-    statusHistory: [...(current.statusHistory ?? []), { status: "cancelled" as const, changedBy: verified.managerEmail, changedAt: now, comment: `Rejected by Direct Manager: ${reason}` }],
+    statusHistory: [...(current.statusHistory ?? []), { status: "cancelled" as const, changedBy: signedInEmail, changedAt: now, comment: `Rejected by ${approverLabel}: ${reason}` }],
   }))
   if (!updated) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: "Concurrent decision already recorded" })

@@ -3,7 +3,9 @@ import { canAccessRequest } from "@/lib/requestAccess"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { signApprovalToken } from "@/lib/approvalToken"
-import { sendPurchaseApprovalEmail, sendShippingApprovalEmail, sendTravelApprovalEmail } from "@/lib/emailService"
+import { sendPurchaseApprovalEmail, sendShippingApprovalEmail, sendTravelApprovalEmail, sendReimbursementApprovalEmail, sendTravelReimbursementApprovalEmail, sendInvoicePaymentApprovalEmail } from "@/lib/emailService"
+import { requiresManagerApproval } from "@/lib/functionRegistry"
+import { hasRecordedApproval } from "@/lib/approvalRules"
 import { resolveRequestManagerEmail, resolveRequestManagerName } from "@/lib/requestManager"
 import { requestEmailRecipients } from "@/lib/requestEmailRecipients"
 
@@ -13,8 +15,7 @@ export const runtime = "nodejs"
  * POST /api/requests/:id/send-approval-email
  *
  * Sends the Approval email to the request's Direct Manager with signed
- * Approve/Reject buttons. Called when a Purchase or Shipping request
- * transitions to "Awaiting Approval" status.
+ * Approve/Reject buttons when an eligible request is awaiting approval.
  *
  * Server-side so we can:
  *   - resolve the manager's email via the shared company-data.json
@@ -32,20 +33,20 @@ export async function POST(
   }
 
   const { id } = await params
-  const request = requestStore.getAll().find((r) => r.id === id)
+  const request = requestStore.get(id)
   if (!request) {
     return NextResponse.json({ error: "Request not found" }, { status: 404 })
   }
   if (!canAccessRequest(session.user, id)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
-  if (!["purchase", "shipping", "travel"].includes(request.module)) {
-    return NextResponse.json({ error: "Only Purchase, Shipping, and Travel requests use this flow" }, { status: 400 })
+  if (!requiresManagerApproval(request)) {
+    return NextResponse.json({ error: "This request does not require approval." }, { status: 400 })
+  }
+  if (request.status !== "awaiting_approval" || hasRecordedApproval(request)) {
+    return NextResponse.json({ error: "This request is not awaiting an approval decision." }, { status: 409 })
   }
 
   const payload = (request.payload ?? {}) as Record<string, any>
-  const managerName = resolveRequestManagerName(request) ?? ""
-  if (!managerName) {
-    return NextResponse.json({ error: "No Direct Manager set on the request" }, { status: 400 })
-  }
+  const managerName = resolveRequestManagerName(request)
 
   // Resolve manager email from the shared company-data.json. Accepts
   // both legacy string entries and the newer { name, email } shape.
@@ -53,7 +54,7 @@ export async function POST(
 
   if (!managerEmail) {
     return NextResponse.json(
-      { error: `No email on file for manager "${managerName}". Add one in Admin → Company Data → Managers.` },
+      { error: managerName ? `No email on file for "${managerName}". Check the approver in Company Data.` : "Select an approver with an email address." },
       { status: 400 }
     )
   }
@@ -75,7 +76,26 @@ export async function POST(
   const rejectUrl  = `${baseUrl}/api/requests/${encodeURIComponent(id)}/reject?token=${rejectToken}`
 
   try {
-    if (request.module === "purchase") {
+    if (request.module.startsWith("finance_")) {
+      const common = {
+        to: to[0], cc, managerName, requestId: id, requestTitle: request.title,
+        requesterName: request.requesterName, requesterEmail: request.requesterEmail,
+        amount: payload.amount, currency: payload.currency, approveUrl, rejectUrl,
+      }
+      if (request.module === "finance_invoice_payment") {
+        await sendInvoicePaymentApprovalEmail({
+          ...common, supplier: payload.supplier, poNumbers: payload.poNumbers,
+          invoiceRows: payload.invoiceRows, paymentMethod: payload.paymentMethod,
+          totalsByCurrency: payload.totalsByCurrency,
+        })
+      } else {
+        const send = request.module === "finance_reimbursement" ? sendReimbursementApprovalEmail : sendTravelReimbursementApprovalEmail
+        await send({
+          ...common, costCenter: payload.costCenter, expenseRows: payload.expenseRows,
+          totalsByCurrency: payload.refundTotalsByCurrency ?? payload.totalsByCurrency,
+        })
+      }
+    } else if (request.module === "purchase") {
       await sendPurchaseApprovalEmail({
         to: to[0],
         cc,
