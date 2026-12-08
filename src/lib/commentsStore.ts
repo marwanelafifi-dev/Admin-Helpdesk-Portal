@@ -38,13 +38,9 @@ function readFromDisk(): CommentsData {
 }
 
 function writeToDisk(data: CommentsData) {
-  try {
-    const dir = path.dirname(STORE_PATH)
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2), "utf-8")
-  } catch (err) {
-    console.error("[CommentsStore] Failed to persist comments:", err)
-  }
+  const dir = path.dirname(STORE_PATH)
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2), "utf-8")
 }
 
 class CommentsStoreManager {
@@ -60,10 +56,9 @@ class CommentsStoreManager {
   }
 
   addComment(requestId: string, comment: StoredComment): StoredComment {
-    if (!this.store[requestId]) this.store[requestId] = []
-    // Prepend (newest first)
-    this.store[requestId].unshift(comment)
-    writeToDisk(this.store)
+    const next = { ...this.store, [requestId]: [comment, ...this.getComments(requestId)] }
+    writeToDisk(next)
+    this.store = next
     console.log(`[CommentsStore] addComment(${requestId}): now has ${this.store[requestId].length} comments`)
     return comment
   }

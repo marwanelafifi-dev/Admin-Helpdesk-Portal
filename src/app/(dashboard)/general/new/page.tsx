@@ -14,7 +14,6 @@ import { Label } from "@/components/ui/label"
 import { Card, CardContent } from "@/components/ui/card"
 import { Upload, X, Inbox, Mail, FileText } from "lucide-react"
 import { submitRequest, getRequests, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
-import { createRequestUpdateNotifications, createNewRequestNotifications } from "@/lib/notificationStore"
 import { CcEmailsField } from "@/components/ui/CcEmailsField"
 import { filesToAttachments } from "@/lib/attachments"
 import { cn } from "@/lib/utils"
@@ -225,15 +224,6 @@ export default function NewGeneralRequestPage({
       }
     }
 
-    createNewRequestNotifications({
-      requestId: saved.id,
-      requestTitle: saved.title,
-      module: moduleId,
-      requesterId: userId,
-      requesterName: userName,
-      requesterEmail: userEmail,
-      ccEmails: requestCcEmails,
-    })
 
     router.push(basePath)
   }

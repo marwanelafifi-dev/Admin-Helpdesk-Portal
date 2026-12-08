@@ -383,3 +383,119 @@ test("Finance approval emails and signed decisions follow each form's approval r
     else process.env.AUTH_SECRET = previousSecret
   }
 })
+
+test("saved request events dispatch once with a server actor and only their own attachments", async () => {
+  const authPath = path.join(dir, "request-events-session.cjs")
+  fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
+  const auth = require(authPath)
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const save = body => routes("@/app/api/requests/route").POST(new Request("https://example.test/api/requests", {
+    method: "POST", body: JSON.stringify(body),
+  }))
+  const signIn = (id, email, role, permissions) => {
+    auth.session = { user: { id, email, role, permissions, name: "Saved actor " + id } }
+  }
+  signIn("requester", owner, "Requester", ["read_own"])
+  const initial = { ...request("hr_general"), assignedToEmail: null, id: "PENDING-events", clientRequestId: "event-submission",
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), statusHistory: [], commentHistory: [] }
+  const start = messages.length
+  const response = await save({ operation: "create", request: initial })
+  assert.equal(response.status, 200)
+  const { request: created } = await response.json()
+  assert.equal(messages.length, start + 1)
+  assert.match(messages.at(-1).html, /Saved actor requester/)
+  await save({ operation: "create", request: initial })
+  assert.equal(messages.length, start + 1)
+  const changed = { ...created, status: "in_progress", assignedToId: "hr", updatedAt: "2032-01-01T10:00:00Z", statusHistory: [] }
+  assert.equal((await save({ request: changed })).status, 403)
+  assert.equal((await save({ request: { ...changed, status: "invalid-fixture-state" } })).status, 400)
+  assert.equal(routes("@/app/api/notifications/email/route").POST().status, 410)
+  assert.equal(messages.length, start + 1)
+  signIn("operator", "operator@example.test", "Full Access", ["*"])
+  const updated = await save({ request: changed })
+  assert.equal(updated.status, 200)
+  assert.equal(messages.length, start + 3)
+  for (const m of messages.slice(-2)) assert.match(m.html, /Saved actor operator/)
+  assert.equal((await save({ request: changed })).status, 200)
+  assert.equal(messages.length, start + 3)
+  const previous = { id: "older", authorId: "operator", content: "Other comment", createdAt: created.createdAt,
+    attachments: [{ id: "other", name: "other.txt", url: "data:text/plain;base64,dHdv", sizeBytes: 3 }] }
+  routes("@/lib/commentsStore").commentsStore.addComment(created.id, previous)
+  const comment = async () => {
+    const data = new FormData()
+    for (const [k, v] of Object.entries({ requestId: created.id, authorId: "operator", authorName: "Untrusted display name",
+      submissionId: "db2cda90-c0e3-43f5-a97f-c4cda8ea9ff2", content: "Saved comment text" })) data.append(k, v)
+    data.append("files", new Blob(["one"], { type: "text/plain" }), "one.txt")
+    return routes("@/app/api/requests/comments/route").POST(new Request("https://example.test/api/requests/comments", { method: "POST", body: data }))
+  }
+  assert.equal((await comment()).status, 201)
+  const message = messages.at(-1)
+  assert.match(message.html, /Saved comment text/)
+  assert.match(message.html, /Saved actor operator/)
+  assert.ok(!message.html.includes("Untrusted display name"))
+  assert.deepEqual(message.attachments.filter(a => !a.cid).map(a => a.filename), ["one.txt"])
+  assert.equal((await comment()).status, 200)
+  assert.equal(messages.length, start + 4)
+})
+
+test("completing a linked HR letter records one ready comment and routes it through Travel", async () => {
+  const authPath = path.join(dir, "request-events-session.cjs")
+  require(authPath).session = { user: { id: "hr", email: staff.hr, name: "HR operator", role: roles.hr, permissions: ["read", "update_status"] } }
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const { requestStore } = routes("@/lib/requestStore")
+  const { commentsStore } = routes("@/lib/commentsStore")
+  const timestamp = new Date().toISOString()
+  const create = (module, letter) => requestStore.create({ ...request(module, letter), requesterId: "requester",
+    createdAt: timestamp, statusHistory: [], commentHistory: [] })
+  const parent = create("travel", true)
+  const letter = create("hr_travel_letter")
+  requestStore.upsert({ ...parent, payload: { ...parent.payload, linkedHrLetterRequestId: letter.id } })
+  const completed = { ...letter, status: "completed", updatedAt: "2032-01-01T10:00:00Z",
+    payload: { ...letter.payload, linkedTravelRequestId: parent.id } }
+  const save = () => routes("@/app/api/requests/route").POST(new Request("https://example.test/api/requests", {
+    method: "POST", body: JSON.stringify({ request: completed }),
+  }))
+  const start = messages.length
+  assert.equal((await save()).status, 200)
+  assert.equal((await save()).status, 200)
+  const ready = messages.slice(start).filter(m => m.headers?.["X-ARP-Request-ID"] === parent.id)
+  assert.equal(ready.length, 1)
+  assert.match(ready[0].html, /HR Letter is ready/)
+  assert.equal(ready[0].smtpUser, help)
+  audience(ready[0], [owner, manager, copy], [hr, staff.hr])
+  assert.equal(commentsStore.getComments(parent.id).filter(c => c.content.startsWith("HR Letter is ready")).length, 1)
+})
+
+test("every portal configuration test uses the saved live transport and tester address", async t => {
+  const authPath = path.join(dir, "test-mail-session.cjs")
+  fs.writeFileSync(authPath, "exports.auth = async () => ({user:{role:'Full Access',permissions:['*'],email:'tester@example.test'}})")
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const testMail = body => routes("@/app/api/notifications/test-email/route").POST({ json: async () => body })
+  const { sendPortalTestEmail, sendRequestUpdateEmail } = routes("@/lib/emailService")
+  const { validateEmailConfig } = routes("@/lib/emailConfig")
+  const config = JSON.parse(fs.readFileSync("data/email-config.json", "utf8"))
+  t.after(() => write("email-config", config))
+  for (const [portal, module] of Object.entries({ admin: "general", hr: "hr_general", finance: "finance_reimbursement" })) {
+    for (const method of ["gmail_app_password", "smtp_relay", "gmail_oauth2", "ses"]) {
+      const values = { ...config.accounts[portal].values, oauth2_client_id: "id", oauth2_client_secret: "secret",
+        oauth2_refresh_token: "fixture", aws_access_key: "key", aws_secret_key: "fixture", aws_region: "eu-west-1" }
+      write("email-config", { accounts: { ...config.accounts, [portal]: { method, values } } })
+      assert.equal((await testMail({ functionId: portal, to: copy })).status, 200)
+      const testMessage = messages.at(-1)
+      audience(testMessage, ["tester@example.test"])
+      await sendRequestUpdateEmail({ to: [owner], updateType: "status", requestId: "saved", requestTitle: "Fixture", module })
+      const live = messages.at(-1)
+      assert.equal(testMessage.from, live.from)
+      assert.equal(testMessage.smtpUser, live.smtpUser)
+    }
+    for (const method of ["sendgrid", "brevo"]) {
+      const retired = { method, values: { smtp_user: config.accounts[portal].values.smtp_user } }
+      assert.ok(validateEmailConfig(portal, retired))
+      write("email-config", { accounts: { ...config.accounts, [portal]: retired } })
+      const before = messages.length
+      assert.equal((await testMail({ functionId: portal })).status, 502)
+      await assert.rejects(sendPortalTestEmail(portal, owner))
+      assert.equal(messages.length, before)
+    }
+  }
+})

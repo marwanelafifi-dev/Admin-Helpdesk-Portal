@@ -12,7 +12,6 @@ import {
 } from "./reimbursement.schema"
 import { INVOICE_PAYMENT_CURRENCIES } from "./invoicePayment.schema"
 import { submitRequest, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -236,16 +235,6 @@ export function ReimbursementForm({ onCancel, editingRequest, isEditing }: { onC
           }
         }
 
-        createNewRequestNotifications({
-          requestId: newReq.id,
-          requestTitle: newReq.title,
-          module: "finance_reimbursement",
-          requesterId: newReq.requesterId,
-          requesterName: newReq.requesterName,
-          requesterEmail: newReq.requesterEmail,
-          ccEmails: data.ccEmails,
-          managerEmail: managerEmail,
-        })
       }
       redirectTo = "/departments/finance/reimbursement"
     } catch (error) {

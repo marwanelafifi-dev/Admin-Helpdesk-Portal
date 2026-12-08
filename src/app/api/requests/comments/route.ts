@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
+import { notifySavedComment } from "@/lib/requestEventEmail"
+import { publicBaseUrl } from "@/lib/publicBaseUrl"
+import { requestStore } from "@/lib/requestStore"
 import { commentsStore } from '@/lib/commentsStore'
 import { canAccessRequest } from '@/lib/requestAccess'
 import { findUserByEmail, findUserById } from '@/lib/userStore'
@@ -100,8 +103,6 @@ export async function POST(req: NextRequest) {
     const requestId = (formData.get('requestId') as string)?.trim()
     const content = (formData.get('content') as string)?.trim() ?? ''
     const authorId = (formData.get('authorId') as string)?.trim()
-    const authorName = (formData.get('authorName') as string)?.trim()
-    const authorEmail = (formData.get('authorEmail') as string)?.trim()
     const files = formData.getAll('files') as File[]
 
     const hasContent = content.length > 0
@@ -111,7 +112,6 @@ export async function POST(req: NextRequest) {
       requestId,
       contentLength: content.length,
       authorId,
-      authorName,
       filesCount: files.length,
     })
 
@@ -131,7 +131,11 @@ export async function POST(req: NextRequest) {
     }
 
     // Create comment ID
-    const commentId = `CMT-${Date.now()}`
+    const submissionId = formData.get("submissionId")
+    if (submissionId !== null && (typeof submissionId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(submissionId))) {
+      return NextResponse.json({ error: "Invalid comment submission ID" }, { status: 400 })
+    }
+    const commentId = "CMT-" + (submissionId || crypto.randomUUID())
 
     // Process file attachments
     const attachments = []
@@ -156,15 +160,23 @@ export async function POST(req: NextRequest) {
       authorId,
       author: {
         id: session.user.id,
-        name: session.user.name || authorName || 'User',
-        email: session.user.email || authorEmail || 'user@si-ware.com',
+        name: session.user.name || session.user.email || 'User',
+        email: session.user.email || '',
       },
       attachments: attachments.length > 0 ? attachments : undefined,
       createdAt: new Date().toISOString(),
     }
 
     // Store comment
-    commentsStore.addComment(requestId, comment)
+    const request = requestStore.get(requestId)
+    if (!request) return NextResponse.json({ error: "Request not found" }, { status: 404 })
+    const prior = commentsStore.getComments(requestId).find(item => item.id === commentId)
+    if (prior) {
+      if (prior.authorId !== session.user.id) return NextResponse.json({ error: "Comment ID already used" }, { status: 409 })
+      return NextResponse.json({ data: withAuthorPicture(prior) })
+    }
+    const saved = commentsStore.addComment(requestId, comment)
+    await notifySavedComment(request, saved, publicBaseUrl(req).origin)
 
     return NextResponse.json({ data: withAuthorPicture(comment) }, { status: 201 })
   } catch (error) {

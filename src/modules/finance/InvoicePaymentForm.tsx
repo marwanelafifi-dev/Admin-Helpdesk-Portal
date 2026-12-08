@@ -12,7 +12,6 @@ import {
   InvoicePaymentPayloadSchema,
 } from "./invoicePayment.schema"
 import { submitRequest, updateRequest, updateStatus, pushToServer, type EngineRequest } from "@/services/engineService"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -223,16 +222,6 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
           if (!updated || !await pushToServer(updated)) throw new Error("Could not save the invoice attachment.")
         }
 
-        createNewRequestNotifications({
-          requestId: newReq.id,
-          requestTitle: newReq.title,
-          module: "finance_invoice_payment",
-          requesterId: newReq.requesterId,
-          requesterName: newReq.requesterName,
-          requesterEmail: newReq.requesterEmail,
-          ccEmails: data.ccEmails,
-          managerEmail: directManagerEmail,
-        })
 
         if (data.poOrContract === "po" && approverEmail) {
           await updateStatus(newReq.id, "awaiting_approval", session?.user?.id || "USR-001")

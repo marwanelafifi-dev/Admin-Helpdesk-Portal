@@ -81,6 +81,7 @@ export const commentsAPI = {
   create: async (requestId: string, content: string, authorId: string, authorName: string, authorEmail: string, files?: File[]) => {
     const formData = new FormData()
     formData.append('requestId', requestId)
+    if (typeof crypto.randomUUID === 'function') formData.append('submissionId', crypto.randomUUID())
     formData.append('content', content)
     formData.append('authorId', authorId)
     formData.append('authorName', authorName)

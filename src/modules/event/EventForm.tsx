@@ -8,7 +8,6 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import { EventPayloadSchema, FLOOR_NUMBERS } from "./event.schema"
 import { submitRequest, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 import { filesToAttachments } from "@/lib/attachments"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -119,15 +118,6 @@ export function EventForm({ onCancel, editingRequest, isEditing }: { onCancel?: 
           }
         }
 
-        createNewRequestNotifications({
-          requestId: newReq.id,
-          requestTitle: newReq.title,
-          module: "event",
-          requesterId: newReq.requesterId,
-          requesterName: newReq.requesterName,
-          requesterEmail: newReq.requesterEmail,
-          ccEmails: data.ccEmails,
-        })
       }
       redirectTo = "/event"
     } catch (error) {

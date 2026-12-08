@@ -931,7 +931,7 @@ export default function AdminSettingsPage() {
           <div className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-4 py-4">
             <div>
               <p className="text-sm font-semibold text-gray-800">Email & Notification Configuration</p>
-              <p className="text-xs text-gray-500 mt-0.5">Configure SMTP, Gmail, SendGrid, or Brevo for outgoing emails</p>
+              <p className="text-xs text-gray-500 mt-0.5">Configure the outgoing mail account for each portal</p>
             </div>
             <Button onClick={() => router.push("/admin/notifications")} className="bg-amber-600 hover:bg-amber-700 text-white shrink-0 ml-4" size="sm">
               <ExternalLink className="h-3.5 w-3.5 mr-1.5" />Configure

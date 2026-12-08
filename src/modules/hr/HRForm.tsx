@@ -15,7 +15,6 @@ import {
   OffboardingPayloadSchema,
 } from "./hr.schema"
 import { submitRequest, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -28,7 +27,7 @@ import { SearchableSelect } from "@/components/ui/SearchableSelect"
 import { AlertCircle, UserPlus, UserMinus, User, Building2, Calendar, ClipboardList, Upload, X, FileText } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { CcEmailsField } from "@/components/ui/CcEmailsField"
-import { getList, getManagerEmail } from "@/lib/companyDataStore"
+import { getList } from "@/lib/companyDataStore"
 import { filesToAttachments } from "@/lib/attachments"
 
 const BRAND = "#0F766E" // teal-700
@@ -135,16 +134,6 @@ function OnboardingFormFields({ onCancel, editingRequest, isEditing }: { onCance
           }
         }
 
-        createNewRequestNotifications({
-          requestId: newReq.id,
-          requestTitle: newReq.title,
-          module: "hr",
-          requesterId: newReq.requesterId,
-          requesterName: newReq.requesterName,
-          requesterEmail: newReq.requesterEmail,
-          ccEmails: data.ccEmails,
-          managerEmail: data.directManager ? getManagerEmail(data.directManager) : undefined,
-        })
       }
       redirectTo = "/hr"
     } catch (error) {
@@ -513,16 +502,6 @@ function OffboardingFormFields({ onCancel, editingRequest, isEditing }: { onCanc
           }
         }
 
-        createNewRequestNotifications({
-          requestId: newReq.id,
-          requestTitle: newReq.title,
-          module: "hr",
-          requesterId: newReq.requesterId,
-          requesterName: newReq.requesterName,
-          requesterEmail: newReq.requesterEmail,
-          ccEmails: data.ccEmails,
-          managerEmail: data.directManager ? getManagerEmail(data.directManager) : undefined,
-        })
       }
       redirectTo = "/hr"
     } catch (error) {

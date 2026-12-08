@@ -13,7 +13,6 @@ import {
   MaintenancePayloadSchema,
 } from "./maintenance.schema"
 import { submitRequest, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 import { filesToAttachments } from "@/lib/attachments"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -117,15 +116,6 @@ export function MaintenanceForm({ onCancel, editingRequest, isEditing }: { onCan
           }
         }
 
-        createNewRequestNotifications({
-          requestId: newReq.id,
-          requestTitle: newReq.title,
-          module: "maintenance",
-          requesterId: newReq.requesterId,
-          requesterName: newReq.requesterName,
-          requesterEmail: newReq.requesterEmail,
-          ccEmails: data.ccEmails,
-        })
       }
       redirectTo = "/maintenance"
     } catch (error) {

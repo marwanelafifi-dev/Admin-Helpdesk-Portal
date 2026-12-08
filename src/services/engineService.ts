@@ -82,7 +82,8 @@ export interface EngineRequest<T = Record<string, unknown>> {
   adminCc: string[]
   /** Attribution for recipients added from the Comments tab. */
   commentCcRecipients?: CommentCcRecipient[]
-  /** Currently assigned Administration Team member, if any. */
+  lastAssignment?: { actorId: string; actorName: string; at: string; assigneeId: string | null; autoAssignedAtRevision?: string }
+  /** Currently assigned team member, if any. */
   assignedToId?: string | null
   assignedToName?: string | null
   assignedToEmail?: string | null
@@ -862,8 +863,7 @@ export function getAllCcEmails(request: EngineRequest): string[] {
       if (resolved) managerEmail.push(resolved)
     } catch {
       // server-side fallback — companyDataStore relies on localStorage
-      // which doesn't exist on the server. The /api/notifications/email
-      // route can resolve via a server-side store if needed in future.
+      // which doesn't exist on the server. Request emails resolve the manager from the server directory.
     }
   }
 

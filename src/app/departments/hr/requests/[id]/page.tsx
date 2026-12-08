@@ -197,18 +197,6 @@ function HrTravelLetterDetail({ id }: { id: string }) {
         ? getAuthorizedManagerEmail(payload.directManagerName)
         : undefined;
 
-      try {
-        await commentsAPI.create(
-          travelId,
-          'HR Letter is ready. Please contact the People Team to collect your business trip letter.',
-          actionUserId,
-          actionUserName,
-          actionUserEmail || 'human.resources@si-ware.com',
-        );
-      } catch {
-        // Best-effort — the request is already marked completed either way.
-      }
-
       createRequestUpdateNotifications({
         requestId: travelId,
         requestTitle: travelRequest?.title || request.title.replace(/^HR Letter - /, ''),

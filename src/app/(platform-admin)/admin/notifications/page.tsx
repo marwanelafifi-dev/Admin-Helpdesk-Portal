@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils"
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
-type Method = "gmail_app_password" | "gmail_oauth2" | "smtp_relay" | "sendgrid" | "brevo" | "ses"
+type Method = "gmail_app_password" | "gmail_oauth2" | "smtp_relay" | "ses"
 
 interface MethodDef {
   id: Method
@@ -42,7 +42,6 @@ interface Config {
   values: Record<string, string>
 }
 
-const CONFIG_KEY = "arp_notification_config"
 
 // ── Method Definitions ─────────────────────────────────────────────────────────
 
@@ -113,48 +112,6 @@ const METHODS: MethodDef[] = [
       "Add a rule: Allow only registered Workspace users, require TLS",
       "Save the rule — relay is now enabled for si-ware.com",
       "Use smtp-relay.gmail.com on port 587 with your Workspace credentials",
-    ],
-  },
-  {
-    id: "sendgrid",
-    label: "SendGrid",
-    icon: Zap,
-    badge: "Free 100/day",
-    badgeColor: "bg-sky-100 text-sky-700",
-    description: "HTTP-based email delivery. Not affected by corporate firewall SMTP blocks. Free tier: 100 emails/day.",
-    difficulty: "Easy",
-    fields: [
-      { key: "api_key", label: "SendGrid API Key", type: "password", placeholder: "SG.xxxxxxxxxxxxxxxxxxxxxxxx", hint: "Create at app.sendgrid.com → Settings → API Keys" },
-      { key: "smtp_from_name", label: "Sender Name", type: "text", placeholder: "Si-Ware Admin Helpdesk" },
-      { key: "smtp_user", label: "Verified Sender Email", type: "email", placeholder: "adminhelpdesk@si-ware.com", hint: "Must be verified in SendGrid → Sender Authentication" },
-    ],
-    guide: [
-      "Create a free account at sendgrid.com",
-      "Go to Settings → Sender Authentication → verify your email/domain",
-      "Go to Settings → API Keys → Create API Key (Full Access)",
-      "Copy the API key and paste it above",
-      "The system will use SendGrid's HTTP API (not SMTP) — no firewall issues",
-    ],
-  },
-  {
-    id: "brevo",
-    label: "Brevo (Sendinblue)",
-    icon: Send,
-    badge: "Free 300/day",
-    badgeColor: "bg-orange-100 text-orange-700",
-    description: "HTTP-based email delivery via Brevo API. Free tier: 300 emails/day. Not affected by SMTP firewall blocks.",
-    difficulty: "Easy",
-    fields: [
-      { key: "api_key", label: "Brevo API Key", type: "password", placeholder: "xkeysib-xxxxxxxxxxxxxxxx", hint: "Create at app.brevo.com → Account → SMTP & API → API Keys" },
-      { key: "smtp_from_name", label: "Sender Name", type: "text", placeholder: "Si-Ware Admin Helpdesk" },
-      { key: "smtp_user", label: "Verified Sender Email", type: "email", placeholder: "adminhelpdesk@si-ware.com" },
-    ],
-    guide: [
-      "Create a free account at brevo.com",
-      "Go to Account → SMTP & API → API Keys → Generate a new key",
-      "Go to Senders & IP → Senders → add and verify your sender email",
-      "Paste the API key above",
-      "Brevo sends over HTTPS port 443 — no corporate firewall issues",
     ],
   },
   {
@@ -242,18 +199,6 @@ function validateConfig(functionId: EmailFunctionId, config: Config): string | n
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-function loadConfig(functionId: EmailFunctionId): Config {
-  if (typeof window === "undefined") return defaultConfig(functionId)
-  try {
-    const raw = localStorage.getItem(`${CONFIG_KEY}_${functionId}`)
-    return raw ? normalizeConfig(functionId, JSON.parse(raw)) : defaultConfig(functionId)
-  } catch { return defaultConfig(functionId) }
-}
-
-function saveConfig(functionId: EmailFunctionId, config: Config) {
-  localStorage.setItem(`${CONFIG_KEY}_${functionId}`, JSON.stringify(config))
-}
-
 const DIFFICULTY_COLORS = {
   Easy: "bg-emerald-100 text-emerald-700",
   Medium: "bg-amber-100 text-amber-700",
@@ -326,6 +271,7 @@ function AccountPanel({ functionId, onSavedEmailChange }: { functionId: EmailFun
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({})
   const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [savedConfig, setSavedConfig] = useState<Config | null>(null)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
 
@@ -334,17 +280,18 @@ function AccountPanel({ functionId, onSavedEmailChange }: { functionId: EmailFun
     fetch(`/api/notifications/config?functionId=${functionId}`, { credentials: "include" })
       .then((r) => r.ok ? r.json() : null)
       .then((data) => {
-        if (data?.config) {
-          const normalized = normalizeConfig(functionId, data.config)
-          setConfig(normalized)
-          saveConfig(functionId, normalized)
-        } else {
-          setConfig(loadConfig(functionId))
+        if (METHODS.some(method => method.id === data?.config?.method)) {
+          const current = normalizeConfig(functionId, data.config)
+          setConfig(current)
+          setSavedConfig(current)
+        } else if (data?.config) {
+          setSaveError("This account uses a retired sending method. Choose a supported method and save it.")
         }
       })
-      .catch(() => setConfig(loadConfig(functionId)))
+      .catch(() => setSaveError("Could not load the saved account settings."))
   }, [functionId])
 
+  const canTest = savedConfig !== null && JSON.stringify(normalizeConfig(functionId, config)) === JSON.stringify(savedConfig)
   const selectedMethod = METHODS.find((m) => m.id === config.method)!
 
   function setValue(key: string, value: string) {
@@ -371,7 +318,7 @@ function AccountPanel({ functionId, onSavedEmailChange }: { functionId: EmailFun
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || "Could not save the configuration.")
-      saveConfig(functionId, normalized)
+      setSavedConfig(normalized)
       setConfig(normalized)
       onSavedEmailChange(normalized.values.smtp_user.trim())
       setSaveError(null)
@@ -396,7 +343,7 @@ function AccountPanel({ functionId, onSavedEmailChange }: { functionId: EmailFun
       const res = await fetch("/api/notifications/test-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ config: normalized, functionId }),
+        body: JSON.stringify({ functionId }),
       })
       const data = await res.json()
       setTestResult({ ok: res.ok, message: data.message || (res.ok ? "Test email sent successfully!" : "Test failed") })
@@ -409,12 +356,12 @@ function AccountPanel({ functionId, onSavedEmailChange }: { functionId: EmailFun
 
   return (
     <div className="space-y-6">
-      {/* Network warning */}
+      {/* Delivery requirements */}
       <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
         <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
         <div className="text-sm text-amber-800">
           <p className="font-semibold">Corporate Network Note</p>
-          <p className="mt-0.5 text-amber-700">SMTP ports 465/587 are blocked by the corporate firewall (deep packet inspection). Use <strong>SendGrid</strong> or <strong>Brevo</strong> which send over HTTPS port 443 and are not affected.</p>
+          <p className="mt-0.5 text-amber-700">The sending server needs outbound SMTP access on port 465 or 587. Save your settings before sending a test to your signed-in address.</p>
         </div>
       </div>
 
@@ -523,7 +470,7 @@ function AccountPanel({ functionId, onSavedEmailChange }: { functionId: EmailFun
             <Button onClick={handleSave} className="bg-blue-600 hover:bg-blue-700 text-white">
               Save Configuration
             </Button>
-            <Button variant="outline" onClick={handleTest} disabled={testing} className="gap-2">
+            <Button variant="outline" onClick={handleTest} disabled={testing || !canTest} className="gap-2">
               {testing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
               {testing ? "Sending..." : "Send Test Email"}
             </Button>

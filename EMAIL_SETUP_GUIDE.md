@@ -66,7 +66,6 @@ Error: Connection closed unexpectedly
 
 If Gmail is not suitable, use:
 
-- **SendGrid** (recommended for production)
 - **Mailgun**
 - **AWS SES**
 - **Your corporate mail server** (mail.si-ware.com)

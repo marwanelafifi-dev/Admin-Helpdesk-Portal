@@ -238,35 +238,6 @@ async function resolveCcUserIds(ccEmails: string[], excludeIds: string[]): Promi
     .map((u) => u.id)
 }
 
-async function notifyByEmail(params: {
-  updateType: RequestUpdateType
-  requestId: string
-  requestTitle: string
-  module: string
-  actionUserName?: string
-  preview?: string
-  previousStatus?: string
-  newStatus?: string
-}) {
-  if (typeof window === "undefined") return
-  void fetch("/api/notifications/email", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      updateType: params.updateType,
-      requestId: params.requestId,
-      requestTitle: params.requestTitle,
-      module: params.module,
-      actorName: params.actionUserName,
-      preview: params.preview,
-      previousStatus: params.previousStatus,
-      newStatus: params.newStatus,
-    }),
-  }).catch((error) => {
-    console.error("Failed to send request update email", error)
-  })
-}
-
 export function createRequestUpdateNotifications(params: {
   requestId: string
   requestTitle: string
@@ -366,28 +337,9 @@ export function createRequestUpdateNotifications(params: {
     })
   })
 
-  void notifyByEmail({
-    updateType,
-    requestId,
-    requestTitle,
-    module,
-    actionUserName: params.actionUserName,
-    preview: description,
-    previousStatus,
-    newStatus,
-  })
-
   return recipientIds
 }
 
-/**
- * Notify administration team when a brand-new request is submitted.
- * Called from all module form submit handlers.
- */
-/**
- * Notify a newly-assigned user that a request has been assigned to them.
- * Fires both an in-app notification and an email.
- */
 export function createAssignmentNotifications(params: {
   requestId: string
   requestTitle: string
@@ -413,51 +365,6 @@ export function createAssignmentNotifications(params: {
     actionUrl: `/requests/${params.requestId}`,
   })
 
-  const actorEmail = params.actorEmail?.toLowerCase()
-  if (actorEmail && actorEmail === params.assigneeEmail.toLowerCase()) {
-    // Self-assignment — skip the email (the in-app notification is enough).
-    return
-  }
-
-  void fetch("/api/notifications/email", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      updateType: "request_updated",
-      requestId: params.requestId,
-      requestTitle: params.requestTitle,
-      module: params.module,
-      actorName: params.actorName,
-      preview: `You have been assigned this ${params.module} request${params.actorName ? ` by ${params.actorName}` : ""}.`,
-    }),
-  }).catch(() => {})
-}
-
-export function createNewRequestNotifications(params: {
-  requestId: string
-  requestTitle: string
-  module: string
-  requesterId: string
-  requesterName: string
-  requesterEmail: string
-  /** CC emails entered on the form (payload.ccEmails). */
-  ccEmails?: string[]
-  /** Email of the Direct Manager selected on the form, if any. */
-  managerEmail?: string
-}) {
-  if (typeof window === "undefined") return
-
-  void fetch("/api/notifications/email", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      requestId: params.requestId,
-      requestTitle: params.requestTitle,
-      module: params.module,
-      updateType: "request_updated",
-      notificationEvent: "new_request",
-    }),
-  }).catch(error => console.error("Failed to notify the request team", error))
 }
 
 function deleteNotification(notificationId: string) {

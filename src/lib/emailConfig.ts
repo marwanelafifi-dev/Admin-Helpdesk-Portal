@@ -93,6 +93,7 @@ export function writeEmailConfig(functionId: EmailFunctionId, config: EmailConfi
 
 /** Validate one function's independent Gmail/Workspace app password before saving. */
 export function validateEmailConfig(functionId: EmailFunctionId, config: EmailConfig): string | null {
+  if (!["gmail_app_password", "gmail_oauth2", "smtp_relay", "ses"].includes(config.method)) return "Select a supported sending method and save the account."
   if (!APP_PASSWORD_METHODS.has(config.method)) return null
 
   const email = (config.values.smtp_user ?? "").trim().toLowerCase()

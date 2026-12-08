@@ -202,18 +202,7 @@ function createTransporter(functionId: EmailFunctionId = "admin") {
         auth: { user: v.aws_access_key, pass: v.aws_secret_key },
       })
     } else {
-      if (functionId !== "admin") throw new Error("Configure a dedicated SMTP sending method for this portal.")
-      const envUser = singleMailbox(process.env.SMTP_USER)
-      if (envUser && mailboxes.isForeign(envUser)) throw new Error("Configure an Administration SMTP account.")
-      // Unknown saved method — fall through to env-based config below.
-      const port = parseInt(process.env.SMTP_PORT || "587")
-      const secure = process.env.SMTP_SECURE === "true" || port === 465
-      transporter = nodemailer.createTransport({
-        host: process.env.SMTP_HOST || "mail.si-ware.com",
-        port, secure,
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD },
-        ...POOL_OPTIONS,
-      })
+      throw new Error("This sending method is no longer supported. Select a supported method and save this portal account.")
     }
   } else {
     const port = parseInt(process.env.SMTP_PORT || "587")
@@ -396,6 +385,18 @@ function getEmailFunctionForAudit(from: string): "Administration" | "People" | "
   return "Administration"
 }
 
+export async function sendPortalTestEmail(functionId: EmailFunctionId, recipient: string) {
+  const transporter = createTransporter(functionId)
+  const name = getFunctionEmailSenderName(functionId)
+  await sendMailWithRetry(transporter, {
+    from: resolveFromAddress(name, functionId),
+    to: recipient,
+    subject: name + " email configuration test",
+    text: "This test was sent using the saved " + name + " notification settings.",
+    headers: { "X-ARP-Audit-Title": "Portal email configuration test" },
+  })
+}
+
 export async function sendWelcomeEmail(params: {
   to: string
   name: string
@@ -489,7 +490,7 @@ export async function sendWelcomeEmail(params: {
 export async function sendRequestUpdateEmail(params: {
   to: string[]
   cc?: string[]
-  updateType: "status" | "comment" | "request_updated"
+  updateType: "status" | "comment" | "request_updated" | "assignment"
   decisionSummary?: string
   requestId: string
   requestTitle: string
@@ -526,7 +527,7 @@ export async function sendRequestUpdateEmail(params: {
       ? "Request status updated"
       : params.updateType === "comment"
       ? "New comment added"
-      : "New request added"
+      : params.updateType === "assignment" ? "Request assigned" : "New request added"
 
   const bodyLine =
     isNewRequest

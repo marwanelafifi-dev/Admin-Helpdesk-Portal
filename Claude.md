@@ -680,7 +680,7 @@ This document tracks the phased development of the Admin Request Platform, movin
 - [x] **Users page "Joined" column** — now shows full timestamp (`fmtDateTime`) instead of date only.
 
 ## Phase 6: Advanced Functionality (Pending)
-- [ ] **Email Notifications:** SMTP ports 465/587 may be blocked by corporate firewall. Use Admin → Notifications to configure Gmail App Password or switch to SendGrid/Brevo (HTTP API, not blocked).
+- [ ] **Email Notifications:** SMTP ports 465/587 may be blocked by corporate firewall. Configure a supported SMTP account in Platform Administration and verify outbound connectivity from the sending server.
 - [ ] **Audit Trail Enhancement:** Server-side audit log now covers user/role/company-data changes. Future: extend to cover all request status changes server-side for cross-browser completeness.
 - [ ] **Database Backup:** Currently localStorage + data/*.json. Future: server-side PostgreSQL dump endpoint.
 
@@ -1675,7 +1675,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] **Per-function outgoing email accounts** — replaces the single global SMTP account with three independent ones:
   - [x] `src/lib/emailConfig.ts` — `data/email-config.json` now stores `{ accounts: { admin, hr, finance } }`; reads fall back to the old flat single-account shape (treated as "admin") for any function not yet configured, so existing deployments keep sending mail without re-entering credentials until each function's account is set up.
   - [x] `emailService.ts` — `createTransporter()`/`resolveFromAddress()` take an `EmailFunctionId` (default `"admin"`); the SMTP connection pool is now a `Map` keyed by function instead of one singleton. Every module-agnostic send function (`sendRequestUpdateEmail`, `sendFeedbackSurveyEmail`) derives the function from `functionForModule(params.module)`; module-specific ones (`sendReimbursementApprovalEmail`) hardcode `"finance"`; company-wide ones (`sendAnnouncementEmail`, `sendWelcomeEmail`) stay on `"admin"`.
-  - [x] `/admin/notifications` (now under the Platform Admin Panel) — three account tabs (Administration Team / HR Team / Finance Team), each with the full method selector (Gmail App Password, OAuth2, SMTP Relay, SendGrid, Brevo, SES) and independent Save/Test, backed by `GET/POST /api/notifications/config?functionId=`.
+  - [x] `/admin/notifications` (now under the Platform Admin Panel) — three account tabs (Administration Team / HR Team / Finance Team), each with the full method selector (Gmail App Password, OAuth2, SMTP Relay, SES) and independent Save/Test, backed by `GET/POST /api/notifications/config?functionId=`.
   - [x] Fixed a pre-existing bug found while touching this code: `sendFeedbackStatusChangeEmail` called a nonexistent `getTransporter()` (typo for `createTransporter()`), which crashed that email every time it fired.
 
 ## Phase 7i: Travel → HR Letter Cross-Function Auto-Creation (Completed — 09 Sep 2026)
@@ -1860,6 +1860,10 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] When the URL is not configured, IT Team opens the Company Portal's IT card, where the missing configuration is shown instead of hiding the function completely.
 
 ## Phase 7w: Department Email Routing, Credential Validation, and Scale Readiness Review (20 Sep 2026)
+
+- Request submission, status, assignment and comment emails originate at the server save. An unchanged sync does not dispatch email. The session identifies the actor and comment attachments come from the newly saved comment. Completing a linked travel letter records its ready comment on the parent Travel request.
+- All three portals support Gmail App Password, Gmail OAuth2, Google Workspace SMTP relay and Amazon SES SMTP. Save the portal account before using **Send Test Email**. The button uses the live sender and mail transport and addresses the signed-in tester. Accounts with a retired method require a replacement before sending.
+
 
 - [x] Each portal includes the requester in To alongside its department mailbox and active team members. Administration uses adminhelpdesk@si-ware.com and Administration Team, People uses human.resources@si-ware.com and People Team - Si-Ware Systems, and Finance uses ap@si-ware.com and Finance Team. The server copies saved form CCs and the selected manager or approver. Personally named participants can belong to another portal.
 - [x] Finance uses its own sending account when an eligible request enters Awaiting Approval or a user selects Resend Approval Email. General Reimbursement without a PO and Contract/Other invoices go to the direct manager. Travel Reimbursement goes to the authorized manager. A PO invoice uses its explicitly selected approver when supplied. The approver receives the signed actions, while AP, the requester and eligible request CCs receive a read-only copy. Approval moves the request to In Progress. Rejection requires a reason, moves it to Cancelled and includes the reason in the decision notice.

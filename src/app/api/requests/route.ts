@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server"
 import { canAccessRequest } from "@/lib/requestAccess"
+import { notifySavedRequest } from "@/lib/requestEventEmail"
+import { publicBaseUrl } from "@/lib/publicBaseUrl"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { deletedRequestStore } from "@/lib/deletedRequestStore"
@@ -8,7 +10,7 @@ import { getDefaultAssignee, readUsers } from "@/lib/userStore"
 import type { EngineRequest } from "@/services/engineService"
 import { getCompanyFromEmail, getRequestCompany } from "@/lib/userCompany"
 import { scopeRequestsByModuleAccess, type UserWithModuleAccess } from "@/lib/access"
-import { functionForModule, isRequestVisibleToViewer, MODULE_REGISTRY, roleToFunctionId } from "@/lib/functionRegistry"
+import { functionForModule, isRequestVisibleToViewer, requiresManagerApproval, MODULE_REGISTRY, roleToFunctionId } from "@/lib/functionRegistry"
 import { logServerAudit } from "@/lib/serverAuditLog"
 import { hasRecordedApproval } from "@/lib/approvalRules"
 import { deliverFeedbackSurveyForRequest } from "@/lib/feedbackSurveyDelivery"
@@ -17,6 +19,7 @@ export const runtime = "nodejs"
 
 // Keep imports in sync with every function's registered request modules.
 const REQUEST_MODULES = new Set(Object.keys(MODULE_REGISTRY))
+const REQUEST_STATUSES = new Set(["draft", "new", "in_progress", "on_hold", "in_customs", "in_transit", "awaiting_approval", "delivered", "completed", "cancelled"])
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
@@ -239,6 +242,9 @@ export async function POST(req: Request) {
     assignedToEmail: incoming.assignedToEmail ?? null,
   }
   const existing = requestStore.get(incoming.id)
+  if ((!existing || incoming.status !== existing.status) && !REQUEST_STATUSES.has(incoming.status)) {
+    return NextResponse.json({ error: "Invalid request status" }, { status: 400 })
+  }
   if (existing && !canAccessRequest(session.user, existing.id)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
@@ -253,6 +259,10 @@ export async function POST(req: Request) {
       }
       return NextResponse.json({ request: prior })
     }
+  }
+
+  if (body.operation === "create" && existing) {
+    return NextResponse.json({ error: "A request with this ID already exists." }, { status: 409 })
   }
 
   // Validate assignments on the server as well as in the selector. This
@@ -364,13 +374,54 @@ export async function POST(req: Request) {
     }
   }
 
+  const replayedAutoAssignment = Boolean(existing?.lastAssignment?.autoAssignedAtRevision
+    && existing.lastAssignment.autoAssignedAtRevision === incoming.updatedAt && existing.status === incoming.status)
+  if (replayedAutoAssignment && existing) {
+    assignee = { assignedToId: existing.assignedToId ?? null, assignedToName: existing.assignedToName ?? null, assignedToEmail: existing.assignedToEmail ?? null }
+  }
+  const permissions = session.user.permissions ?? []
+  const has = (permission: string) => session.user.role === "Full Access" || permissions.includes("*") || permissions.includes(permission)
+  if (existing && existing.status !== incoming.status) {
+    const isRequester = existing.requesterId === session.user.id
+    const submitsForApproval = existing.status === "new" && incoming.status === "awaiting_approval"
+      && requiresManagerApproval(incoming) && (isRequester || (isFinanceRequest && roleToFunctionId(session.user.role) === "finance"))
+    const submitsDraft = existing.status === "draft" && incoming.status === "new" && isRequester
+    if (!has("update_status") && !submitsForApproval && !submitsDraft) {
+      return NextResponse.json({ error: "Status change is not permitted." }, { status: 403 })
+    }
+  }
+  if (existing && assignee.assignedToId !== (existing.assignedToId ?? null) && !autoAssignment && !has("assign_requests")) {
+    return NextResponse.json({ error: "Assignment is not permitted." }, { status: 403 })
+  }
+
   const requesterEmail = isNew
     ? (session.user.email ?? incoming.requesterEmail)
     : (existing?.requesterEmail ?? incoming.requesterEmail)
   const company = getRequestCompany(incoming.module, requesterEmail)
+  const isLegacyTravelLetter = incoming.module === "hr_travel_letter"
+    && /^HRLTR-\d{10,}-[a-z0-9]+$/i.test(incoming.id)
+  const actor = session.user.name || session.user.email || "Portal user"
+  const currentHistory = existing?.statusHistory ?? []
+  const at = new Date().toISOString()
+  const entry = Array.isArray(incoming.statusHistory) ? incoming.statusHistory.at(-1) : undefined
+  const note = entry?.status === incoming.status && typeof entry.comment === "string" && !hasRecordedApproval({ statusHistory: [entry] })
+    ? entry.comment : undefined
+  let statusHistory = currentHistory
+  if (isLegacyTravelLetter) {
+    statusHistory = incoming.statusHistory
+  } else if (!existing || existing.status !== incoming.status) {
+    const comment = !existing && incoming.status !== "draft" ? "Submitted" : note
+    statusHistory = [...currentHistory, { status: incoming.status, changedBy: actor, changedAt: at, comment }]
+  }
+  const lastAssignment = (existing?.assignedToId ?? null) !== assignee.assignedToId
+    ? { actorId: session.user.id || "", actorName: actor, at, assigneeId: assignee.assignedToId, autoAssignedAtRevision: autoAssignment ? incoming.updatedAt : undefined }
+    : existing?.lastAssignment
   const requestToSave = {
     ...incoming,
     ...assignee,
+    statusHistory,
+    lastAssignment,
+    requesterName: existing?.requesterName ?? session.user.name ?? session.user.email ?? "Portal user",
     requesterId: existing?.requesterId ?? session.user.id ?? incoming.requesterId,
     requesterEmail,
     companyId: company?.id,
@@ -394,8 +445,6 @@ export async function POST(req: Request) {
   // HR-LTR-YYYY-MM-#### format and repairs the linked Travel request at the
   // same time. clientRequestId makes repeated syncs
   // idempotent.
-  const isLegacyTravelLetter = incoming.module === "hr_travel_letter"
-    && /^HRLTR-\d{10,}-[a-z0-9]+$/i.test(incoming.id)
   if (isLegacyTravelLetter) {
     const linkedTravelRequestId = (incoming.payload as any)?.linkedTravelRequestId
     if (!linkedTravelRequestId || !canAccessRequest(session.user, linkedTravelRequestId)) {
@@ -435,6 +484,10 @@ export async function POST(req: Request) {
   const saved = body.operation === "create"
     ? requestStore.create(requestToSave)
     : requestStore.upsert(requestToSave)
+
+  if (existing || body.operation === "create") {
+    await notifySavedRequest(existing, saved, session.user, publicBaseUrl(req).origin)
+  }
 
   // This server route is the authoritative state transition for every
   // Administration, People and Finance request. Delivering here means a

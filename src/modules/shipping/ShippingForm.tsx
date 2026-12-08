@@ -14,7 +14,6 @@ import { shippingFormDefaults } from "./shipping.mock"
 import { getList, addItem, getManagerEmail } from "@/lib/companyDataStore"
 import { submitRequest, updateRequest, type EngineRequest } from "@/services/engineService"
 import { filesToAttachments } from "@/lib/attachments"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -380,16 +379,6 @@ export function ShippingForm({ onCancel, editingRequest, isEditing, direction: d
             requesterEmail: created.requesterEmail,
           })
         }
-        createNewRequestNotifications({
-          requestId: created.id,
-          requestTitle: created.title,
-          module: "shipping",
-          requesterId: created.requesterId,
-          requesterName: created.requesterName,
-          requesterEmail: created.requesterEmail,
-          ccEmails: data.ccEmails,
-          managerEmail: managerEmail,
-        })
         redirectTo = `/requests/${created.id}`
       }
     } catch (error) {

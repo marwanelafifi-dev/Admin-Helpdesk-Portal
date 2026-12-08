@@ -7,7 +7,6 @@ import { useForm, Controller } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { TravelFormSchema, type TravelForm as TravelFormType, CURRENCIES, PAYMENT_METHODS, TRIP_SERVICES } from "./travel.schema"
 import { submitRequest, updateRequest, pushToServer } from "@/services/engineService"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 import { filesToAttachments } from "@/lib/attachments"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -18,7 +17,7 @@ import { AlertCircle, Plane, DollarSign, Upload, X, CheckCircle2 } from "lucide-
 import { cn } from "@/lib/utils"
 import { CcEmailsField } from "@/components/ui/CcEmailsField"
 import { SearchableSelect } from "@/components/ui/SearchableSelect"
-import { getList, getAuthorizedManagers, getAuthorizedManagerEmail } from "@/lib/companyDataStore"
+import { getList, getAuthorizedManagers } from "@/lib/companyDataStore"
 
 const BRAND = "#14b8a6" // teal-500
 
@@ -260,16 +259,6 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
       const updated = updateRequest(newReq.id, updatedPayload, { title: data.requestTitle })
       if (updated) void pushToServer(updated)
 
-      void createNewRequestNotifications({
-        requestId: newReq.id,
-        requestTitle: newReq.title,
-        module: "travel",
-        requesterId: newReq.requesterId,
-        requesterName: newReq.requesterName,
-        requesterEmail: newReq.requesterEmail,
-        ccEmails: data.ccEmails || [],
-        managerEmail: data.authorizedManager ? getAuthorizedManagerEmail(data.authorizedManager) : undefined,
-      })
 
       router.push("/travel")
     } catch (err) {

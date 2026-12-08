@@ -12,7 +12,6 @@ import {
   PurchasePayloadSchema,
 } from "./purchase.schema"
 import { submitRequest, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
-import { createNewRequestNotifications } from "@/lib/notificationStore"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -151,16 +150,6 @@ export function PurchaseForm({ onCancel, editingRequest, isEditing }: { onCancel
           }
         }
 
-        createNewRequestNotifications({
-          requestId: newReq.id,
-          requestTitle: newReq.title,
-          module: "purchase",
-          requesterId: newReq.requesterId,
-          requesterName: newReq.requesterName,
-          requesterEmail: newReq.requesterEmail,
-          ccEmails: data.ccEmails,
-          managerEmail: managerEmail,
-        })
       }
       redirectTo = "/purchase"
     } catch (error) {
