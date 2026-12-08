@@ -5,7 +5,9 @@ import { requestStore } from "@/lib/requestStore"
 import { hasRecordedApproval } from "@/lib/approvalRules"
 import { commentsStore } from "@/lib/commentsStore"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
-import { functionForModule } from "@/lib/functionRegistry"
+import { MODULE_REGISTRY } from "@/lib/functionRegistry"
+import { requestEmailRecipients } from "@/lib/requestEmailRecipients"
+import { notifyRequestSubmission } from "@/lib/requestSubmissionNotification"
 
 type RequestUpdatePayload = {
   to?: string[]
@@ -28,21 +30,6 @@ type RequestUpdatePayload = {
 
 const MAX_COMMENT_EMAIL_ATTACHMENT_BYTES = 10 * 1024 * 1024
 const MAX_COMMENT_EMAIL_TOTAL_BYTES = 20 * 1024 * 1024
-const ADMIN_HELPDESK_EMAIL = "adminhelpdesk@si-ware.com"
-const FINANCE_AP_EMAIL = "ap@si-ware.com"
-
-/**
- * Shared Administration and Finance mailboxes receive new-request and approval
- * workflow email, but are not recipients of request comments. Individual team
- * members retain their existing email behavior when explicitly addressed.
- */
-function filterCommentMailboxRecipient(recipients: string[]): string[] {
-  return recipients.filter((email) => ![
-    ADMIN_HELPDESK_EMAIL,
-    FINANCE_AP_EMAIL,
-  ].includes(email.trim().toLowerCase()))
-}
-
 function decodeCommentEmailAttachments(
   requestId: string,
   baseUrl: string,
@@ -98,13 +85,17 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const liveRequest = requestStore.get(body.requestId)
+    if (!liveRequest || !MODULE_REGISTRY[liveRequest.module]?.owner) {
+      return NextResponse.json({ error: "Request not found" }, { status: 404 })
+    }
+
     // Final server-side protection for old browser bundles and retry queues:
     // an approved request must never send a new "Awaiting Approval" status
     // email, even if a stale client tries to submit one after its status
     // update was rejected.
     if (body.updateType === "status" && body.newStatus === "awaiting_approval") {
-      const liveRequest = requestStore.getAll().find((request) => request.id === body.requestId)
-      if (liveRequest && hasRecordedApproval(liveRequest)) {
+      if (hasRecordedApproval(liveRequest)) {
         console.warn("[email] Blocked stale Awaiting Approval notification for approved request", {
           requestId: body.requestId,
         })
@@ -117,32 +108,23 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const liveRequest = requestStore.getAll().find(request => request.id === body.requestId)
-    const module = liveRequest?.module || body.module
-    const finance = functionForModule(module) === "finance"
     const newRequest = body.updateType === "request_updated" && (
       body.notificationEvent === "new_request" || /^New .+ request submitted by /i.test(body.preview || "")
     )
-    const suppliedRecipients = finance && newRequest ? [FINANCE_AP_EMAIL] : Array.isArray(body.to) ? body.to.filter(Boolean) : []
-    if (finance && body.updateType === "status") suppliedRecipients.push(FINANCE_AP_EMAIL)
-    const suppliedCc = Array.isArray(body.cc) ? body.cc.filter(Boolean) : []
-    const excludeCommentMailbox = body.updateType === "comment"
-    const recipients = (excludeCommentMailbox
-      ? filterCommentMailboxRecipient(suppliedRecipients)
-      : suppliedRecipients).filter(email => !finance || email.trim().toLowerCase() !== ADMIN_HELPDESK_EMAIL)
-    const ccRecipients = (excludeCommentMailbox
-      ? filterCommentMailboxRecipient(suppliedCc)
-      : suppliedCc).filter(email => !finance || (email.trim().toLowerCase() !== ADMIN_HELPDESK_EMAIL && !recipients.some(to => to.trim().toLowerCase() === email.trim().toLowerCase())))
+    if (newRequest) {
+      if (liveRequest.requesterId !== session.user.id && liveRequest.requesterEmail.toLowerCase() !== session.user.email?.toLowerCase()) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+      }
+      await notifyRequestSubmission(liveRequest)
+      return NextResponse.json({ data: { sent: true } })
+    }
 
-    if (recipients.length === 0) {
-      console.warn("[email] No eligible recipients for notification", {
-        requestId: body.requestId,
-        updateType: body.updateType,
-        suppliedRecipientCount: suppliedRecipients.length,
-        excludedCommentMailboxRecipients: excludeCommentMailbox
-          ? suppliedRecipients.length - recipients.length + suppliedCc.length - ccRecipients.length
-          : 0,
-      })
+    const event = body.updateType === "request_updated" ? "assignment" : body.updateType
+    if (!["assignment", "comment", "status"].includes(event)) {
+      return NextResponse.json({ error: "Unknown request event" }, { status: 400 })
+    }
+    const { to: recipients, cc: ccRecipients } = requestEmailRecipients(liveRequest, event)
+    if (!recipients.length) {
       return NextResponse.json({ data: { sent: false, reason: "No eligible recipients" } })
     }
 
@@ -163,8 +145,8 @@ export async function POST(req: NextRequest) {
       cc: ccRecipients.length > 0 ? ccRecipients : undefined,
       updateType: body.updateType,
       requestId: body.requestId,
-      requestTitle: body.requestTitle,
-      module,
+      requestTitle: liveRequest.title,
+      module: liveRequest.module,
       actorName: body.actorName,
       preview: body.preview,
       previousStatus: body.previousStatus,

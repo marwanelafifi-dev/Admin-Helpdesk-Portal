@@ -37,7 +37,7 @@ export async function POST(
   }
 
   try {
-    autoCreateHrLetterFromTravel(request)
+    await autoCreateHrLetterFromTravel(request)
   } catch (err) {
     console.error("Failed to create HR Letter:", err)
     return NextResponse.json({ error: "Failed to create HR Letter" }, { status: 500 })

@@ -17,6 +17,7 @@ import { hasRecordedApproval } from "@/lib/approvalRules"
 export type RequestStatus =
   | "draft"
   | "new"
+  | "in_progress"
   | "on_hold"
   | "in_customs"
   | "in_transit"
@@ -952,98 +953,12 @@ export function deleteRequestPermanently(id: string): boolean {
 export async function createHrTravelLetterRequest(
   travelRequest: EngineRequest
 ): Promise<EngineRequest | null> {
-  const travel = travelRequest.payload as Record<string, unknown>
-  const needsHrLetter = travel.needsHrLetter === true
-
-  if (!needsHrLetter) return null
-
-  const now = new Date().toISOString()
-  const company = getRequestCompany("hr_travel_letter", travelRequest.requesterEmail)
-
-  const hrLetterRequest: EngineRequest = {
-    id: generateRequestId("hr_travel_letter"),
-    module: "hr_travel_letter",
-    title: `HR Letter - ${travelRequest.title}`,
-    status: "new",
-    requesterId: travelRequest.requesterId,
-    requesterName: travelRequest.requesterName,
-    requesterEmail: travelRequest.requesterEmail,
-    ...(company && { companyId: company.id, companyName: company.name }),
-    payload: {
-      // Travel reference data (read-only)
-      linkedTravelRequestId: travelRequest.id,
-      travelRequestCreatedAt: travelRequest.createdAt,
-      travelRequestUpdatedAt: travelRequest.updatedAt,
-
-      travelPurpose: travel.purposeOfTrip || "",
-      destination: travel.destination || "",
-      travelDateFrom: travel.travelDates?.from || travel.travelDates || "",
-      travelDateTo: travel.travelDates?.to || travel.travelDates || "",
-      costCenter: travel.costCenter || "",
-      directManagerName: travel.directManager || "",
-
-      // HR Letter fields (empty for People Team to fill)
-      passportAttachment: null,
-      invitationLetterAttachment: null,
-      letterPreparedBy: null,
-      letterApprovedBy: null,
-      letterContent: "",
-      specialNotes: "",
-
-      ccEmails: (travel.ccEmails as string[]) || [],
-      attachments: [],
-    },
-    statusHistory: [
-      {
-        status: "new",
-        changedBy: "System",
-        changedAt: now,
-        comment: "Auto-created from Travel request approval",
-      },
-    ],
-    commentHistory: [],
-    adminCc: [],
-    createdAt: now,
-    updatedAt: now,
-  }
-
-  // Save the HR Letter request
-  const saved = await submitRequest(
-    "hr_travel_letter",
-    hrLetterRequest.payload,
-    {
-      title: hrLetterRequest.title,
-      requesterId: hrLetterRequest.requesterId,
-      requesterName: hrLetterRequest.requesterName,
-      requesterEmail: hrLetterRequest.requesterEmail,
-    }
-  )
-
-  // Update Travel request with reference to the HR Letter
-  const updatedTravel = updateRequest(
-    travelRequest.id,
-    { ...travel, linkedHrLetterRequestId: saved.id },
-    {
-      requesterName: travelRequest.requesterName,
-      requesterEmail: travelRequest.requesterEmail,
-    }
-  )
-
-  // Notify People Team about the new linked HR Letter request
-  try {
-    fetch("/api/notifications/new-hr-letter", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        hrLetterRequestId: saved.id,
-        travelRequestId: travelRequest.id,
-        traveler: travelRequest.requesterName,
-        destination: travel.destination,
-      }),
-    }).catch(() => {})
-  } catch {}
-
-  return saved
+  if (travelRequest.module !== "travel" || travelRequest.payload?.needsHrLetter !== true) return null
+  const response = await fetch(`/api/requests/${encodeURIComponent(travelRequest.id)}/create-hr-letter`, { method: "POST" })
+  if (!response.ok) throw new Error("Failed to create the linked HR letter")
+  await syncFromServer()
+  const letterId = getRequestById(travelRequest.id)?.payload?.linkedHrLetterRequestId
+  return typeof letterId === "string" ? getRequestById(letterId) ?? null : null
 }
 
 const PROD_VERSION = "v1-prod"

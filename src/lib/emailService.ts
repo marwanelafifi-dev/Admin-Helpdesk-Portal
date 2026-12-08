@@ -276,7 +276,7 @@ function getRequestThreadHeaders(requestId: string) {
 
 function getReplyToAddress(requestId: string, functionId: EmailFunctionId = "admin") {
   const replyToBase =
-    (functionId === "finance" ? FUNCTION_EMAILS.finance : undefined) ||
+    (functionId !== "admin" ? FUNCTION_EMAILS[functionId] : undefined) ||
     process.env.EMAIL_REPLY_TO ||
     process.env.SMTP_REPLY_TO ||
     process.env.SMTP_USER ||

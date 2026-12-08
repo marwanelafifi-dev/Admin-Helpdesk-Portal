@@ -1,5 +1,5 @@
 import { mockUsers } from "@/lib/mock-data"
-import { functionForModule, requestModuleLabel, type FunctionId } from "@/lib/functionRegistry"
+import type { FunctionId } from "@/lib/functionRegistry"
 
 export interface StoredNotification {
   id: string
@@ -22,8 +22,6 @@ export function notificationActionUrl(notification: StoredNotification, function
 }
 
 const STORAGE_KEY = "arp_notifications"
-const ADMIN_HELPDESK_EMAIL = "adminhelpdesk@si-ware.com"
-const FINANCE_AP_EMAIL = "ap@si-ware.com"
 const subscribers = new Set<(notifications: StoredNotification[]) => void>()
 
 // BroadcastChannel for cross-tab sync (Phase D)
@@ -192,7 +190,7 @@ async function fetchFullAccessUsers() {
 }
 
 function getAdminUserIds() {
-  // Fallback to mock for sync contexts; real IDs loaded async in notifyByEmail
+  // Fallback to mock IDs for synchronous in-app notifications.
   return mockUsers
     .filter((u) => ["Admin", "Super Admin", "Full Access", "Administration Team"].includes(u.role))
     .map((u) => u.id)
@@ -241,10 +239,6 @@ async function resolveCcUserIds(ccEmails: string[], excludeIds: string[]): Promi
 }
 
 async function notifyByEmail(params: {
-  recipientIds: string[]
-  ccEmails?: string[]
-  requestOwnerEmail?: string
-  actionUserEmail?: string
   updateType: RequestUpdateType
   requestId: string
   requestTitle: string
@@ -255,60 +249,10 @@ async function notifyByEmail(params: {
   newStatus?: string
 }) {
   if (typeof window === "undefined") return
-
-  const actionUserEmail = params.actionUserEmail?.toLowerCase()
-  const mailbox = functionForModule(params.module) === "finance" ? FINANCE_AP_EMAIL : ADMIN_HELPDESK_EMAIL
-
-  let uniqueRecipients: string[]
-  let ccEmails: string[]
-
-  // For comments: TO = Request Owner + adminhelpdesk + CC recipients
-  if (params.updateType === "comment") {
-    // Always include the requester, even if they're the one adding the comment
-    const ownerEmail = params.requestOwnerEmail ? params.requestOwnerEmail : undefined
-
-    // TO: owner + adminhelpdesk + all CC recipients (always include requester)
-    uniqueRecipients = Array.from(new Set([
-      ownerEmail,
-      mailbox,
-      ...(params.ccEmails ?? []).filter((e): e is string => Boolean(e)),
-    ].filter((e): e is string => Boolean(e))))
-
-    ccEmails = []  // No separate CC since all are in TO
-  } else {
-    // For status changes: TO = Owner + helpdesk + request CC recipients.
-    // Administration Team members only receive new-request and approval-decision emails.
-    // Always include the requester, even if they made the status change
-    const ownerEmail = params.requestOwnerEmail ? params.requestOwnerEmail : undefined
-
-    const allEmails = Array.from(new Set([
-      ownerEmail,
-      mailbox,
-      ...(params.ccEmails ?? []).filter((e): e is string => Boolean(e)),
-    ].filter((e): e is string => Boolean(e))))
-
-    uniqueRecipients = allEmails
-
-    ccEmails = []  // No separate CC since all are in TO
-  }
-
-  if (uniqueRecipients.length === 0) return
-
-  console.info("[notifications] Sending request update email", {
-    requestId: params.requestId,
-    updateType: params.updateType,
-    requestOwnerEmail: params.requestOwnerEmail,
-    actionUserEmail: params.actionUserEmail,
-    ccEmails: params.ccEmails,
-    to: uniqueRecipients,
-  })
-
   void fetch("/api/notifications/email", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      to: uniqueRecipients,
-      cc: ccEmails.length > 0 ? ccEmails : undefined,
       updateType: params.updateType,
       requestId: params.requestId,
       requestTitle: params.requestTitle,
@@ -423,10 +367,6 @@ export function createRequestUpdateNotifications(params: {
   })
 
   void notifyByEmail({
-    recipientIds,
-    ccEmails,
-    requestOwnerEmail: params.requestOwnerEmail,
-    actionUserEmail: params.actionUserEmail,
     updateType,
     requestId,
     requestTitle,
@@ -483,7 +423,6 @@ export function createAssignmentNotifications(params: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      to: [params.assigneeEmail],
       updateType: "request_updated",
       requestId: params.requestId,
       requestTitle: params.requestTitle,
@@ -508,91 +447,17 @@ export function createNewRequestNotifications(params: {
 }) {
   if (typeof window === "undefined") return
 
-  const title = `New ${params.module} request: ${params.requestTitle}`
-  const description = `Submitted by ${params.requesterName}`
-
-  // In-app: notify mock admin IDs
-  getAdminUserIds().forEach((userId) => {
-    if (userId !== params.requesterId) {
-      addNotification({
-        userId,
-        type: "request_updated",
-        title,
-        description,
-        requestId: params.requestId,
-        actionUrl: `/requests/${params.requestId}`,
-      })
-    }
-  })
-
-  // In-app: notify real admin users (Administration Team + Full Access)
-  // and any CC'd portal users
-  void Promise.all([
-    fetchAdminUsers(),
-    fetchFullAccessUsers(),
-    resolveCcUserIds(params.ccEmails ?? [], [params.requesterId]),
-  ]).then(([admins, fullAccess, ccUserIds]) => {
-    const seen = new Set<string>()
-    ;[...admins, ...fullAccess, ...ccUserIds.map((id) => ({ id }))].forEach((u) => {
-      if (u.id !== params.requesterId && !seen.has(u.id)) {
-        seen.add(u.id)
-        addNotification({
-          userId: u.id,
-          type: "request_updated",
-          title,
-          description,
-          requestId: params.requestId,
-          actionUrl: `/requests/${params.requestId}`,
-        })
-      }
-    })
-  })
-
-  const finance = functionForModule(params.module) === "finance"
-  // Finance submissions go to its operational mailbox with explicit request CCs.
-  void (finance ? Promise.resolve([]) : fetchAdminUsers()).then((admins) => {
-    const adminEmails = admins.map((u) => u.email).filter(Boolean)
-
-    const toSet = new Set<string>()
-    const addTo = (e?: string) => {
-      const trimmed = (e ?? "").trim().toLowerCase()
-      if (trimmed) toSet.add(trimmed)
-    }
-    if (finance) addTo(FINANCE_AP_EMAIL)
-    else {
-      adminEmails.forEach(addTo)
-      addTo(params.requesterEmail)
-      addTo(ADMIN_HELPDESK_EMAIL)
-    }
-    const recipients = Array.from(toSet)
-
-    const ccSet = new Set<string>()
-    const addCc = (e?: string) => {
-      const trimmed = (e ?? "").trim().toLowerCase()
-      if (trimmed && !toSet.has(trimmed)) ccSet.add(trimmed)
-    }
-    for (const e of (params.ccEmails ?? [])) addCc(e)
-    addCc(params.managerEmail)
-    const ccList = Array.from(ccSet)
-
-    if (recipients.length === 0 && ccList.length === 0) return
-
-    void fetch("/api/notifications/email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        to: recipients,
-        cc: ccList.length > 0 ? ccList : undefined,
-        updateType: "request_updated",
-        notificationEvent: "new_request",
-        requestId: params.requestId,
-        requestTitle: params.requestTitle,
-        module: params.module,
-        actorName: params.requesterName,
-        preview: `New ${requestModuleLabel(params.module)} request submitted by ${params.requesterName}`,
-      }),
-    }).catch(() => {})
-  })
+  void fetch("/api/notifications/email", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      requestId: params.requestId,
+      requestTitle: params.requestTitle,
+      module: params.module,
+      updateType: "request_updated",
+      notificationEvent: "new_request",
+    }),
+  }).catch(error => console.error("Failed to notify the request team", error))
 }
 
 function deleteNotification(notificationId: string) {

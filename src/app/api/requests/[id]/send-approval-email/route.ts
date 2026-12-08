@@ -3,11 +3,10 @@ import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { signApprovalToken } from "@/lib/approvalToken"
 import { sendPurchaseApprovalEmail, sendShippingApprovalEmail, sendTravelApprovalEmail } from "@/lib/emailService"
-import { resolveRequestManagerEmail, resolveRequestManagerName } from "@/lib/approvalNotify"
+import { resolveRequestManagerEmail, resolveRequestManagerName } from "@/lib/requestManager"
+import { requestEmailRecipients } from "@/lib/requestEmailRecipients"
 
 export const runtime = "nodejs"
-
-const ADMIN_HELPDESK_EMAIL = "adminhelpdesk@si-ware.com"
 
 /**
  * POST /api/requests/:id/send-approval-email
@@ -57,20 +56,8 @@ export async function POST(
     )
   }
 
-  // Cc: requester + helpdesk + request CCs. Administration Team members
-  // receive the eventual approval decision, not the approval request.
-  // Manager is the primary recipient.
-  const toLower = managerEmail.toLowerCase()
-  const ccSet = new Set<string>()
-  const addCc = (e?: string) => {
-    const t = (e ?? "").trim().toLowerCase()
-    if (t && t !== toLower) ccSet.add(t)
-  }
-  addCc(request.requesterEmail)
-  addCc(ADMIN_HELPDESK_EMAIL)
-  // Also include any CC the requester typed on the form / admin CC list.
-  for (const e of (payload.ccEmails ?? []) as string[]) addCc(e)
-  for (const e of request.adminCc ?? []) addCc(e)
+  const { to, cc } = requestEmailRecipients(request, "approval", managerEmail)
+  if (!to.length) return NextResponse.json({ error: "Select an individual manager email." }, { status: 400 })
 
   const baseUrl = (
     process.env.NEXTAUTH_URL ??
@@ -88,8 +75,8 @@ export async function POST(
   try {
     if (request.module === "purchase") {
       await sendPurchaseApprovalEmail({
-        to: managerEmail,
-        cc: Array.from(ccSet),
+        to: to[0],
+        cc,
         managerName,
         requestId: request.id,
         requestTitle: request.title,
@@ -111,8 +98,8 @@ export async function POST(
       })
     } else if (request.module === "shipping") {
       await sendShippingApprovalEmail({
-        to: managerEmail,
-        cc: Array.from(ccSet),
+        to: to[0],
+        cc,
         managerName,
         requestId: request.id,
         requestTitle: request.title,
@@ -131,8 +118,8 @@ export async function POST(
       })
     } else if (request.module === "travel") {
       await sendTravelApprovalEmail({
-        to: managerEmail,
-        cc: Array.from(ccSet),
+        to: to[0],
+        cc,
         managerName,
         requestId: request.id,
         requestTitle: request.title,
@@ -167,7 +154,7 @@ export async function POST(
         rejectUrl,
       })
     }
-    return NextResponse.json({ ok: true, to: managerEmail, cc: Array.from(ccSet) })
+    return NextResponse.json({ ok: true, to: to[0], cc })
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     console.error("[approval-email] Failed to send", { id, error: msg })

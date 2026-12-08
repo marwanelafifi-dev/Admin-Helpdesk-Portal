@@ -1,3 +1,4 @@
+import { notifyRequestSubmission } from "@/lib/requestSubmissionNotification"
 import { requestStore } from "@/lib/requestStore"
 import { loadSettingsServer } from "@/lib/settingsServer"
 import type { EngineRequest } from "@/services/engineService"
@@ -12,7 +13,7 @@ import type { EngineRequest } from "@/services/engineService"
  * Idempotent: if the Travel request already has a linkedHrLetterRequestId,
  * this is a no-op — a Travel request can only spawn one HR Letter.
  */
-export function autoCreateHrLetterFromTravel(request: EngineRequest): void {
+export async function autoCreateHrLetterFromTravel(request: EngineRequest): Promise<void> {
   if (!loadSettingsServer().supportFunctionAvailability.people.enabled) return
   if (request.module !== "travel") return
   const payload = request.payload as any
@@ -79,14 +80,9 @@ export function autoCreateHrLetterFromTravel(request: EngineRequest): void {
   }
   requestStore.upsert(updatedTravel)
 
-  fetch(`${process.env.NEXTAUTH_URL || "http://localhost:3003"}/api/notifications/new-hr-letter`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      hrLetterRequestId: savedHrLetter.id,
-      travelRequestId: request.id,
-      traveler: request.requesterName,
-      destination: payload.destination,
-    }),
-  }).catch(() => {})
+  try {
+    await notifyRequestSubmission(savedHrLetter)
+  } catch (error) {
+    console.error("Failed to notify People Team about the linked HR letter", savedHrLetter.id, error)
+  }
 }

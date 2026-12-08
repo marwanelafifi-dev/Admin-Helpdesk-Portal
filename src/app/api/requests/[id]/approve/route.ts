@@ -83,7 +83,7 @@ export async function GET(
     return htmlResponse({ title: "Not authorized", body: `<p>Sign in as the assigned ${approverLabel} to approve this request.</p>`, accent: "red" }, 403)
   }
 
-  if (!AWAITING_STATUSES.includes(request.status)) {
+  if (request.status !== "awaiting_approval") {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: signedInEmail, outcome: "denied", details: `Request already processed (current status: ${request.status})` })
     return htmlResponse({
       title: "Already processed",
@@ -105,7 +105,7 @@ export async function GET(
       status: "in_progress" as const,
       updatedAt: now,
       adminCc,
-      statusHistory: [...(current.statusHistory ?? []), { status: "in_progress" as const, changedBy: verified.managerEmail, changedAt: now, comment: approverLabel === "selected approver" ? "Approved by Selected Approver" : "Approved by Direct Manager" }],
+      statusHistory: [...(current.statusHistory ?? []), { status: "in_progress" as const, changedBy: signedInEmail, changedAt: now, comment: approverLabel === "selected approver" ? "Approved by Selected Approver" : "Approved by Direct Manager" }],
     }
   })
   if (!updated) {
@@ -115,7 +115,7 @@ export async function GET(
   logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: signedInEmail, outcome: "success", details: "Approved by assigned manager" })
 
   try {
-    autoCreateHrLetterFromTravel(updated)
+    await autoCreateHrLetterFromTravel(updated)
   } catch (err) {
     console.error("Failed to create HR Letter:", err)
   }
