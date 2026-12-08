@@ -96,7 +96,7 @@ function queueFinanceSlaReminderEmail(params: {
 }) {
   if (sendingReminderEmails.has(params.reminderId)) return
   const stored = readFinanceSlaReminders().find((item) => item.id === params.reminderId)
-  if (stored?.emailSentAt) return
+  if (!stored || stored.emailSentAt) return
 
   sendingReminderEmails.add(params.reminderId)
   void sendFinanceSlaReminderEmail({
@@ -113,6 +113,7 @@ function queueFinanceSlaReminderEmail(params: {
   })
     .then(() => {
       markFinanceSlaReminderEmailSent(params.reminderId, new Date().toISOString())
+      recordFinanceSlaAudit(params)
       console.log(`[finance-sla-reminder] Email sent to ap@si-ware.com for ${params.request.id}`)
     })
     .catch((error) => {
@@ -162,7 +163,10 @@ function recordFinanceSlaAudit(params: {
 }
 
 export function runFinanceSlaReminderCheck(now = new Date()): number {
-  const todayKey = dateKey(cairoDate(now))
+  const today = cairoDate(now)
+  if (!isWorkingDay(today)) return 0
+  const todayKey = dateKey(today)
+  const records = new Map(readFinanceSlaReminders().map(record => [JSON.stringify([record.requestId, record.slaStartedAt]), record]))
   const settings = loadSettingsServer()
   // Record the SLA event even while a Finance Team roster is being set up.
   // Full Access users are the operational fallback, so they can see and act
@@ -174,19 +178,20 @@ export function runFinanceSlaReminderCheck(now = new Date()): number {
   let created = 0
   for (const request of requestStore.getAll()) {
     if (!FINANCE_MODULES.has(request.module) || TERMINAL_STATUSES.has(String(request.status))) continue
-    const isPrePaidInvoice = request.module === "finance_invoice_payment"
-    const slaDays = normalizeFinanceSlaDays(isPrePaidInvoice ? settings.prePaidInvoiceSlaWorkingDays : settings.financeSlaWorkingDays)
-    const reminderDay = normalizeFinanceReminderDay(isPrePaidInvoice ? settings.prePaidInvoiceSlaReminderDay : settings.financeSlaReminderDay, slaDays)
-    const daysRemaining = slaDays - reminderDay
     const slaStart = resolveSlaStart(request)
     if (!slaStart || !Number.isFinite(new Date(slaStart.at).getTime())) continue
-
+    const existing = records.get(JSON.stringify([request.id, slaStart.at]))
+    const isPrePaidInvoice = request.module === "finance_invoice_payment"
+    const slaDays = normalizeFinanceSlaDays(existing?.slaWorkingDays ?? (isPrePaidInvoice ? settings.prePaidInvoiceSlaWorkingDays : settings.financeSlaWorkingDays))
+    const reminderDay = normalizeFinanceReminderDay(existing?.reminderWorkingDay ?? (isPrePaidInvoice ? settings.prePaidInvoiceSlaReminderDay : settings.financeSlaReminderDay), slaDays)
+    const daysRemaining = slaDays - reminderDay
     const startDate = cairoDate(new Date(slaStart.at))
-    const reminderDate = addWorkingDays(startDate, reminderDay)
-    if (dateKey(reminderDate) !== todayKey) continue
+    const due = dateKey(addWorkingDays(startDate, reminderDay))
+    // Past the original date, retry only a previously raised, undelivered reminder.
+    if (due > todayKey || (due < todayKey && (!existing || existing.emailSentAt))) continue
 
     const deadlineDate = addWorkingDays(startDate, slaDays)
-    const recordId = `FIN-SLA-DAY${reminderDay}-${request.id}-${dateKey(startDate)}`
+    const recordId = existing?.id ?? `FIN-SLA-DAY${reminderDay}-${request.id}-${dateKey(startDate)}`
     const sentAt = now.toISOString()
     const wasAdded = addFinanceSlaReminder({
       id: recordId, requestId: request.id, requestTitle: request.title, module: request.module,

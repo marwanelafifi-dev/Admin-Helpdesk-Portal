@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
+import { singleMailbox } from "@/lib/emailAudience"
 import { auth } from "@/auth"
+import { canAccessPath } from "@/lib/access"
 import { getFunctionEmailSenderName, validateEmailConfig, type EmailFunctionId } from "@/lib/emailConfig"
 
 export const runtime = "nodejs"
@@ -7,6 +9,7 @@ export const runtime = "nodejs"
 export async function POST(req: NextRequest) {
   const session = await auth()
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!canAccessPath("/admin/notifications", session.user.permissions, session.user.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
 
   const { config, functionId: rawFunctionId } = await req.json()
   const functionId: EmailFunctionId = ["admin", "hr", "finance"].includes(rawFunctionId)
@@ -22,7 +25,8 @@ export async function POST(req: NextRequest) {
   const { method, values } = config
 
   try {
-    const toEmail = session.user.email!
+    const toEmail = singleMailbox(session.user.email)
+    if (!toEmail) return NextResponse.json({ message: "A valid account email is required." }, { status: 400 })
     const fromName = getFunctionEmailSenderName(functionId)
     const subject = `✅ ${fromName} — Email Test`
     const fromEmail = values.smtp_user || "noreply@si-ware.com"

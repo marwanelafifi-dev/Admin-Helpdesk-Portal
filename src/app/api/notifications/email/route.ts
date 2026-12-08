@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { sendRequestUpdateEmail } from "@/lib/emailService"
+import { canAccessRequest } from "@/lib/requestAccess"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { hasRecordedApproval } from "@/lib/approvalRules"
@@ -119,6 +120,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ data: { sent: true } })
     }
 
+    let linkedLetterNotice = false
+    if (!canAccessRequest(session.user, liveRequest.id)) {
+      // HR can finish its linked letter without gaining general access to the Travel request.
+      const letterId = liveRequest.payload?.linkedHrLetterRequestId
+      if (liveRequest.module === "travel" && liveRequest.payload?.needsHrLetter === true &&
+          body.updateType === "comment" && body.preview === "HR Letter is ready" && typeof letterId === "string") {
+        const letter = requestStore.get(letterId)
+        linkedLetterNotice = letter?.module === "hr_travel_letter" && letter.status === "completed" &&
+          letter.payload?.linkedTravelRequestId === liveRequest.id && canAccessRequest(session.user, letterId)
+      }
+      if (!linkedLetterNotice) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    }
+
     const event = body.updateType === "request_updated" ? "assignment" : body.updateType
     if (!["assignment", "comment", "status"].includes(event)) {
       return NextResponse.json({ error: "Unknown request event" }, { status: 400 })
@@ -134,7 +148,7 @@ export async function POST(req: NextRequest) {
       recipientCount: recipients.length,
     })
 
-    const commentAttachments = body.updateType === "comment"
+    const commentAttachments = body.updateType === "comment" && !linkedLetterNotice
       // Request URLs can reflect Docker's internal localhost origin. Email
       // recipients need the externally reachable portal hostname instead.
       ? decodeCommentEmailAttachments(body.requestId, publicBaseUrl(req).origin, body.commentAttachments)

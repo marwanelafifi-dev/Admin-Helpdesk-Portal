@@ -1,4 +1,5 @@
 import type { EngineRequest } from "@/services/engineService"
+import { baseMailbox, mailboxList, portalMailboxes } from "./emailAudience"
 import { FUNCTION_EMAILS } from "./emailConfig"
 import { FUNCTION_TEAM_ROLE, MODULE_REGISTRY, type FunctionId } from "./functionRegistry"
 import { resolveRequestManagerEmail } from "./requestManager"
@@ -10,17 +11,6 @@ const teamRoles = { ...FUNCTION_TEAM_ROLE, hr: "People Team - Si-Ware Systems" }
 function activeTeamEmails(owner: FunctionId) {
   const role = teamRoles[owner].toLowerCase()
   return readUsers().filter(user => user.active && user.role.trim().toLowerCase() === role).map(user => user.email)
-}
-
-/** Accept one mailbox per stored field. Address lists and display-name syntax must not expand the audience. */
-function emails(values: unknown[]) {
-  const result = new Set<string>()
-  for (const value of values) {
-    if (typeof value !== "string") continue
-    const email = value.trim().toLowerCase()
-    if (/^[a-z0-9.!#$%&'*+/?^_`{|}~-]+@[a-z0-9.-]+\.[a-z0-9-]+$/i.test(email)) result.add(email)
-  }
-  return [...result]
 }
 
 export function requestEmailRecipients(request: EngineRequest, event: RequestEmailEvent, decidingManager?: string) {
@@ -61,16 +51,17 @@ export function requestEmailRecipients(request: EngineRequest, event: RequestEma
 
   if (travelLetter && event !== "assignment") cc.push(FUNCTION_EMAILS.hr, ...activeTeamEmails("hr"))
 
+  const mailboxes = portalMailboxes(owner)
   const allowedMailbox = (address: string) => {
-    const base = address.replace(/\+[^@]*@/, "@")
-    if (!Object.values(FUNCTION_EMAILS).includes(base)) return true
+    if (mailboxes.isPersonal(address)) return true
+    const base = baseMailbox(address)
     if (event === "assignment") return false
     if (base === FUNCTION_EMAILS.hr && travelLetter) return true
     if (event === "comment") return false
-    return base === mailbox || (travel && base === FUNCTION_EMAILS.finance)
+    return !mailboxes.isForeign(address) || (travel && base === FUNCTION_EMAILS.finance)
   }
-  const recipients = emails(to).filter(allowedMailbox).filter(email =>
-    event !== "approval" || !Object.values(FUNCTION_EMAILS).includes(email.replace(/\+[^@]*@/, "@"))
+  const recipients = mailboxList(to).filter(allowedMailbox).filter(email =>
+    event !== "approval" || mailboxes.isPersonal(email)
   )
-  return { to: recipients, cc: emails(cc).filter(email => allowedMailbox(email) && !recipients.includes(email)) }
+  return { to: recipients, cc: mailboxList(cc).filter(email => allowedMailbox(email) && !recipients.includes(email)) }
 }

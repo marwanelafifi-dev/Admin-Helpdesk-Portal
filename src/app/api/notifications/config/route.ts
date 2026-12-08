@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/auth"
+import { canAccessPath } from "@/lib/access"
 import { readEmailConfig, validateEmailConfig, writeEmailConfig, type EmailFunctionId } from "@/lib/emailConfig"
 
 export const runtime = "nodejs"
@@ -13,6 +14,7 @@ function parseFunctionId(value: string | null): EmailFunctionId {
 export async function GET(req: NextRequest) {
   const session = await auth()
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!canAccessPath("/admin/notifications", session.user.permissions, session.user.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   const functionId = parseFunctionId(req.nextUrl.searchParams.get("functionId"))
   const config = readEmailConfig(functionId)
   return NextResponse.json({ config })
@@ -21,6 +23,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth()
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!canAccessPath("/admin/notifications", session.user.permissions, session.user.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   const { config, functionId: rawFunctionId } = await req.json()
   if (!config?.method || !config?.values) {
     return NextResponse.json({ error: "Invalid config" }, { status: 400 })

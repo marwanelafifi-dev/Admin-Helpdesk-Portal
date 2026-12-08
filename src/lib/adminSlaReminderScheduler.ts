@@ -1,4 +1,4 @@
-import { canAccessAdministrationSlaReminders, functionForModule, requiresManagerApproval } from "@/lib/functionRegistry"
+import { canAccessAdministrationSlaReminders, MODULE_REGISTRY, requiresManagerApproval } from "@/lib/functionRegistry"
 import { addAdminSlaReminder, markAdminSlaReminder, readAdminSlaReminders } from "@/lib/adminSlaReminderStore"
 import { sendAdminSlaReminderEmail } from "@/lib/emailService"
 import { requestStore } from "@/lib/requestStore"
@@ -97,7 +97,7 @@ export function runAdminSlaReminderCheck(now = new Date()) {
   )
   let created = 0
   for (const request of requestStore.getAll()) {
-    if (functionForModule(request.module) !== "admin" || TERMINAL.has(String(request.status))) continue
+    if (MODULE_REGISTRY[request.module]?.owner !== "admin" || TERMINAL.has(String(request.status))) continue
     const start = resolveStart(request)
     if (!start || !hasReachedWorkingDay(start.at, reminderDay, now)) continue
     const recordId = `ADM-SLA-WORKDAY${reminderDay}-${request.id}-${start.at.slice(0, 10)}`

@@ -66,13 +66,17 @@ class FeedbackStoreManager {
   }
 
   /** Create a pending survey for a request and persist it. */
-  createSurvey(input: Omit<StoredFeedbackSurvey, "id" | "status" | "createdAt">): StoredFeedbackSurvey {
+  createSurvey(input: Omit<StoredFeedbackSurvey, "id" | "status" | "createdAt">, replacePendingId?: string): StoredFeedbackSurvey {
     const survey: StoredFeedbackSurvey = {
       ...input,
       // This id is used as the bearer token in a public feedback link.
       id: `FB-${crypto.randomUUID()}`,
       status: "pending",
       createdAt: new Date().toISOString(),
+    }
+    if (replacePendingId) {
+      this.data.surveys = this.data.surveys.filter(old =>
+        old.id !== replacePendingId || old.status !== "pending" || old.requestId !== input.requestId)
     }
     this.data.surveys.push(survey)
     writeToDisk(this.data)

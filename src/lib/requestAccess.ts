@@ -29,7 +29,7 @@ function classifyCompany(request: EngineRequest): EngineRequest {
  * information side-channel for records hidden by module, company, requester,
  * or CC-recipient access rules.
  */
-export function getVisibleRequestIds(viewer: Viewer): Set<string> {
+function visibleRequests(viewer: Viewer, requests: EngineRequest[]) {
   const userWithModules: UserWithModuleAccess = {
     id: viewer.id ?? undefined,
     email: viewer.email ?? undefined,
@@ -40,28 +40,31 @@ export function getVisibleRequestIds(viewer: Viewer): Set<string> {
   }
   const isBuchiViewer = viewer.role?.toLowerCase().includes("buchi")
     || getCompanyFromEmail(viewer.email)?.id === "buchi"
-  const classified = requestStore.getAll().map(classifyCompany)
+  const classified = requests.map(classifyCompany)
   const companyScoped = isBuchiViewer
     ? scopeRequestsByModuleAccess(classified, userWithModules, viewer)
     : classified
 
-  return new Set(companyScoped
-    .filter((request) => isRequestVisibleToViewer({
-      moduleId: request.module,
-      role: viewer.role,
-      permissions: viewer.permissions ?? [],
-      readAllModules: viewer.readAllModules ?? [],
-      viewerEmail: viewer.email,
-      requesterEmail: request.requesterEmail,
-      ccEmails: [
-        ...(Array.isArray((request.payload as any)?.ccEmails) ? (request.payload as any).ccEmails : []),
-        ...(Array.isArray(request.adminCc) ? request.adminCc : []),
-      ],
-    }))
-    .map((request) => request.id))
+  return companyScoped.filter((request) => isRequestVisibleToViewer({
+    moduleId: request.module,
+    role: viewer.role,
+    permissions: viewer.permissions ?? [],
+    readAllModules: viewer.readAllModules ?? [],
+    viewerEmail: viewer.email,
+    requesterEmail: request.requesterEmail,
+    ccEmails: [
+      ...(Array.isArray((request.payload as any)?.ccEmails) ? (request.payload as any).ccEmails : []),
+      ...(Array.isArray(request.adminCc) ? request.adminCc : []),
+    ],
+  }))
+}
+
+export function getVisibleRequestIds(viewer: Viewer): Set<string> {
+  return new Set(visibleRequests(viewer, requestStore.getAll()).map(request => request.id))
 }
 
 /** Server-side gate for request subresources such as attachments. */
 export function canAccessRequest(viewer: Viewer, requestId: string): boolean {
-  return getVisibleRequestIds(viewer).has(requestId)
+  const request = requestStore.get(requestId)
+  return Boolean(request && visibleRequests(viewer, [request]).length)
 }

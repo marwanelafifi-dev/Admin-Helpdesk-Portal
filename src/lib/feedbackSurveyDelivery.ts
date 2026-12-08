@@ -1,6 +1,7 @@
 import { sendFeedbackSurveyEmail } from "@/lib/emailService"
 import { feedbackStore } from "@/lib/feedbackStore"
-import { functionForModule } from "@/lib/functionRegistry"
+import { portalMailboxes, singleMailbox } from "@/lib/emailAudience"
+import { MODULE_REGISTRY } from "@/lib/functionRegistry"
 import { loadSettingsServer } from "@/lib/settingsServer"
 
 type FeedbackEligibleRequest = {
@@ -13,14 +14,24 @@ type FeedbackEligibleRequest = {
 }
 
 export type FeedbackSurveyDeliveryResult =
-  | { outcome: "sent"; surveyId: string; retried: boolean }
-  | { outcome: "skipped"; reason: "not_completed" | "missing_requester_email" | "surveys_disabled" | "already_sent" }
-  | { outcome: "failed"; surveyId: string; error: string }
+  | { outcome: "sent"; retried: boolean }
+  | { outcome: "skipped"; reason: "not_completed" | "missing_requester_email" | "invalid_recipient" | "unknown_module" | "surveys_disabled" | "already_sent" }
+  | { outcome: "failed"; error: string }
 
-/** Server-owned survey delivery for every request function. */
+const inFlight = new Map<string, Promise<FeedbackSurveyDeliveryResult>>()
+
+/** Completion, manual sends and retries can arrive together. */
 export async function deliverFeedbackSurveyForRequest(
   request: FeedbackEligibleRequest,
 ): Promise<FeedbackSurveyDeliveryResult> {
+  const current = inFlight.get(request.id)
+  if (current) return current
+  const delivery = deliverSurvey(request).finally(() => inFlight.delete(request.id))
+  inFlight.set(request.id, delivery)
+  return delivery
+}
+
+async function deliverSurvey(request: FeedbackEligibleRequest): Promise<FeedbackSurveyDeliveryResult> {
   if (request.status !== "completed" && request.status !== "delivered") {
     return { outcome: "skipped", reason: "not_completed" }
   }
@@ -28,7 +39,10 @@ export async function deliverFeedbackSurveyForRequest(
     return { outcome: "skipped", reason: "missing_requester_email" }
   }
 
-  const functionId = functionForModule(request.module)
+  const functionId = MODULE_REGISTRY[request.module]?.owner
+  if (!functionId) return { outcome: "skipped", reason: "unknown_module" }
+  const email = singleMailbox(request.requesterEmail)
+  if (!email || !portalMailboxes(functionId).isPersonal(email)) return { outcome: "skipped", reason: "invalid_recipient" }
   const surveySettings = loadSettingsServer().feedbackSurveysByFunction?.[functionId]
   if (!surveySettings?.enabled) {
     console.log(`[feedback] Surveys disabled for ${functionId}; skipping ${request.id}`)
@@ -36,18 +50,19 @@ export async function deliverFeedbackSurveyForRequest(
   }
 
   const pendingSurvey = feedbackStore.findPendingForRequest(request.id)
-  if (feedbackStore.hasSurveyForRequest(request.id) && !pendingSurvey) {
+  if (pendingSurvey?.status === "sent" || feedbackStore.findCompletedForRequest(request.id)) {
     console.log(`[feedback] Skipping survey for ${request.id}; it was already sent or completed`)
     return { outcome: "skipped", reason: "already_sent" }
   }
 
-  const survey = pendingSurvey ?? feedbackStore.createSurvey({
+  const sameRecipient = pendingSurvey && singleMailbox(pendingSurvey.requesterEmail) === email && pendingSurvey.module === request.module
+  const survey = sameRecipient ? pendingSurvey : feedbackStore.createSurvey({
     requestId: request.id,
-    requesterEmail: request.requesterEmail,
+    requesterEmail: email,
     requesterName: request.requesterName || "Unknown User",
     requestTitle: request.title || request.id,
     module: request.module,
-  })
+  }, pendingSurvey?.id)
 
   try {
     await sendFeedbackSurveyEmail({
@@ -61,11 +76,11 @@ export async function deliverFeedbackSurveyForRequest(
       customBody: surveySettings.body || undefined,
     })
     feedbackStore.markSent(survey.id)
-    console.log(`[feedback] Survey ${survey.id} emailed for request ${request.id}`)
-    return { outcome: "sent", surveyId: survey.id, retried: Boolean(pendingSurvey) }
+    console.log(`[feedback] Survey emailed for request ${request.id}`)
+    return { outcome: "sent", retried: Boolean(pendingSurvey) }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown email delivery error"
-    console.error(`[feedback] Survey ${survey.id} delivery failed for ${request.id}:`, message)
-    return { outcome: "failed", surveyId: survey.id, error: "Feedback email delivery failed; the survey remains queued for retry." }
+    console.error(`[feedback] Survey delivery failed for ${request.id}:`, message)
+    return { outcome: "failed", error: "Feedback email delivery failed; the survey remains queued for retry." }
   }
 }

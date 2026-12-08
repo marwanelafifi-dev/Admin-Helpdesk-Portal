@@ -4,6 +4,7 @@ import type { RenewalEmployee } from "./contractRenewals"
 import { signApprovalToken } from "./approvalToken"
 import fs from "fs"
 import path from "path"
+import { mailboxList, portalMailboxes, singleMailbox } from "./emailAudience"
 import { FUNCTION_EMAILS, getFunctionEmailSenderName, readEmailConfig, type EmailFunctionId } from "./emailConfig"
 import { DEFAULT_ANNOUNCEMENT_SIGNATURE } from "./announcementStore"
 import { functionForModule, requestDetailPathForModule, requestModuleLabel } from "./functionRegistry"
@@ -123,7 +124,7 @@ function financeLineItemsTable(headers: string[], rows: string[][], totals?: Rec
 
 function configKey(saved: ReturnType<typeof readEmailConfig>) {
   if (saved?.method && saved?.values) {
-    return `${saved.method}|${saved.values.smtp_user ?? ""}|${saved.values.smtp_password ?? ""}`
+    return JSON.stringify(saved)
   }
   return `env|${process.env.SMTP_HOST ?? ""}|${process.env.SMTP_USER ?? ""}|${process.env.SMTP_PASSWORD ?? ""}|${process.env.SMTP_PORT ?? ""}`
 }
@@ -146,9 +147,15 @@ const POOL_OPTIONS = {
 
 function createTransporter(functionId: EmailFunctionId = "admin") {
   const saved = readEmailConfig(functionId)
-  if (!saved && functionId !== "admin") {
+  if ((!saved?.method || !saved.values) && functionId !== "admin") {
     const label = functionId === "hr" ? "HR" : "Finance"
     throw new Error(`${label} email configuration is required. Configure its own account and App Password in Platform Administration → Notifications.`)
+  }
+  const sender = singleMailbox(emailAddressFrom(resolveFromAddress("", functionId)))
+  const authenticatedMailbox = singleMailbox(saved?.values?.smtp_user || (functionId === "admin" && process.env.SMTP_USER))
+  const mailboxes = portalMailboxes(functionId)
+  if (!sender || mailboxes.isForeign(sender) || (authenticatedMailbox && mailboxes.isForeign(authenticatedMailbox))) {
+    throw new Error("Email delivery requires a sender belonging to the selected portal.")
   }
   const key = configKey(saved)
 
@@ -164,6 +171,12 @@ function createTransporter(functionId: EmailFunctionId = "admin") {
   let transporter: any
   if (saved?.method && saved?.values) {
     const v = saved.values
+    if (functionId !== "admin" && !singleMailbox(v.smtp_user)) {
+      throw new Error("Configure the sending address for this portal.")
+    }
+    if (["gmail_app_password", "smtp_relay"].includes(saved.method) && (!singleMailbox(v.smtp_user) || !v.smtp_password)) {
+      throw new Error("Configure the sender email and password for this portal.")
+    }
     if (saved.method === "gmail_app_password") {
       transporter = nodemailer.createTransport({
         host: "smtp.gmail.com", port: 465, secure: true,
@@ -176,7 +189,22 @@ function createTransporter(functionId: EmailFunctionId = "admin") {
         auth: { user: v.smtp_user, pass: v.smtp_password },
         ...POOL_OPTIONS,
       })
+    } else if (saved.method === "gmail_oauth2") {
+      if (!v.oauth2_client_id || !v.oauth2_client_secret || !v.oauth2_refresh_token) throw new Error("Incomplete Gmail OAuth2 credentials.")
+      transporter = nodemailer.createTransport({
+        host: "smtp.gmail.com", port: 465, secure: true, ...POOL_OPTIONS,
+        auth: { type: "OAuth2", user: v.smtp_user, clientId: v.oauth2_client_id, clientSecret: v.oauth2_client_secret, refreshToken: v.oauth2_refresh_token },
+      })
+    } else if (saved.method === "ses") {
+      if (!v.aws_access_key || !v.aws_secret_key) throw new Error("Incomplete Amazon SES SMTP credentials.")
+      transporter = nodemailer.createTransport({
+        host: `email-smtp.${v.aws_region || "us-east-1"}.amazonaws.com`, port: 587, secure: false, ...POOL_OPTIONS,
+        auth: { user: v.aws_access_key, pass: v.aws_secret_key },
+      })
     } else {
+      if (functionId !== "admin") throw new Error("Configure a dedicated SMTP sending method for this portal.")
+      const envUser = singleMailbox(process.env.SMTP_USER)
+      if (envUser && mailboxes.isForeign(envUser)) throw new Error("Configure an Administration SMTP account.")
       // Unknown saved method — fall through to env-based config below.
       const port = parseInt(process.env.SMTP_PORT || "587")
       const secure = process.env.SMTP_SECURE === "true" || port === 465
@@ -282,9 +310,9 @@ function getReplyToAddress(requestId: string, functionId: EmailFunctionId = "adm
     process.env.SMTP_USER ||
     "adminhelpdesk@si-ware.com"
 
-  if (!replyToBase.includes("@")) return undefined
-
-  const [localPart, domain] = replyToBase.split("@")
+  const configured = singleMailbox(replyToBase)
+  const mailbox = configured && !portalMailboxes(functionId).isForeign(configured) ? configured : FUNCTION_EMAILS[functionId]
+  const [localPart, domain] = mailbox.split("@")
   const normalizedRequestId = requestId.toLowerCase().replace(/[^a-z0-9-]/g, "-")
   return `${localPart}+request-${normalizedRequestId}@${domain}`
 }
@@ -293,7 +321,22 @@ export function getRequestEmailSubject(requestTitle: string, requestId: string) 
   return `${requestTitle} - ${requestId}`
 }
 
+function recipientFields(value: unknown): unknown[] {
+  if (value == null) return []
+  return Array.isArray(value) ? value : [value]
+}
+
 async function sendMailWithRetry(transporter: any, mailOptions: any, maxRetries = 3) {
+  // Each caller supplies individual mailboxes. Reject malformed legacy records
+  // before SMTP can interpret a single field as a list or group of recipients.
+  const primary = recipientFields(mailOptions.to)
+  const copies = recipientFields(mailOptions.cc)
+  if (!primary.length || [...primary, ...copies].some(address => !singleMailbox(address))) {
+    throw new Error("Email delivery requires a valid mailbox for each recipient")
+  }
+  const to = mailboxList(primary)
+  const cc = mailboxList(copies).filter(address => !to.includes(address))
+  mailOptions = { ...mailOptions, to, cc: cc.length ? cc : undefined }
   if (typeof mailOptions?.html === "string") {
     mailOptions = { ...mailOptions, html: applyFormalPortalEmailStyle(mailOptions.html) }
   }
@@ -587,12 +630,7 @@ export async function sendFinanceSlaReminderEmail(params: {
   slaWorkingDays: number
   deadline: string
 }) {
-  const financeConfig = readEmailConfig("finance")
-  // Finance has its own sender when configured. Until then, use the existing
-  // secure Administration SMTP configuration so the Finance mailbox still
-  // receives critical SLA notifications rather than silently missing them.
-  const senderFunction: EmailFunctionId = financeConfig ? "finance" : "admin"
-  const transporter = createTransporter(senderFunction)
+  const transporter = createTransporter("finance")
   const logoBuffer = getLogoBuffer()
   const actionUrl = `${getBaseUrl()}${requestDetailPathForModule(params.module, params.requestId)}`
   const moduleLabel = requestModuleLabel(params.module)
@@ -627,7 +665,7 @@ export async function sendFinanceSlaReminderEmail(params: {
   })
 
   await sendMailWithRetry(transporter, {
-    from: resolveFromAddress("Si-Ware Finance Team", senderFunction),
+    from: resolveFromAddress("Si-Ware Finance Team", "finance"),
     to: "ap@si-ware.com",
     subject: `[Action required] Finance SLA reminder — ${params.requestId}`,
     html,
@@ -2016,7 +2054,7 @@ export async function sendRenewalDeliveryTest(previewId: string, number: number,
 export async function sendContractRenewalEmail(params: ContractRenewalDetails & { to: string; cc: string[]; cycleId: string; managerEmail: string }) {
   await sendMailWithRetry(createTransporter("hr"), {
     ...contractRenewalMessage(params, params.cycleId, params.managerEmail),
-    to: params.to, cc: params.cc.join(",") || undefined,
+    to: params.to, cc: params.cc.length ? params.cc : undefined,
     subject: `[Action required] Contract renewal – ${params.employeeName} – ends ${params.contractEnd}`,
   })
 }

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import nodemailer from "nodemailer"
+import { singleMailbox } from "@/lib/emailAudience"
 import { auth } from "@/auth"
 import { hasPermission, isSuperAdmin } from "@/lib/access"
 
@@ -143,14 +144,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(result)
     }
 
-    if (!body.to) {
+    const recipient = singleMailbox(body.to)
+    if (!recipient) {
       return NextResponse.json(
-        { error: "Email address (to) is required" },
+        { error: "Enter one valid recipient email" },
         { status: 400 }
       )
     }
 
-    const result = await sendTestEmail(body.to)
+    const result = await sendTestEmail(recipient)
     return NextResponse.json(result)
   } catch (error) {
     console.error("[email-test] Error:", error)

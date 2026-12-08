@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { canAccessRequest } from "@/lib/requestAccess"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { deletedRequestStore } from "@/lib/deletedRequestStore"
@@ -168,6 +169,7 @@ export async function POST(req: Request) {
     operation?: "create" | "upsert" | "import"
     request?: EngineRequest
     requests?: EngineRequest[]
+    audit?: { action: string; details?: string }
     module?: string
   }
 
@@ -236,7 +238,22 @@ export async function POST(req: Request) {
     assignedToName: incoming.assignedToName ?? null,
     assignedToEmail: incoming.assignedToEmail ?? null,
   }
-  const existing = requestStore.getAll().find((r) => r.id === incoming.id)
+  const existing = requestStore.get(incoming.id)
+  if (existing && !canAccessRequest(session.user, existing.id)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
+  if (existing && existing.module !== incoming.module) {
+    return NextResponse.json({ error: "A saved request must stay in its original portal module." }, { status: 409 })
+  }
+  if (body.operation === "create" && incoming.clientRequestId) {
+    const prior = requestStore.getAll().find(r => r.clientRequestId === incoming.clientRequestId)
+    if (prior) {
+      if (prior.module !== incoming.module || !session.user.email || prior.requesterEmail.toLowerCase() !== session.user.email.toLowerCase()) {
+        return NextResponse.json({ error: "Request creation conflict" }, { status: 409 })
+      }
+      return NextResponse.json({ request: prior })
+    }
+  }
 
   // Validate assignments on the server as well as in the selector. This
   // prevents stale clients or direct API calls from routing work to another
@@ -354,6 +371,7 @@ export async function POST(req: Request) {
   const requestToSave = {
     ...incoming,
     ...assignee,
+    requesterId: existing?.requesterId ?? session.user.id ?? incoming.requesterId,
     requesterEmail,
     companyId: company?.id,
     companyName: company?.name,
@@ -380,10 +398,16 @@ export async function POST(req: Request) {
     && /^HRLTR-\d{10,}-[a-z0-9]+$/i.test(incoming.id)
   if (isLegacyTravelLetter) {
     const linkedTravelRequestId = (incoming.payload as any)?.linkedTravelRequestId
+    if (!linkedTravelRequestId || !canAccessRequest(session.user, linkedTravelRequestId)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    }
     const alreadyMigrated = requestStore.getAll().find((item) =>
       item.module === "hr_travel_letter"
       && (item.payload as any)?.linkedTravelRequestId === linkedTravelRequestId
     )
+    if (alreadyMigrated && !canAccessRequest(session.user, alreadyMigrated.id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    }
     const saved = alreadyMigrated ?? requestStore.create({
       ...requestToSave,
       clientRequestId: requestToSave.clientRequestId ?? incoming.id,
@@ -434,7 +458,7 @@ export async function POST(req: Request) {
       action: isNew ? "request_created" : "cc_recipients_updated",
       targetId: saved.id,
       targetTitle: saved.title,
-      details: isNew ? `${saved.module} request created` : String(body.audit.details),
+      details: isNew ? `${saved.module} request created` : String(body.audit?.details ?? ""),
       category: "request",
       outcome: "success",
     })

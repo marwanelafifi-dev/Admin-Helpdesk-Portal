@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { canAccessRequest } from "@/lib/requestAccess"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
@@ -30,6 +31,8 @@ export async function POST(
   if (!request) {
     return NextResponse.json({ error: "Request not found" }, { status: 404 })
   }
+
+  if (!canAccessRequest(session.user, id)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
 
   const peopleTeam = loadSettingsServer().supportFunctionAvailability.people
   if (!peopleTeam.enabled) {

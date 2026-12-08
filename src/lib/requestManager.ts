@@ -30,28 +30,17 @@ export function resolveRequestManagerEmail(request: EngineRequest): string | und
     typeof payload.directManagerName === "string" ? payload.directManagerName.trim() : ""
   )
   if (!name) return undefined
-  // Check both managers and authorized_managers lists
+  // Prefer a persisted address. A legacy display name must identify one mailbox.
   const cd = readCompanyData(companyFromEmail(request.requesterEmail))
-  for (const m of [...(cd.authorized_managers ?? []), ...(cd.managers ?? [])]) {
-    if (typeof m === "string") {
-      if (m.toLowerCase() === name.toLowerCase() && m.includes("@")) return m.toLowerCase()
-    } else if (m && typeof m === "object") {
-      if ((m.name ?? "").toLowerCase() === name.toLowerCase()) {
-        return ((m.email ?? "") as string).toLowerCase() || undefined
-      }
-    }
-  }
-  const user = readUsers().find((item) =>
-    item.active &&
-    (
-      item.email.toLowerCase() === name.toLowerCase() ||
-      item.name.trim().toLowerCase() === name.toLowerCase()
-    )
-  )
-  if (user?.email) return user.email.trim().toLowerCase()
-
-  if (name.includes("@")) return name.toLowerCase()
-  return undefined
+  const key = name.toLowerCase()
+  if (key.includes("@")) return key
+  const listed = [...(cd.authorized_managers ?? []), ...(cd.managers ?? [])].flatMap(entry =>
+    entry && typeof entry !== "string" && entry.name?.trim().toLowerCase() === key && entry.email ? [entry.email] : [])
+  const matches = listed.length ? listed : readUsers().filter(user => user.active &&
+    user.name.trim().toLowerCase() === key && companyFromEmail(user.email) === companyFromEmail(request.requesterEmail))
+    .map(user => user.email)
+  const addresses = [...new Set(matches.map(email => email.trim().toLowerCase()).filter(Boolean))]
+  return addresses.length === 1 ? addresses[0] : undefined
 }
 
 /** Find the Direct Manager display name for a request. */

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { canAccessRequest } from "@/lib/requestAccess"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { signApprovalToken } from "@/lib/approvalToken"
@@ -35,6 +36,7 @@ export async function POST(
   if (!request) {
     return NextResponse.json({ error: "Request not found" }, { status: 404 })
   }
+  if (!canAccessRequest(session.user, id)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   if (!["purchase", "shipping", "travel"].includes(request.module)) {
     return NextResponse.json({ error: "Only Purchase, Shipping, and Travel requests use this flow" }, { status: 400 })
   }
