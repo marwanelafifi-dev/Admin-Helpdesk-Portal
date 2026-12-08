@@ -274,8 +274,9 @@ function getRequestThreadHeaders(requestId: string) {
   }
 }
 
-function getReplyToAddress(requestId: string) {
+function getReplyToAddress(requestId: string, functionId: EmailFunctionId = "admin") {
   const replyToBase =
+    (functionId === "finance" ? FUNCTION_EMAILS.finance : undefined) ||
     process.env.EMAIL_REPLY_TO ||
     process.env.SMTP_REPLY_TO ||
     process.env.SMTP_USER ||
@@ -470,7 +471,7 @@ export async function sendRequestUpdateEmail(params: {
   const actor = params.actorName || "A team member"
   const moduleLabel = requestModuleLabel(params.module)
   const threadHeaders = getRequestThreadHeaders(params.requestId)
-  const replyTo = getReplyToAddress(params.requestId)
+  const replyTo = getReplyToAddress(params.requestId, emailFn)
 
   const subject = getRequestEmailSubject(params.requestTitle, params.requestId)
 

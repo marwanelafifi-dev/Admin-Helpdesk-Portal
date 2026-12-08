@@ -1,5 +1,5 @@
 import { mockUsers } from "@/lib/mock-data"
-import type { FunctionId } from "@/lib/functionRegistry"
+import { functionForModule, requestModuleLabel, type FunctionId } from "@/lib/functionRegistry"
 
 export interface StoredNotification {
   id: string
@@ -23,6 +23,7 @@ export function notificationActionUrl(notification: StoredNotification, function
 
 const STORAGE_KEY = "arp_notifications"
 const ADMIN_HELPDESK_EMAIL = "adminhelpdesk@si-ware.com"
+const FINANCE_AP_EMAIL = "ap@si-ware.com"
 const subscribers = new Set<(notifications: StoredNotification[]) => void>()
 
 // BroadcastChannel for cross-tab sync (Phase D)
@@ -256,6 +257,7 @@ async function notifyByEmail(params: {
   if (typeof window === "undefined") return
 
   const actionUserEmail = params.actionUserEmail?.toLowerCase()
+  const mailbox = functionForModule(params.module) === "finance" ? FINANCE_AP_EMAIL : ADMIN_HELPDESK_EMAIL
 
   let uniqueRecipients: string[]
   let ccEmails: string[]
@@ -268,7 +270,7 @@ async function notifyByEmail(params: {
     // TO: owner + adminhelpdesk + all CC recipients (always include requester)
     uniqueRecipients = Array.from(new Set([
       ownerEmail,
-      ADMIN_HELPDESK_EMAIL,
+      mailbox,
       ...(params.ccEmails ?? []).filter((e): e is string => Boolean(e)),
     ].filter((e): e is string => Boolean(e))))
 
@@ -281,7 +283,7 @@ async function notifyByEmail(params: {
 
     const allEmails = Array.from(new Set([
       ownerEmail,
-      ADMIN_HELPDESK_EMAIL,
+      mailbox,
       ...(params.ccEmails ?? []).filter((e): e is string => Boolean(e)),
     ].filter((e): e is string => Boolean(e))))
 
@@ -546,11 +548,9 @@ export function createNewRequestNotifications(params: {
     })
   })
 
-  // Email recipients:
-  //   To: every Administration Team member + the requester + adminhelpdesk.
-  //   Cc: form-provided CC emails + the selected Direct Manager (if any).
-  //   Anyone already on the To: line is dropped from Cc.
-  void fetchAdminUsers().then((admins) => {
+  const finance = functionForModule(params.module) === "finance"
+  // Finance submissions go to its operational mailbox with explicit request CCs.
+  void (finance ? Promise.resolve([]) : fetchAdminUsers()).then((admins) => {
     const adminEmails = admins.map((u) => u.email).filter(Boolean)
 
     const toSet = new Set<string>()
@@ -558,9 +558,12 @@ export function createNewRequestNotifications(params: {
       const trimmed = (e ?? "").trim().toLowerCase()
       if (trimmed) toSet.add(trimmed)
     }
-    adminEmails.forEach(addTo)
-    addTo(params.requesterEmail)
-    addTo(ADMIN_HELPDESK_EMAIL)
+    if (finance) addTo(FINANCE_AP_EMAIL)
+    else {
+      adminEmails.forEach(addTo)
+      addTo(params.requesterEmail)
+      addTo(ADMIN_HELPDESK_EMAIL)
+    }
     const recipients = Array.from(toSet)
 
     const ccSet = new Set<string>()
@@ -581,11 +584,12 @@ export function createNewRequestNotifications(params: {
         to: recipients,
         cc: ccList.length > 0 ? ccList : undefined,
         updateType: "request_updated",
+        notificationEvent: "new_request",
         requestId: params.requestId,
         requestTitle: params.requestTitle,
         module: params.module,
         actorName: params.requesterName,
-        preview: `New ${params.module} request submitted by ${params.requesterName}`,
+        preview: `New ${requestModuleLabel(params.module)} request submitted by ${params.requesterName}`,
       }),
     }).catch(() => {})
   })

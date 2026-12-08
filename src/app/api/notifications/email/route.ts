@@ -5,11 +5,13 @@ import { requestStore } from "@/lib/requestStore"
 import { hasRecordedApproval } from "@/lib/approvalRules"
 import { commentsStore } from "@/lib/commentsStore"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
+import { functionForModule } from "@/lib/functionRegistry"
 
 type RequestUpdatePayload = {
   to?: string[]
   cc?: string[]
   updateType?: "status" | "comment" | "request_updated"
+  notificationEvent?: "new_request"
   requestId?: string
   requestTitle?: string
   module?: string
@@ -115,15 +117,22 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const suppliedRecipients = Array.isArray(body.to) ? body.to.filter(Boolean) : []
+    const liveRequest = requestStore.getAll().find(request => request.id === body.requestId)
+    const module = liveRequest?.module || body.module
+    const finance = functionForModule(module) === "finance"
+    const newRequest = body.updateType === "request_updated" && (
+      body.notificationEvent === "new_request" || /^New .+ request submitted by /i.test(body.preview || "")
+    )
+    const suppliedRecipients = finance && newRequest ? [FINANCE_AP_EMAIL] : Array.isArray(body.to) ? body.to.filter(Boolean) : []
+    if (finance && body.updateType === "status") suppliedRecipients.push(FINANCE_AP_EMAIL)
     const suppliedCc = Array.isArray(body.cc) ? body.cc.filter(Boolean) : []
     const excludeCommentMailbox = body.updateType === "comment"
-    const recipients = excludeCommentMailbox
+    const recipients = (excludeCommentMailbox
       ? filterCommentMailboxRecipient(suppliedRecipients)
-      : suppliedRecipients
-    const ccRecipients = excludeCommentMailbox
+      : suppliedRecipients).filter(email => !finance || email.trim().toLowerCase() !== ADMIN_HELPDESK_EMAIL)
+    const ccRecipients = (excludeCommentMailbox
       ? filterCommentMailboxRecipient(suppliedCc)
-      : suppliedCc
+      : suppliedCc).filter(email => !finance || (email.trim().toLowerCase() !== ADMIN_HELPDESK_EMAIL && !recipients.some(to => to.trim().toLowerCase() === email.trim().toLowerCase())))
 
     if (recipients.length === 0) {
       console.warn("[email] No eligible recipients for notification", {
@@ -155,7 +164,7 @@ export async function POST(req: NextRequest) {
       updateType: body.updateType,
       requestId: body.requestId,
       requestTitle: body.requestTitle,
-      module: body.module,
+      module,
       actorName: body.actorName,
       preview: body.preview,
       previousStatus: body.previousStatus,

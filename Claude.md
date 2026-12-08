@@ -1861,6 +1861,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 
 ## Phase 7w: Department Email Routing, Credential Validation, and Scale Readiness Review (20 Sep 2026)
 
+- [x] Finance new-request emails use only `ap@si-ware.com` in To, preserving explicitly selected form CCs and the selected manager in CC. The shared client skips Administration Team email fan-out for Finance submissions, and the server enforces Finance submission routing for older browser bundles using the stored request module. Finance status updates include ap and exclude adminhelpdesk. Finance reply-to aliases use ap+request-ID@si-ware.com. Direct assignment and comment-recipient rules continue through their existing paths.
 - [x] Finance-owned requests use `ap@si-ware.com` as the department mailbox. HR-owned requests use `hr@si-ware.com`. Administration-owned requests retain `adminhelpdesk@si-ware.com` and their existing Administration Team email behavior.
 - [x] Finance and HR request submissions, status updates, comments, and approval routing use their function mailbox and continue including request-specific/form CC recipients. Finance Team-wide email is not added to routine Finance messages; HR Team-wide email is not added to routine HR messages. Approval decisions follow the owner function's recipient policy.
 - [x] The Finance Invoice Payment request submission passes its selected approver into the new-request CC list.
