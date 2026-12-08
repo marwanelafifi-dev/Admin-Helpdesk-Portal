@@ -4,7 +4,7 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { startBackupHealthMonitor } = await import("@/lib/backupCron")
     const { startAnnouncementScheduler } = await import("@/lib/announcementScheduler")
-    const { startFinanceSlaReminderScheduler } = await import("@/lib/financeSlaReminderScheduler")
+    const { startRequestSlaReminderScheduler } = await import("@/lib/financeSlaReminderScheduler")
     const { startAdminSlaReminderScheduler } = await import("@/lib/adminSlaReminderScheduler")
     const { startContractRenewalScheduler } = await import("@/lib/contractRenewalScheduler")
     if (process.env.NEXT_PHASE !== "phase-production-build") {
@@ -13,7 +13,7 @@ export async function register() {
     }
     startBackupHealthMonitor()
     startAnnouncementScheduler()
-    startFinanceSlaReminderScheduler()
+    startRequestSlaReminderScheduler()
     startAdminSlaReminderScheduler()
     startContractRenewalScheduler()
   }

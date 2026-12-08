@@ -110,6 +110,7 @@ export default function AdminSettingsPage() {
   const [sidebarSave, setSidebarSave] = useState<SaveState>("idle")
   const [headerSave, setHeaderSave] = useState<SaveState>("idle")
   const [feedbackSave, setFeedbackSave] = useState<SaveState>("idle")
+  const [peopleSlaSave, setPeopleSlaSave] = useState<SaveState>("idle")
   const [financeSlaSave, setFinanceSlaSave] = useState<SaveState>("idle")
   const [adminSlaSave, setAdminSlaSave] = useState<SaveState>("idle")
   const [prePaidInvoiceSlaSave, setPrePaidInvoiceSlaSave] = useState<SaveState>("idle")
@@ -144,6 +145,8 @@ export default function AdminSettingsPage() {
           setSettings((prev) => ({
             ...prev,
             feedbackSurveysByFunction: { ...prev.feedbackSurveysByFunction, ...data.settings.feedbackSurveysByFunction },
+            peopleSlaWorkingDays: String(data.settings.peopleSlaWorkingDays ?? prev.peopleSlaWorkingDays),
+            peopleSlaReminderDay: String(data.settings.peopleSlaReminderDay ?? prev.peopleSlaReminderDay),
             financeSlaWorkingDays: String(data.settings.financeSlaWorkingDays ?? prev.financeSlaWorkingDays),
             financeSlaReminderDay: String(data.settings.financeSlaReminderDay ?? prev.financeSlaReminderDay),
             adminSlaReminderDay: String(data.settings.adminSlaReminderDay ?? prev.adminSlaReminderDay),
@@ -287,32 +290,35 @@ export default function AdminSettingsPage() {
     }))
   }
 
-  async function persistFinanceSla() {
-    const slaDays = Number.parseInt(settings.financeSlaWorkingDays, 10)
-    const reminderDay = Number.parseInt(settings.financeSlaReminderDay, 10)
+  async function persistTeamSla(portal: "hr" | "finance") {
+    const daysKey = portal === "hr" ? "peopleSlaWorkingDays" : "financeSlaWorkingDays"
+    const reminderKey = portal === "hr" ? "peopleSlaReminderDay" : "financeSlaReminderDay"
+    const setSave = portal === "hr" ? setPeopleSlaSave : setFinanceSlaSave
+    const slaDays = Number(settings[daysKey])
+    const reminderDay = Number(settings[reminderKey])
     if (!Number.isInteger(slaDays) || slaDays < 2 || slaDays > 60 || !Number.isInteger(reminderDay) || reminderDay < 1 || reminderDay >= slaDays) {
-      setFinanceSlaSave("error")
-      setTimeout(() => setFinanceSlaSave("idle"), 3000)
+      setSave("error")
+      setTimeout(() => setSave("idle"), 3000)
       return
     }
 
-    setFinanceSlaSave("saving")
+    setSave("saving")
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
       const response = await fetch("/api/admin/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          financeSlaWorkingDays: String(slaDays),
-          financeSlaReminderDay: String(reminderDay),
+          [daysKey]: String(slaDays),
+          [reminderKey]: String(reminderDay),
         }),
       })
-      if (!response.ok) throw new Error("Failed to save Finance SLA settings")
-      setFinanceSlaSave("saved")
-      setTimeout(() => setFinanceSlaSave("idle"), 3000)
+      if (!response.ok) throw new Error("Failed to save SLA settings")
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+      setSave("saved")
+      setTimeout(() => setSave("idle"), 3000)
     } catch {
-      setFinanceSlaSave("error")
-      setTimeout(() => setFinanceSlaSave("idle"), 3000)
+      setSave("error")
+      setTimeout(() => setSave("idle"), 3000)
     }
   }
 
@@ -516,6 +522,27 @@ export default function AdminSettingsPage() {
         </CardContent>
       </Card>
 
+      <Card className="border shadow-sm">
+        <CardHeader className="border-b bg-gray-50 rounded-t-lg">
+          <CardTitle className="text-base font-semibold text-gray-900">People Team SLA</CardTitle>
+          <p className="text-xs text-gray-500">Applies to open People Team requests. Working days run Sunday through Thursday in Cairo, starting the day after submission.</p>
+        </CardHeader>
+        <CardContent className="p-6 space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="people-sla-days">Deadline in working days</Label>
+              <Input id="people-sla-days" type="number" min="2" max="60" step="1" value={settings.peopleSlaWorkingDays} onChange={e => set("peopleSlaWorkingDays", e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="people-reminder-day">Reminder working day</Label>
+              <Input id="people-reminder-day" type="number" min="1" max={Math.max(1, Number(settings.peopleSlaWorkingDays) - 1)} step="1" value={settings.peopleSlaReminderDay} onChange={e => set("peopleSlaReminderDay", e.target.value)} />
+            </div>
+          </div>
+          <p className="text-xs text-gray-500">Choose a deadline of 2 to 60 working days and an earlier reminder day. The People Team sender emails human.resources@si-ware.com only.</p>
+          <SaveButton state={peopleSlaSave} onClick={() => persistTeamSla("hr")} label="Save People Team SLA" />
+        </CardContent>
+      </Card>
+
       {/* ── Finance SLA ── */}
       <Card className="border shadow-sm">
         <CardHeader className="border-b bg-gray-50 rounded-t-lg">
@@ -560,7 +587,7 @@ export default function AdminSettingsPage() {
             Reimbursement policy: requests are due within <strong>{settings.financeSlaWorkingDays || "—"} working days</strong>; the reminder is sent on working day <strong>{settings.financeSlaReminderDay || "—"}</strong>.
           </div>
           <p className="text-xs text-gray-500">The reminder day must be at least 1 and earlier than the SLA deadline.</p>
-          <SaveButton state={financeSlaSave} onClick={persistFinanceSla} label="Save Finance SLA" />
+          <SaveButton state={financeSlaSave} onClick={() => persistTeamSla("finance")} label="Save Finance SLA" />
         </CardContent>
       </Card>
 

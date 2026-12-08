@@ -31,6 +31,17 @@ export async function POST(req: NextRequest) {
     }
     body.adminSlaReminderDay = String(reminderDay)
   }
+  if (body.peopleSlaWorkingDays !== undefined || body.peopleSlaReminderDay !== undefined) {
+    const current = loadSettingsServer()
+    const dayNumber = (value: unknown) => typeof value === "number" || typeof value === "string" ? Number(value) : NaN
+    const days = dayNumber(body.peopleSlaWorkingDays === undefined ? current.peopleSlaWorkingDays : body.peopleSlaWorkingDays)
+    const reminder = dayNumber(body.peopleSlaReminderDay === undefined ? current.peopleSlaReminderDay : body.peopleSlaReminderDay)
+    if (!Number.isInteger(days) || days < 2 || days > 60 || !Number.isInteger(reminder) || reminder < 1 || reminder >= days) {
+      return NextResponse.json({ error: "Set a People Team deadline of 2 to 60 working days and a reminder day from 1 to the day before the deadline." }, { status: 400 })
+    }
+    body.peopleSlaWorkingDays = String(days)
+    body.peopleSlaReminderDay = String(reminder)
+  }
   if (body.financeSlaWorkingDays !== undefined || body.financeSlaReminderDay !== undefined) {
     const current = loadSettingsServer()
     const slaDays = Number.parseInt(String(body.financeSlaWorkingDays ?? current.financeSlaWorkingDays), 10)

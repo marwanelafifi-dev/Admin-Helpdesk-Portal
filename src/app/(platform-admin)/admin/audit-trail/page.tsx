@@ -341,6 +341,8 @@ async function buildAuditLog(): Promise<AuditEntry[]> {
           email_sent:            "Email sent",
           email_failed:          "Email failed",
           request_exported:      "Request export",
+          hr_sla_reminder_raised: "People Team SLA reminder raised",
+          hr_sla_email_delivered: "People Team SLA email delivered",
           finance_sla_reminder_raised: "Finance SLA reminder raised",
           finance_sla_email_delivered: "Finance SLA email delivered",
           admin_sla_reminder_raised: "Administration SLA reminder raised",

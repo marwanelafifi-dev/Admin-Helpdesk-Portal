@@ -615,12 +615,7 @@ export async function sendRequestUpdateEmail(params: {
   })
 }
 
-/**
- * A focused operational alert for Finance SLA events. This intentionally has
- * one recipient (ap@si-ware.com) so an SLA reminder does not fan out to CCs,
- * requesters, or unrelated portal users.
- */
-export async function sendFinanceSlaReminderEmail(params: {
+interface RequestSlaReminderEmail {
   requestId: string
   requestTitle: string
   module: string
@@ -631,8 +626,17 @@ export async function sendFinanceSlaReminderEmail(params: {
   reminderWorkingDay: number
   slaWorkingDays: number
   deadline: string
-}) {
-  const transporter = createTransporter("finance")
+}
+
+export function sendFinanceSlaReminderEmail(params: RequestSlaReminderEmail) {
+  return sendRequestSlaReminderEmail("finance", params)
+}
+
+export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", params: RequestSlaReminderEmail) {
+  if (functionForModule(params.module) !== portal) throw new Error("SLA sender must own the request module")
+  const team = portal === "finance" ? "Finance Team" : "People Team"
+  const label = portal === "finance" ? "Finance" : "People Team"
+  const transporter = createTransporter(portal)
   const logoBuffer = getLogoBuffer()
   const actionUrl = `${getBaseUrl()}${requestDetailPathForModule(params.module, params.requestId)}`
   const moduleLabel = requestModuleLabel(params.module)
@@ -641,8 +645,8 @@ export async function sendFinanceSlaReminderEmail(params: {
   const value = (input: string) => escapeHtml(input || "—")
   const body = `
     <div style="padding:30px 40px;color:#334155;font-size:14px;line-height:1.65;">
-      <p style="margin:0 0 16px;">Dear Finance Team,</p>
-      <p style="margin:0;">This request has reached its Finance SLA reminder point and requires review before its deadline.</p>
+      <p style="margin:0 0 16px;">Dear ${team},</p>
+      <p style="margin:0;">This request has reached its ${label} SLA reminder point and requires review before its deadline.</p>
       <div style="margin:22px 0;background:#fff8e7;border:1px solid #f5c451;border-left:4px solid #f59e0b;border-radius:10px;padding:16px 18px;">
         <table role="presentation" style="width:100%;border-collapse:collapse;">
           <tr><td style="padding:5px 0;width:120px;color:#64748b;font-weight:700;">Request</td><td style="padding:5px 0;color:#102a4c;font-weight:700;">${value(params.requestTitle)}</td></tr>
@@ -658,24 +662,24 @@ export async function sendFinanceSlaReminderEmail(params: {
     </div>`
 
   const html = formalEmailShell({
-    eyebrow: "Si-Ware Finance Team",
+    eyebrow: `Si-Ware ${team}`,
     title: "SLA reminder requires attention",
     reference: `${params.requestId} · deadline ${params.deadline}`,
     body,
-    footer: "This is an automated Finance SLA reminder from the Si-Ware Company Portal.",
+    footer: `This is an automated ${label} SLA reminder from the Si-Ware Company Portal.`,
     hasLogo: Boolean(logoBuffer),
   })
 
   await sendMailWithRetry(transporter, {
-    from: resolveFromAddress("Si-Ware Finance Team", "finance"),
-    to: "ap@si-ware.com",
-    subject: `[Action required] Finance SLA reminder — ${params.requestId}`,
+    from: resolveFromAddress(`Si-Ware ${team}`, portal),
+    to: FUNCTION_EMAILS[portal],
+    subject: `[Action required] ${label} SLA reminder — ${params.requestId}`,
     html,
     headers: {
       "X-ARP-Request-ID": params.requestId,
-      "X-ARP-Notification-Type": "finance_sla_reminder",
-      "X-ARP-Audit-Title": "Finance SLA reminder email",
-      "X-ARP-Audit-Context": `Finance SLA reminder; deadline ${params.deadline}`,
+      "X-ARP-Notification-Type": `${portal}_sla_reminder`,
+      "X-ARP-Audit-Title": `${label} SLA reminder email`,
+      "X-ARP-Audit-Context": `${label} SLA reminder; deadline ${params.deadline}`,
     },
     attachments: logoBuffer ? [{
       filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png",

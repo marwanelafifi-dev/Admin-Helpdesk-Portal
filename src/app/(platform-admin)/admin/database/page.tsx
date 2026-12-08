@@ -237,6 +237,12 @@ const SERVER_FILE_STORES = [
     icon: RotateCcw, color: "text-green-600", bg: "bg-green-50", border: "border-green-200",
   },
   {
+    key: "server:hr-sla-reminders",
+    label: "People Team SLA Reminder History",
+    description: "Open-request reminders and email delivery records for the People Team",
+    icon: Clock, color: "text-amber-700", bg: "bg-amber-50", border: "border-amber-200",
+  },
+  {
     key: "server:finance-sla-reminders",
     label: "Finance SLA Reminder History",
     description: "Sent Finance SLA reminder records; request data is not removed",
@@ -263,6 +269,7 @@ const SERVER_CLEAR_FILE_BY_KEY: Record<string, string> = {
   "server:notifications": "notifications.json",
   "server:attachments": "attachments.json",
   "server:deleted-requests": "deleted-requests.json",
+  "server:hr-sla-reminders": "hr-sla-reminders.json",
   "server:finance-sla-reminders": "finance-sla-reminders.json",
   "server:admin-sla-reminders": "admin-sla-reminders.json",
   "server:admin-surveys": "admin-survey.json",

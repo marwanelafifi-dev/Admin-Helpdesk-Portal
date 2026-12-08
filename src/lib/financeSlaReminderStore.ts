@@ -1,7 +1,7 @@
 import fs from "fs"
 import path from "path"
 
-export interface FinanceSlaReminderRecord {
+export interface RequestSlaReminderRecord {
   id: string
   requestId: string
   requestTitle: string
@@ -13,55 +13,64 @@ export interface FinanceSlaReminderRecord {
   sentAt: string
   slaWorkingDays?: number
   reminderWorkingDay?: number
-  /** Set only after the Finance mailbox accepts the SLA reminder email. */
+  /** Set only after the destination mailbox accepts the SLA reminder email. */
   emailSentAt?: string
   /** Durable audit markers prevent duplicate automatic audit records. */
   auditLoggedAt?: string
   emailAuditLoggedAt?: string
 }
 
-const STORE_PATH = path.join(process.cwd(), "data", "finance-sla-reminders.json")
+export type SlaPortal = "finance" | "hr"
 
-function ensureStore() {
-  const dir = path.dirname(STORE_PATH)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  if (!fs.existsSync(STORE_PATH)) fs.writeFileSync(STORE_PATH, JSON.stringify([]), "utf-8")
-}
+function createReminderStore(portal: SlaPortal) {
+  const file = path.join(process.cwd(), "data", portal + "-sla-reminders.json")
 
-export function readFinanceSlaReminders(): FinanceSlaReminderRecord[] {
-  try {
-    ensureStore()
-    const parsed = JSON.parse(fs.readFileSync(STORE_PATH, "utf-8"))
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
+  function ensureStore() {
+    const dir = path.dirname(file)
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify([]), "utf-8")
   }
+
+  function read(): RequestSlaReminderRecord[] {
+    try {
+      ensureStore()
+      const parsed = JSON.parse(fs.readFileSync(file, "utf-8"))
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  }
+
+  function add(record: RequestSlaReminderRecord): boolean {
+    const all = read()
+    if (all.some((item) => item.id === record.id || (item.requestId === record.requestId && item.slaStartedAt === record.slaStartedAt))) return false
+    fs.writeFileSync(file, JSON.stringify([record, ...all], null, 2), "utf-8")
+    return true
+  }
+
+  /** Mark one reminder as delivered to the destination mailbox. Keeping this with
+   * the reminder record makes email delivery durable across scheduler restarts. */
+  function markSent(reminderId: string, sentAt: string): boolean {
+    const all = read()
+    const reminder = all.find((item) => item.id === reminderId)
+    if (!reminder || reminder.emailSentAt) return false
+    reminder.emailSentAt = sentAt
+    fs.writeFileSync(file, JSON.stringify(all, null, 2), "utf-8")
+    return true
+  }
+
+  function markAudited(reminderId: string, kind: "reminder" | "email", loggedAt: string): boolean {
+    const all = read()
+    const reminder = all.find((item) => item.id === reminderId)
+    const key = kind === "reminder" ? "auditLoggedAt" : "emailAuditLoggedAt"
+    if (!reminder || reminder[key]) return false
+    reminder[key] = loggedAt
+    fs.writeFileSync(file, JSON.stringify(all, null, 2), "utf-8")
+    return true
+  }
+
+  return { read, add, markSent, markAudited }
 }
 
-export function addFinanceSlaReminder(record: FinanceSlaReminderRecord): boolean {
-  const all = readFinanceSlaReminders()
-  if (all.some((item) => item.id === record.id || (item.requestId === record.requestId && item.slaStartedAt === record.slaStartedAt))) return false
-  fs.writeFileSync(STORE_PATH, JSON.stringify([record, ...all], null, 2), "utf-8")
-  return true
-}
-
-/** Mark one reminder as delivered to the Finance mailbox. Keeping this with
- * the reminder record makes email delivery durable across scheduler restarts. */
-export function markFinanceSlaReminderEmailSent(reminderId: string, sentAt: string): boolean {
-  const all = readFinanceSlaReminders()
-  const reminder = all.find((item) => item.id === reminderId)
-  if (!reminder || reminder.emailSentAt) return false
-  reminder.emailSentAt = sentAt
-  fs.writeFileSync(STORE_PATH, JSON.stringify(all, null, 2), "utf-8")
-  return true
-}
-
-export function markFinanceSlaReminderAuditLogged(reminderId: string, kind: "reminder" | "email", loggedAt: string): boolean {
-  const all = readFinanceSlaReminders()
-  const reminder = all.find((item) => item.id === reminderId)
-  const key = kind === "reminder" ? "auditLoggedAt" : "emailAuditLoggedAt"
-  if (!reminder || reminder[key]) return false
-  reminder[key] = loggedAt
-  fs.writeFileSync(STORE_PATH, JSON.stringify(all, null, 2), "utf-8")
-  return true
-}
+export const slaReminderStores = { finance: createReminderStore("finance"), hr: createReminderStore("hr") }
+export const readFinanceSlaReminders = slaReminderStores.finance.read

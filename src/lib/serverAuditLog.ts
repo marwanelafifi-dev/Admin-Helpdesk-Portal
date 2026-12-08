@@ -38,6 +38,8 @@ export type ServerAuditAction =
   | "email_sent"
   | "email_failed"
   | "request_exported"
+  | "hr_sla_reminder_raised"
+  | "hr_sla_email_delivered"
   | "finance_sla_reminder_raised"
   | "finance_sla_email_delivered"
   | "admin_sla_reminder_raised"

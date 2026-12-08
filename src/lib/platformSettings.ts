@@ -70,6 +70,8 @@ export interface PlatformSettings {
   feedbackSurveySubject: string
   feedbackSurveyBody: string
   feedbackSurveysByFunction: Record<FeedbackFunctionId, FeedbackSurveySettings>
+  peopleSlaWorkingDays: string
+  peopleSlaReminderDay: string
   financeSlaWorkingDays: string
   financeSlaReminderDay: string
   adminSlaReminderDay: string
@@ -118,6 +120,8 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
     hr: { enabled: true, subject: "How was your {{module}} request? — {{requestTitle}}", body: "Hi {{requesterName}},\n\nYour {{module}} request \"{{requestTitle}}\" has been completed.\n\nWe'd appreciate your feedback to help us improve our services. Please take a moment to rate your experience." },
     finance: { enabled: true, subject: "How was your {{module}} request? — {{requestTitle}}", body: "Hi {{requesterName}},\n\nYour {{module}} request \"{{requestTitle}}\" has been completed.\n\nWe'd appreciate your feedback to help us improve our services. Please take a moment to rate your experience." },
   },
+  peopleSlaWorkingDays: "4",
+  peopleSlaReminderDay: "3",
   financeSlaWorkingDays: "4",
   financeSlaReminderDay: "3",
   adminSlaReminderDay: "7",

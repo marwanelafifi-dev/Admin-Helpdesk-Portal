@@ -233,6 +233,76 @@ test("an open Finance SLA reminder waits for a dedicated sender and retries on a
   }
 })
 
+test("People Team settings and open-request reminders use an independent policy, history and sender", async t => {
+  const { runRequestSlaReminderCheck } = load("@/lib/financeSlaReminderScheduler")
+  const { slaReminderStores } = load("@/lib/financeSlaReminderStore")
+  const { requestStore } = load("@/lib/requestStore")
+  const { serverNotificationStore } = load("@/lib/serverNotificationStore")
+  const config = JSON.parse(fs.readFileSync("data/email-config.json", "utf8"))
+  const settings = JSON.parse(fs.readFileSync("data/platform-settings.json", "utf8"))
+  t.after(() => { write("email-config", config); write("platform-settings", settings) })
+  write("roles", [{ id: "people", name: roles.hr, permissions: ["read"] }])
+  const authPath = path.join(dir, "sla-settings-session.cjs")
+  fs.writeFileSync(authPath, "exports.getToken = async () => exports.token")
+  const auth = require(authPath)
+  const api = require("jiti")(__filename, { alias: { "@auth/core/jwt": authPath, "@": src }, cache: false })("@/app/api/admin/settings/route")
+  const save = body => api.POST({ nextUrl: new URL("https://example.test"), json: async () => body })
+  const saved = async () => (await (await api.GET()).json()).settings
+  assert.equal((await saved()).peopleSlaWorkingDays, "4")
+  assert.equal((await saved()).peopleSlaReminderDay, "3")
+  auth.token = { role: roles.hr }
+  assert.equal((await save({ peopleSlaReminderDay: 1 })).status, 403)
+  auth.token = { permissions: ["settings"] }
+  for (const invalid of [{ peopleSlaReminderDay: 4 }, { peopleSlaWorkingDays: 61 }, { peopleSlaReminderDay: "1.5" }]) {
+    assert.equal((await save(invalid)).status, 400)
+  }
+  assert.equal((await save({ peopleSlaWorkingDays: 5, peopleSlaReminderDay: 2 })).status, 200)
+  assert.equal((await saved()).financeSlaWorkingDays, settings.financeSlaWorkingDays)
+  const create = (module, status = "new") => requestStore.create({
+    ...request(module), status, requesterId: "requester", createdAt: "2026-12-15T10:00:00Z",
+  })
+  const open = ["hr_general", "hr_letter", "hr_travel_letter"].map(module => create(module))
+  const closing = create("hr_letter")
+  for (const status of ["draft", "completed", "cancelled", "delivered", "rejected"]) create("hr_general", status)
+  for (const module of ["hr", "travel", "finance_invoice_payment"]) create(module)
+  const run = async day => {
+    const result = runRequestSlaReminderCheck("hr", new Date(day + "T10:00:00Z"))
+    await new Promise(resolve => setImmediate(resolve))
+    return result
+  }
+  const before = messages.length
+  const financeHistory = slaReminderStores.finance.read()
+  const { hr: hrAccount, ...others } = config.accounts
+  write("email-config", { accounts: others })
+  assert.equal(await run("2026-12-16"), 0)
+  assert.equal(await run("2026-12-17"), 4)
+  assert.ok(slaReminderStores.hr.read().every(record => !record.emailSentAt && record.deadlineDate === "2026-12-22"))
+  requestStore.transitionIfStatus(closing.id, ["new"], record => ({ ...record, status: "completed" }))
+  write("email-config", { accounts: { ...others, hr: { ...hrAccount, values: { ...hrAccount.values, smtp_user: help } } } })
+  await run("2026-12-17")
+  write("email-config", config)
+  await run("2026-12-18")
+  await run("2026-12-19")
+  assert.equal(messages.length, before)
+  assert.equal((await save({ peopleSlaReminderDay: 4 })).status, 200)
+  await run("2026-12-20")
+  await run("2026-12-21")
+  const delivered = messages.slice(before)
+  assert.deepEqual(delivered.map(m => m.headers["X-ARP-Request-ID"]).sort(), open.map(r => r.id).sort())
+  for (const message of delivered) {
+    audience(message, [hr])
+    assert.equal(message.smtpUser, hr)
+    assert.match(message.html, /departments\/hr\/requests\//)
+    assert.match(message.html, /Working day 2 after submission of 5/)
+  }
+  const hrIds = new Set(slaReminderStores.hr.read().map(r => r.requestId))
+  assert.deepEqual(hrIds, new Set([...open, closing].map(r => r.id)))
+  assert.equal(slaReminderStores.hr.read().filter(r => r.emailSentAt).length, 3)
+  assert.deepEqual(slaReminderStores.finance.read(), financeHistory)
+  for (const user of ["finance", "admin"]) assert.ok(serverNotificationStore.getForUser(user).every(n => !hrIds.has(n.requestId)))
+  assert.ok(serverNotificationStore.getForUser("hr").some(n => n.requestId === closing.id))
+})
+
 test("Finance approval emails and signed decisions follow each form's approval rules", async () => {
   const authPath = path.join(dir, "approval-session.cjs")
   fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
