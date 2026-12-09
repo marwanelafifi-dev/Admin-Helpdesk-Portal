@@ -10,8 +10,9 @@ function reconcile(store, options, now = new Date().toISOString()) {
   if (!actor || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(actor)) throw Error("Supply the HR operator's email with --actor.")
   const audit = []
   const report = []
-  const selected = new Set()
-  function current(id) {
+  const approvals = new Set()
+  const retirements = new Set()
+  function current(id, selected) {
     if (selected.has(id)) throw Error("Duplicate employee ID " + id)
     selected.add(id)
     const employees = store.employees.filter(e => String(e.employeeId) === id)
@@ -25,11 +26,29 @@ function reconcile(store, options, now = new Date().toISOString()) {
   function log(action, employee, cycle, oldValue, newValue) {
     audit.push({ id: randomUUID(), actor, at: now, action, targetEmail: employee.email, cycleId: cycle.id, oldValue, newValue })
   }
+  for (const spec of options["retire-test"] || []) {
+    const match = /^(\d+)=(renew|not_renew)@(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$/.exec(spec)
+    if (!match) throw Error("Use --retire-test ID=DECISION@UTC_TIMESTAMP.")
+    const [, id, decision, timestamp] = match
+    const { employee, cycle } = current(id, retirements)
+    const tests = store.tests.filter(t => t.cycleId === cycle.id)
+    const test = tests[0]
+    if (!test && store.audit.some(a => a.action === "personal_test_retired" && a.cycleId === cycle.id && a.newValue === spec && a.actor === actor)) {
+      report.push(id + " " + employee.fullName + " | Personal test already archived")
+      continue
+    }
+    if (cycle.decision || !["scheduled", "notice_1_sent", "notice_2_sent", "notice_3_sent", "overdue"].includes(cycle.status)) throw Error("Expected an open live cycle for " + id)
+    if (tests.length !== 1 || test.decision !== decision || test.decisionBy?.toLowerCase() !== actor ||
+        Math.floor(Date.parse(test.decisionAt) / 1000) !== Date.parse(timestamp) / 1000) throw Error("The personal test no longer matches for " + id)
+    log("personal_test_retired", employee, cycle, JSON.stringify(test), spec)
+    store.tests = store.tests.filter(t => t.id !== test.id)
+    report.push(id + " " + employee.fullName + " | Archive personal test")
+  }
   for (const group of options.approve || []) {
     const match = /^(\d{4}-\d{2}-\d{2})=(\d+(?:,\d+)*)$/.exec(group)
     if (!match) throw Error("Use --approve YYYY-MM-DD=ID,ID with the expected cycle start.")
     for (const id of match[2].split(",")) {
-      const { employee, cycle } = current(id)
+      const { employee, cycle } = current(id, approvals)
       if (cycle.baseDate !== match[1]) throw Error("Cycle start has changed for " + id)
       if (cycle.decision === "renew" && cycle.decisionSource === "hr_import" && cycle.decisionBy === actor) {
         report.push(id + " " + employee.fullName + " | HR approval already recorded")
@@ -44,25 +63,7 @@ function reconcile(store, options, now = new Date().toISOString()) {
       report.push(id + " " + employee.fullName + " | Approved · awaiting signed contract")
     }
   }
-  for (const spec of options["retire-test"] || []) {
-    const match = /^(\d+)=(renew|not_renew)@(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$/.exec(spec)
-    if (!match) throw Error("Use --retire-test ID=DECISION@UTC_TIMESTAMP.")
-    const [, id, decision, timestamp] = match
-    const { employee, cycle } = current(id)
-    if (cycle.decision || !["scheduled", "notice_1_sent", "notice_2_sent", "notice_3_sent", "overdue"].includes(cycle.status)) throw Error("Expected an open live cycle for " + id)
-    const tests = store.tests.filter(t => t.cycleId === cycle.id)
-    const test = tests[0]
-    if (!test && store.audit.some(a => a.action === "personal_test_retired" && a.cycleId === cycle.id && a.newValue === spec && a.actor === actor)) {
-      report.push(id + " " + employee.fullName + " | Already returned to Notifications")
-      continue
-    }
-    if (tests.length !== 1 || test.decision !== decision || test.decisionBy?.toLowerCase() !== actor ||
-        Math.floor(Date.parse(test.decisionAt) / 1000) !== Date.parse(timestamp) / 1000) throw Error("The personal test no longer matches for " + id)
-    log("personal_test_retired", employee, cycle, JSON.stringify(test), spec)
-    store.tests = store.tests.filter(t => t.id !== test.id)
-    report.push(id + " " + employee.fullName + " | Return to Notifications")
-  }
-  if (!selected.size) throw Error("Select at least one employee.")
+  if (!approvals.size && !retirements.size) throw Error("Select at least one employee.")
   store.audit.unshift(...audit)
   return { changes: audit.length, report }
 }
