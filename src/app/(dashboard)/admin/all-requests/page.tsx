@@ -802,6 +802,7 @@ export default function AllRequestsPage() {
                       disabled={!canAssign}
                       value={req.assignedToId ?? null}
                       module={req.module}
+                      assignedLabel={req.assignedToName || req.assignedToEmail}
                       onChange={(assignee) => {
                         void assignRequest(req.id, assignee)
                         setRequests((prev) => prev.map((r) => r.id === req.id ? {

@@ -690,7 +690,7 @@ export async function updateStatus(
     }
   }
 
-  return updated
+  return getRequestById(id) ?? updated
 }
 
 /**

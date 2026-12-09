@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { Check, ChevronDown, Search, UserCircle2, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
-import { functionForModule, type FunctionId } from "@/lib/functionRegistry"
+import { MODULE_REGISTRY, type FunctionId } from "@/lib/functionRegistry"
 
 interface AdminUser {
   id: string
@@ -25,12 +25,9 @@ interface AssigneeSelectProps {
   /** Render in a compact pill style suitable for table cells. */
   compact?: boolean
   className?: string
-  /**
-   * The request's module — determines which team's members are offered as
-   * assignees (e.g. "hr" / "hr_general" -> People Team). Omit for the
-   * default Administration Team pool.
-   */
-  module?: string
+  /** The stored request module determines which team can receive the assignment. */
+  module: string
+  assignedLabel?: string | null
 }
 
 // The function registry owns module-to-team routing. This prevents a new
@@ -76,25 +73,25 @@ async function fetchAssignees(endpoint: string): Promise<AdminUser[]> {
   }
 }
 
-export function AssigneeSelect({ value, onChange, disabled, compact, className, module }: AssigneeSelectProps) {
+export function AssigneeSelect({ value, onChange, disabled, compact, className, module, assignedLabel }: AssigneeSelectProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
-  const [admins, setAdmins] = useState<AdminUser[]>([])
-  const [loaded, setLoaded] = useState(false)
+  const [roster, setRoster] = useState<{ endpoint: string; list: AdminUser[] } | null>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
-  const ownerFunction = module ? functionForModule(module.toLowerCase()) : "admin"
-  const endpoint = FUNCTION_ASSIGNEE_ENDPOINT[ownerFunction]
-  const teamLabel = FUNCTION_TEAM_LABEL[ownerFunction]
+  const ownerFunction = MODULE_REGISTRY[module?.toLowerCase()]?.owner
+  const endpoint = ownerFunction ? FUNCTION_ASSIGNEE_ENDPOINT[ownerFunction] : undefined
+  const teamLabel = ownerFunction ? FUNCTION_TEAM_LABEL[ownerFunction] : ""
+  const loaded = roster !== null && roster.endpoint === endpoint
+  const members = useMemo(() => roster && roster.endpoint === endpoint ? roster.list : [], [roster, endpoint])
 
   useEffect(() => {
     let cancelled = false
-    setLoaded(false)
+    if (!endpoint) return
     fetchAssignees(endpoint).then((list) => {
       if (cancelled) return
-      setAdmins(list)
-      setLoaded(true)
+      setRoster({ endpoint, list })
     })
     return () => { cancelled = true }
   }, [endpoint])
@@ -138,13 +135,14 @@ export function AssigneeSelect({ value, onChange, disabled, compact, className, 
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return admins
-    return admins.filter((a) =>
+    if (!q) return members
+    return members.filter((a) =>
       (a.name ?? "").toLowerCase().includes(q) || (a.email ?? "").toLowerCase().includes(q)
     )
-  }, [admins, query])
+  }, [members, query])
 
-  const selected = useMemo(() => admins.find((a) => a.id === value) ?? null, [admins, value])
+  const selected = members.find((member) => member.id === value)
+  const label = value ? selected?.name || selected?.email || assignedLabel || "Assigned user" : "Unassigned"
 
   function pick(a: AdminUser | null) {
     onChange(a)
@@ -159,10 +157,10 @@ export function AssigneeSelect({ value, onChange, disabled, compact, className, 
     <div ref={wrapperRef} className={cn("relative", className)}>
       <button
         type="button"
-        disabled={disabled}
+        disabled={disabled || !endpoint}
         onClick={() => !disabled && setOpen((o) => !o)}
         className={cn(triggerClasses, disabled && "cursor-not-allowed opacity-60")}
-        title={selected?.email ?? "Unassigned"}
+        title={selected?.email || label}
       >
         {selected ? (
           <>
@@ -177,13 +175,13 @@ export function AssigneeSelect({ value, onChange, disabled, compact, className, 
         ) : (
           <>
             <UserCircle2 className={cn(compact ? "h-3.5 w-3.5" : "h-4 w-4", "opacity-60")} />
-            <span className={cn("truncate text-left flex-1", !compact && "text-muted-foreground")}>Unassigned</span>
+            <span className={cn("truncate text-left flex-1", !compact && "text-muted-foreground")}>{label}</span>
           </>
         )}
         {!disabled && <ChevronDown className={cn(compact ? "h-3 w-3" : "h-4 w-4", "opacity-50 flex-shrink-0")} />}
       </button>
 
-      {open && panelPos && createPortal(
+      {open && endpoint && panelPos && createPortal(
         <div
           ref={panelRef}
           style={{
@@ -251,7 +249,7 @@ export function AssigneeSelect({ value, onChange, disabled, compact, className, 
             )}
           </div>
           <div className="border-t px-3 py-1.5 text-[10px] text-muted-foreground">
-            {filtered.length} of {admins.length} {teamLabel} member{admins.length !== 1 ? "s" : ""}
+            {filtered.length} of {members.length} {teamLabel} member{members.length !== 1 ? "s" : ""}
           </div>
         </div>,
         document.body

@@ -478,7 +478,7 @@ This document tracks the phased development of the Admin Request Platform, movin
 - [x] **EngineRequest** gains `assignedToId / assignedToName / assignedToEmail` (nullable).
 - [x] **`assignRequest()` mutator** in `engineService.ts` — writes locally + pushes to server + fires the in-app + email assignment notification.
 - [x] **`assign_requests` permission** added to `access.ts` type union and `data/roles.json` (granted to Administration Team + Full Access). Surfaces as "Assign Requests" in the Admin → Roles dialog.
-- [x] **`<AssigneeSelect>` component** — searchable dropdown sourced from `/api/users/admin-team` (now includes `image` for avatar rendering). Compact pill mode for table cells, full select for the detail-page card.
+- The Assigned To picker uses the stored request module in request details and queues. HR Letters use the People Team roster, Finance requests use Finance, and Administration requests use Administration. A saved assignee remains visible while the roster loads and after a team member becomes inactive. After a status change, the detail card reflects the assignment saved by the server.
 - [x] **Request detail page** has an "Assigned To" card in Details with the picker, gated by `assign_requests`.
 - [x] **All Requests page** has an "Assigned To" column with the same inline picker.
 - [x] **Default Assignee**: `StoredUser.defaultAssignee?: boolean`. Only one user holds it. New API `GET/POST /api/users/default-assignee` (read open, write admin-only). Admin → Users Edit dialog shows a blue panel with a checkbox when the chosen role is Administration Team. Auto-assignment runs server-side in `POST /api/requests` for brand-new requests that have no explicit assignee.

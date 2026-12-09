@@ -239,7 +239,8 @@ export default function RequestDetailPage() {
       const oldStatus = request.status
 
       // Update in engineService
-      await updateStatus(request.id, newStatus as any, currentUserId)
+      const saved = await updateStatus(request.id, newStatus as any, currentUserId)
+      if (!saved) throw new Error("Could not find this request. Refresh the page and try again.")
       if (requiresManagerApproval(request) && newStatus === "awaiting_approval" && oldStatus !== newStatus) {
         setApprovalEmailStatus({
           type: "success",
@@ -287,7 +288,10 @@ export default function RequestDetailPage() {
       setRequest({
         ...request,
         status: newStatus,
-        updatedAt: now,
+        updatedAt: saved.updatedAt,
+        assignedToId: saved.assignedToId,
+        assignedToName: saved.assignedToName,
+        assignedToEmail: saved.assignedToEmail,
         history: updatedHistory,
       })
 
@@ -1036,6 +1040,8 @@ export default function RequestDetailPage() {
                   </CardHeader>
                   <CardContent>
                     <AssigneeSelect
+                      module={request.module}
+                      assignedLabel={request.assignedToName || request.assignedToEmail}
                       value={request.assignedToId ?? null}
                       onChange={handleAssign}
                       disabled={!canAssign}

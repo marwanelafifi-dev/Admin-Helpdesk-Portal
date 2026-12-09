@@ -527,6 +527,7 @@ export default function GeneralRequestPage({
                         disabled={!canAssign}
                         value={req.assignedToId ?? null}
                         module={req.module}
+                        assignedLabel={req.assignedToName || req.assignedToEmail}
                         onChange={(assignee) => handleAssign(req, assignee)}
                       />
                     </td>
