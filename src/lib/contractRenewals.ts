@@ -9,6 +9,7 @@ export type RenewalEmployee = {
 export type RenewalCycle = {
   id: string; employeeEmail: string; baseDate: string; contractEnd: string; notice1: string; notice2: string; notice3: string
   status: RenewalStatus; decision?: "renew" | "not_renew"; decisionBy?: string; decisionAt?: string; decisionComment?: string
+  decisionSource?: "hr_import"
   closedBy?: string; closedAt?: string; newRenewalDate?: string; pendingRenewalDate?: string; googleWritebackStatus?: "not_needed" | "pending" | "completed" | "failed"; googleWritebackError?: string
   createdAt: string; updatedAt: string
   closureAction?: string; closureDate?: string

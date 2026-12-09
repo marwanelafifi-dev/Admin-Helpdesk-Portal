@@ -143,6 +143,8 @@ export async function notifyRenewalOutcome(cycleId: string, employeeName: string
   const employeeTest = cycleId.startsWith("preview-employee-")
   const realCycleId = employeeTest ? store.tests.find(test => test.id === cycleId)?.cycleId : cycleId
   const cycle = store.cycles.find(item => item.id === realCycleId)
+  // HR already recorded this outcome during onboarding. Signing follow-ups still apply.
+  if (!preview && cycle?.decisionSource === "hr_import") return "hr_recorded"
   const employee = store.employees.find(item => item.email === cycle?.employeeEmail)
   let audience: { to: string[]; cc: string[] } = { to: [], cc: [] }
   if (preview) {

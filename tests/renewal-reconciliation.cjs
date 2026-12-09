@@ -1,0 +1,50 @@
+const assert = require("node:assert/strict")
+const { test } = require("node:test")
+const fs = require("node:fs")
+const path = require("node:path")
+const os = require("node:os")
+const { run } = require("../scripts/reconcile-contract-renewals.cjs")
+
+test("HR onboarding previews, applies once and leaves other decisions and deliveries intact", async t => {
+  const previous = process.cwd()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "renewal-import-"))
+  process.chdir(dir)
+  t.after(() => { process.chdir(previous); fs.rmSync(dir, { recursive: true, force: true }) })
+  fs.mkdirSync("data")
+  const file = "data/contract-renewals.json"
+  const actor = "operator@example.test"
+  const at = "2026-12-08T10:18:59.123Z"
+  const employees = ["11", "12", "13"].map(employeeId => ({ employeeId, email: employeeId + "@example.test",
+    fullName: employeeId, lastRenewalDate: "2026-01-01", isActive: true, renewalRequired: true }))
+  const cycles = employees.map(e => ({ id: e.employeeId, employeeEmail: e.email, baseDate: e.lastRenewalDate, status: "scheduled", contractEnd: "2026-12-31" }))
+  const sample = { id: "preview-a", cycleId: "12", decision: "not_renew", decisionAt: at, decisionBy: actor }
+  const signed = { ...sample, id: "preview-b", cycleId: "13", decision: "renew", newRenewalDate: "2026-12-14" }
+  const original = JSON.stringify({ inclusiveContractEnds: true, employees, cycles, tests: [sample, signed], audit: [], notifications: [{ cycleId: sample.id }] })
+  fs.writeFileSync(file, original)
+  const args = ["--actor", actor, "--approve", "2026-01-01=11", "--retire-test", "12=not_renew@2026-12-08T10:18:59Z"]
+  run(args)
+  assert.equal(fs.readFileSync(file, "utf8"), original)
+  assert.throws(() => run([...args, "--approve", "2027-01-01=13", "--apply"]), /Cycle start has changed/)
+  assert.throws(() => run([...args.slice(0,-1), "12=not_renew@2026-12-08T10:19:00Z", "--apply"]), /test no longer matches/)
+  assert.equal(fs.readFileSync(file, "utf8"), original)
+  run([...args, "--apply"])
+  const saved = fs.readFileSync(file, "utf8")
+  const store = JSON.parse(saved)
+  assert.equal(store.cycles[0].decisionBy, actor)
+  assert.equal(store.cycles[0].decisionSource, "hr_import")
+  assert.equal(store.cycles[0].status, "decided_renew")
+  assert.deepEqual(store.cycles.slice(1), cycles.slice(1))
+  assert.deepEqual(store.employees, employees)
+  assert.deepEqual(store.tests, [signed])
+  assert.deepEqual(JSON.parse(store.audit.find(a => a.action === "personal_test_retired").oldValue), sample)
+  assert.deepEqual(store.notifications, [{ cycleId: sample.id }])
+  run([...args, "--apply"])
+  assert.equal(fs.readFileSync(file, "utf8"), saved)
+  const backups = fs.readdirSync("data").filter(name => name.endsWith(".bak"))
+  assert.equal(backups.length, 1)
+  assert.equal(fs.readFileSync(path.join("data", backups[0]), "utf8"), original)
+  const load = require("jiti")(__filename, { alias: { "@": path.resolve(__dirname, "../src") }, cache: false })
+  const { notifyRenewalOutcome } = load("@/lib/contractRenewalService")
+  assert.equal(await notifyRenewalOutcome("11", "11", actor, true), "hr_recorded")
+  assert.equal(fs.readFileSync(file, "utf8"), saved)
+})

@@ -340,7 +340,8 @@ export default function ContractRenewalsPage() {
             </tr>) : filteredDecisions.map(({ cycle, employee, result, personal }) => <tr key={result.id}>
               <EmployeeCells employee={employee} /><td>{cycle.contractEnd}</td>
               <td><strong className={result.decision === "renew" ? "text-teal-700 dark:text-teal-300" : "text-red-700 dark:text-red-300"}>{result.decision === "renew" ? "Approved" : "Rejected"}</strong>
-                {personal && <p className="text-xs text-muted-foreground">Personal test</p>}</td>
+                {personal && <p className="text-xs text-muted-foreground">Personal test</p>}
+                {!personal && cycle.decisionSource === "hr_import" && <p className="text-xs text-muted-foreground">Recorded by HR</p>}</td>
               <td>{result.decisionBy || "—"}</td><td>{result.decisionAt ? new Date(result.decisionAt).toLocaleString() : "—"}</td>
               <td className="min-w-40 whitespace-pre-wrap break-words">{result.decisionComment || "—"}</td>
               <td>{personal ? <RenewalDecision key={result.id} personal cycle={{ ...cycle, ...result, pendingRenewalDate: undefined, newRenewalDate: result.newRenewalDate, closedAt: result.closedAt, closedBy: result.closedBy, googleWritebackStatus: undefined, googleWritebackError: undefined, closureAction: result.closureAction, closureDate: result.closureDate }} employeeName={employee.fullName} writeback={false} reload={load} /> : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}

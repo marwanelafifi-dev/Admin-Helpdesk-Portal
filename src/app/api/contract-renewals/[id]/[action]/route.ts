@@ -34,13 +34,14 @@ function page(title: string, message: string, status = 200, content = "") {
 }
 
 type ReceiptMode = "live" | "personal" | "sample"
-function decisionReceipt(name: string, approved: boolean, comment: string, actor: string, delivery: RenewalNotification["status"] | undefined, mode: ReceiptMode) {
+function decisionReceipt(name: string, approved: boolean, comment: string, actor: string, delivery: RenewalNotification["status"] | "hr_recorded" | undefined, mode: ReceiptMode) {
   const preview = mode !== "live"
   const outcome = approved ? "approval" : "rejection"
   const fields = [["Employee", name], ["Recorded by", actor], [approved ? "Note for the People Team" : "Rejection reason", comment || "No comment provided."]]
   const details = fields.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join("")
   const recipient = preview ? actor : "the People Team"
   const email = delivery === "sent" ? `The ${preview ? "test " : ""}${outcome} notification was sent to ${recipient}.`
+    : delivery === "hr_recorded" ? "HR recorded this approval during renewal setup."
     : delivery === "failed" ? `Your decision was saved, but the notification to ${recipient} could not be sent.`
     : delivery === "dry_run" ? "Dry-run mode is on. The People Team email was recorded as a preview."
     : delivery === "pending" ? `The notification to ${recipient} is pending.` : "Email delivery has not been confirmed."
@@ -103,7 +104,8 @@ async function handle(request: Request, context: Context) {
     }
     if (cycle.decision) {
       const approved = cycle.decision === "renew"
-      return decisionReceipt(employee.fullName, approved, cycle.decisionComment || "", cycle.decisionBy || "Unavailable", outcomeStatus(store.notifications, id, approved), "live")
+      const delivery = cycle.decisionSource === "hr_import" ? "hr_recorded" : outcomeStatus(store.notifications, id, approved)
+      return decisionReceipt(employee.fullName, approved, cycle.decisionComment || "", cycle.decisionBy || "Unavailable", delivery, "live")
     }
     if (cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) || ["closed_renewed", "closed_not_renewed", "pending_google_update", "missed_before_portal"].includes(cycle.status)) {
       return page("Renewal closed", "Contact the People Team about the current contract.", 409)
