@@ -2451,3 +2451,9 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] **Administration aligned with Finance:** the Administration scheduler now waits for the configured number of working days after submission or recorded approval, rather than elapsed 24-hour calendar days. Its email, in-app notification, settings control, SLA page, and audit detail explicitly describe the Friday/Saturday exclusion.
 - [x] **Correct live cutover with audit preservation:** legacy calendar-day Administration reminder records and their audit entries are retained for evidence, but are no longer shown as active SLA attention or delivered as in-app notifications. A new `working_days` record is issued, audited, and emailed only when the request reaches the real working-day threshold. This prevents a request that was flagged early under the retired calendar rule from remaining incorrectly highlighted.
 - [x] **Visible Finance confirmation:** the Finance SLA reminder page now explicitly states its Sunday–Thursday calendar, matching its existing scheduler behaviour. For example, a Pre Paid Invoice submitted Tuesday 20 Oct reaches working day 2 on Thursday 22 Oct, skips Friday/Saturday, and reaches working day 3 on Sunday 25 Oct.
+
+## File uploads across the portals (9 December 2026)
+
+Use `FileDropArea` around each attachment field and its file picker, with one native file input per area. Desktop drops use the same change handler as browsing. Multiple-file fields append attachments across selections. Single-file fields accept one file per drop and keep the current selection when a drop is invalid.
+
+Request and task comments stage dropped files until the user posts the comment. The request composer also accepts drops on its text area. People General and HR Letter inherit the shared General Request upload fields.

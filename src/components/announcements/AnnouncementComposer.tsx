@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useSession } from "next-auth/react"
 import {
@@ -616,19 +617,23 @@ export default function AnnouncementComposer() {
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4 space-y-3">
-              <input
-                ref={fileRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files) setFiles((prev) => [...prev, ...Array.from(e.target.files!)])
-                }}
-              />
-              <Button type="button" variant="outline" className="w-full" onClick={() => fileRef.current?.click()}>
-                <Paperclip className="h-4 w-4" />
-                Add Attachments
-              </Button>
+              <FileDropArea>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    const files = Array.from(e.currentTarget.files ?? [])
+                    setFiles(current => [...current, ...files])
+                    e.currentTarget.value = ""
+                  }}
+                />
+                <Button type="button" variant="outline" className="w-full" onClick={() => fileRef.current?.click()}>
+                  <Paperclip className="h-4 w-4" />
+                  Drop files here or browse
+                </Button>
+              </FileDropArea>
               {files.length > 0 && (
                 <div className="space-y-2">
                   {files.map((file, idx) => (

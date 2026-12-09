@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -313,14 +314,16 @@ export function EventForm({ onCancel, editingRequest, isEditing }: { onCancel?: 
         <Card>
           <SectionHeader icon={Upload} title="Attachments" subtitle="Upload agenda, venue details, or quotes" />
           <CardContent>
-            <div className="space-y-3">
+            <FileDropArea className="space-y-3">
               <input
                 id="attachments"
                 type="file"
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  if (e.target.files) setUploadedFiles(Array.from(e.target.files))
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  setUploadedFiles(current => [...current, ...files])
+                  e.currentTarget.value = ""
                 }}
               />
               <button
@@ -334,12 +337,12 @@ export function EventForm({ onCancel, editingRequest, isEditing }: { onCancel?: 
                     <span className="text-sm font-semibold text-orange-700">
                       {uploadedFiles.length === 1 ? uploadedFiles[0].name : `${uploadedFiles.length} files selected`}
                     </span>
-                    <span className="text-xs text-orange-500">Click to add more</span>
+                    <span className="text-xs text-orange-500">Drop more files or browse</span>
                   </>
                 ) : (
                   <>
                     <Upload className="h-6 w-6 text-orange-600" />
-                    <span className="text-sm font-medium text-gray-700">Click to browse files</span>
+                    <span className="text-sm font-medium text-gray-700">Drop files here or browse</span>
                     <span className="text-xs text-muted-foreground">Agenda, venue details, or supporting documents</span>
                   </>
                 )}
@@ -363,7 +366,7 @@ export function EventForm({ onCancel, editingRequest, isEditing }: { onCancel?: 
                 </div>
               )}
               <p className="text-xs text-muted-foreground">Optional: Upload supporting documents for faster approval</p>
-            </div>
+            </FileDropArea>
           </CardContent>
         </Card>
 

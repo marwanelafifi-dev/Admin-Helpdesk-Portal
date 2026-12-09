@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useCallback, useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -179,26 +180,29 @@ function FileUploadZone({
   const hasFiles = categoryFiles.length > 0
 
   return (
-    <div className="space-y-2">
+    <FileDropArea className="space-y-2">
       <Label className="flex items-center gap-2 text-sm font-medium">
         <Icon className="h-4 w-4" style={{ color: BRAND }} />
         {label}
         {required && <span className="text-red-500">*</span>}
       </Label>
-      <label className={`flex flex-col items-center justify-center gap-1.5 w-full h-28 border-2 border-dashed rounded-lg cursor-pointer transition-colors ${hasFiles ? "border-blue-400 bg-blue-50/60 hover:bg-blue-50" : "border-gray-200 bg-gray-50 hover:border-blue-300 hover:bg-blue-50/50"}`}>
-        <input type="file" multiple className="hidden" onChange={(e) => handleFiles(e.target.files)} />
+      <label className={`flex flex-col items-center justify-center gap-1.5 w-full h-28 focus-within:ring-2 focus-within:ring-ring border-2 border-dashed rounded-lg cursor-pointer transition-colors ${hasFiles ? "border-blue-400 bg-blue-50/60 hover:bg-blue-50" : "border-gray-200 bg-gray-50 hover:border-blue-300 hover:bg-blue-50/50"}`}>
+        <input type="file" multiple className="sr-only" onChange={(e) => {
+          handleFiles(e.currentTarget.files)
+          e.currentTarget.value = ""
+        }} />
         {hasFiles ? (
           <>
             <FileText className="h-5 w-5 text-blue-600" />
             <p className="text-xs font-semibold text-blue-700">
               {categoryFiles.length === 1 ? categoryFiles[0].file.name : `${categoryFiles.length} files selected`}
             </p>
-            <p className="text-[11px] text-blue-500">Click to add more</p>
+            <p className="text-[11px] text-blue-500">Drop more files or browse</p>
           </>
         ) : (
           <>
             <Upload className="h-6 w-6 text-gray-400" />
-            <p className="text-xs font-medium text-gray-600">Click to browse files</p>
+            <p className="text-xs font-medium text-gray-600">Drop files here or browse</p>
           </>
         )}
       </label>
@@ -216,7 +220,7 @@ function FileUploadZone({
           ))}
         </ul>
       )}
-    </div>
+    </FileDropArea>
   )
 }
 

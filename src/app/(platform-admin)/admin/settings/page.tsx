@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import {
@@ -657,7 +658,7 @@ export default function AdminSettingsPage() {
               <div className="grid gap-3 sm:grid-cols-[1fr_1.4fr_13rem]">
                 <div className="space-y-1.5"><Label className="text-xs font-medium text-gray-600">Name</Label><Input value={app.name} onChange={(e) => updateMainApp(index, { name: e.target.value })} placeholder="e.g. HR System" disabled={!app.enabled} /></div>
                 <div className="space-y-1.5"><Label className="text-xs font-medium text-gray-600">Link</Label><Input type="url" value={app.url} onChange={(e) => updateMainApp(index, { url: e.target.value })} placeholder="https://app.example.com" disabled={!app.enabled} /></div>
-                <div className="space-y-1.5"><Label className="text-xs font-medium text-gray-600">Landing page icon</Label><div className="grid grid-cols-3 gap-1.5">{MAIN_APP_ICON_OPTIONS.map((option) => { const Icon = option.icon; const selected = !app.iconImage && app.icon === option.value; return <button key={option.value} type="button" title={option.label} aria-label={`Use ${option.label} icon`} disabled={!app.enabled} onClick={() => updateMainApp(index, { icon: option.value, iconImage: "" })} className={`flex h-10 items-center justify-center rounded-md border transition ${selected ? "border-[#263d8b] bg-[#eef3ff] text-[#263d8b] shadow-sm" : "border-gray-200 bg-white text-gray-500 hover:border-cyan-300 hover:text-[#263d8b]"} disabled:cursor-not-allowed disabled:opacity-40`}><Icon className="h-4 w-4" /></button> })}</div><div className="flex items-center gap-2 pt-1"><input ref={(element) => { mainAppIconInputRefs.current[app.id] = element }} id={`main-app-icon-${app.id}`} type="file" accept="image/png,image/jpeg" className="sr-only" disabled={!app.enabled || mainAppIconUpload === app.id} onChange={(event) => handleMainAppIconUpload(index, app.id, event)} /><button type="button" disabled={!app.enabled || mainAppIconUpload === app.id} onClick={() => mainAppIconInputRefs.current[app.id]?.click()} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-cyan-200 bg-cyan-50 px-2.5 text-xs font-semibold text-[#263d8b] transition hover:bg-cyan-100 disabled:cursor-not-allowed disabled:opacity-50"><Upload className="h-3.5 w-3.5" />{mainAppIconUpload === app.id ? "Uploading..." : "Upload PNG/JPG"}</button>{app.iconImage && <><img src={app.iconImage} alt="Custom app icon preview" className="h-9 w-9 rounded-md border border-gray-200 object-contain p-0.5" /><button type="button" onClick={() => updateMainApp(index, { iconImage: "" })} className="text-xs font-semibold text-red-600 hover:text-red-700">Remove</button></>}</div><p className={`text-[11px] leading-4 ${mainAppIconUploadError ? "text-red-600" : "text-gray-400"}`}>{mainAppIconUploadError || "PNG or JPG up to 5 MB. Saved securely as an app asset."}</p></div>
+                <div className="space-y-1.5"><Label className="text-xs font-medium text-gray-600">Landing page icon</Label><div className="grid grid-cols-3 gap-1.5">{MAIN_APP_ICON_OPTIONS.map((option) => { const Icon = option.icon; const selected = !app.iconImage && app.icon === option.value; return <button key={option.value} type="button" title={option.label} aria-label={`Use ${option.label} icon`} disabled={!app.enabled} onClick={() => updateMainApp(index, { icon: option.value, iconImage: "" })} className={`flex h-10 items-center justify-center rounded-md border transition ${selected ? "border-[#263d8b] bg-[#eef3ff] text-[#263d8b] shadow-sm" : "border-gray-200 bg-white text-gray-500 hover:border-cyan-300 hover:text-[#263d8b]"} disabled:cursor-not-allowed disabled:opacity-40`}><Icon className="h-4 w-4" /></button> })}</div><FileDropArea className="flex items-center gap-2 pt-1"><input ref={(element) => { mainAppIconInputRefs.current[app.id] = element }} id={`main-app-icon-${app.id}`} type="file" accept="image/png,image/jpeg" className="sr-only" disabled={!app.enabled || mainAppIconUpload === app.id} onChange={(event) => handleMainAppIconUpload(index, app.id, event)} /><button type="button" disabled={!app.enabled || mainAppIconUpload === app.id} onClick={() => mainAppIconInputRefs.current[app.id]?.click()} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-cyan-200 bg-cyan-50 px-2.5 text-xs font-semibold text-[#263d8b] transition hover:bg-cyan-100 disabled:cursor-not-allowed disabled:opacity-50"><Upload className="h-3.5 w-3.5" />{mainAppIconUpload === app.id ? "Uploading..." : "Upload PNG/JPG"}</button>{app.iconImage && <><img src={app.iconImage} alt="Custom app icon preview" className="h-9 w-9 rounded-md border border-gray-200 object-contain p-0.5" /><button type="button" onClick={() => updateMainApp(index, { iconImage: "" })} className="text-xs font-semibold text-red-600 hover:text-red-700">Remove</button></>}</FileDropArea><p className={`text-[11px] leading-4 ${mainAppIconUploadError ? "text-red-600" : "text-gray-400"}`}>{mainAppIconUploadError || "PNG or JPG up to 5 MB. Saved securely as an app asset."}</p></div>
               </div>
             </div>
           ))}
@@ -667,7 +668,7 @@ export default function AdminSettingsPage() {
 
       <Card className="border shadow-sm">
         <CardHeader className="border-b bg-gray-50 rounded-t-lg"><div className="flex items-center gap-2"><div className="bg-cyan-100 rounded-lg p-2"><AppWindow className="h-4 w-4 text-[#263d8b]" /></div><div><CardTitle className="text-base font-semibold text-gray-900">Support Function Logos</CardTitle><p className="text-xs text-gray-500 mt-0.5">Upload the logos shown on the Support Functions cards</p></div></div></CardHeader>
-        <CardContent className="p-6"><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{SUPPORT_FUNCTION_OPTIONS.map((option) => { const Icon = option.icon; const logo = settings.supportFunctionLogos[option.id]; return <div key={option.id} className="rounded-xl border border-gray-200 bg-white p-4"><div className="flex items-center gap-3"><span className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl border border-cyan-200 bg-cyan-50 text-[#263d8b]">{logo ? <img src={logo} alt="" className="h-full w-full object-contain p-1" /> : <Icon className="h-5 w-5" />}</span><p className="text-sm font-semibold text-gray-800">{option.name}</p></div><input ref={(element) => { supportLogoInputRefs.current[option.id] = element }} type="file" accept="image/png,image/jpeg" className="sr-only" onChange={(event) => handleSupportLogoUpload(option.id, event)} /><div className="mt-4 flex items-center gap-2"><button type="button" onClick={() => supportLogoInputRefs.current[option.id]?.click()} disabled={supportLogoUpload === option.id} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-cyan-200 bg-cyan-50 px-2.5 text-xs font-semibold text-[#263d8b] hover:bg-cyan-100 disabled:opacity-50"><Upload className="h-3.5 w-3.5" />{supportLogoUpload === option.id ? "Uploading..." : "Upload logo"}</button>{logo && <button type="button" onClick={() => setSettings((previous) => ({ ...previous, supportFunctionLogos: { ...previous.supportFunctionLogos, [option.id]: "" } }))} className="text-xs font-semibold text-red-600">Remove</button>}</div></div>})}</div>{supportLogoSave === "error" && <p className="mt-3 text-xs font-medium text-red-600">Logo upload failed. Use a PNG or JPG image up to 5 MB.</p>}{supportLogoSave === "saved" && <p className="mt-3 text-xs font-medium text-emerald-600">Support Function logo saved.</p>}</CardContent>
+        <CardContent className="p-6"><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{SUPPORT_FUNCTION_OPTIONS.map((option) => { const Icon = option.icon; const logo = settings.supportFunctionLogos[option.id]; return <FileDropArea disabled={supportLogoUpload === option.id} key={option.id} className="rounded-xl border border-gray-200 bg-white p-4"><div className="flex items-center gap-3"><span className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl border border-cyan-200 bg-cyan-50 text-[#263d8b]">{logo ? <img src={logo} alt="" className="h-full w-full object-contain p-1" /> : <Icon className="h-5 w-5" />}</span><p className="text-sm font-semibold text-gray-800">{option.name}</p></div><input ref={(element) => { supportLogoInputRefs.current[option.id] = element }} type="file" accept="image/png,image/jpeg" className="sr-only" onChange={(event) => handleSupportLogoUpload(option.id, event)} /><div className="mt-4 flex items-center gap-2"><button type="button" onClick={() => supportLogoInputRefs.current[option.id]?.click()} disabled={supportLogoUpload === option.id} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-cyan-200 bg-cyan-50 px-2.5 text-xs font-semibold text-[#263d8b] hover:bg-cyan-100 disabled:opacity-50"><Upload className="h-3.5 w-3.5" />{supportLogoUpload === option.id ? "Uploading..." : "Upload logo"}</button>{logo && <button type="button" onClick={() => setSettings((previous) => ({ ...previous, supportFunctionLogos: { ...previous.supportFunctionLogos, [option.id]: "" } }))} className="text-xs font-semibold text-red-600">Remove</button>}</div></FileDropArea>})}</div>{supportLogoSave === "error" && <p className="mt-3 text-xs font-medium text-red-600">Logo upload failed. Use a PNG or JPG image up to 5 MB.</p>}{supportLogoSave === "saved" && <p className="mt-3 text-xs font-medium text-emerald-600">Support Function logo saved.</p>}</CardContent>
       </Card>
 
       {/* ── Login Page ── */}
@@ -684,7 +685,7 @@ export default function AdminSettingsPage() {
         <CardContent className="p-6 space-y-5">
 
           {/* Login Logo upload */}
-          <div className="space-y-3">
+          <FileDropArea className="space-y-3">
             <Label className="text-sm font-medium text-gray-700">Login Page Logo</Label>
             <div className="flex items-start gap-5">
               <div
@@ -717,7 +718,7 @@ export default function AdminSettingsPage() {
               </div>
             </div>
             <input ref={loginLogoInputRef} type="file" accept="image/*" className="hidden" onChange={handleLoginLogoUpload} />
-          </div>
+          </FileDropArea>
 
           <div className="border-t pt-4 space-y-1.5">
             <Label className="text-sm font-medium text-gray-700">Page Title</Label>
@@ -843,7 +844,7 @@ export default function AdminSettingsPage() {
         <CardContent className="p-6 space-y-5">
 
           {/* Header Logo upload */}
-          <div className="space-y-3">
+          <FileDropArea className="space-y-3">
             <Label className="text-sm font-medium text-gray-700">Header Logo</Label>
             <div className="flex items-start gap-5">
               <div
@@ -876,7 +877,7 @@ export default function AdminSettingsPage() {
               </div>
             </div>
             <input ref={headerLogoInputRef} type="file" accept="image/*" className="hidden" onChange={handleHeaderLogoUpload} />
-          </div>
+          </FileDropArea>
 
           <div className="flex items-center justify-between py-2 border-t">
             <div>

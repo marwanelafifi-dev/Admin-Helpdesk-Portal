@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { ChangeEvent, FormEvent, useEffect, useState } from "react"
 import { CheckCircle2, FileImage, Lightbulb, MessageSquarePlus, Send, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -49,6 +50,7 @@ export function PortalFeedbackLauncher() {
   const [title, setTitle] = useState("")
   const [comment, setComment] = useState("")
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [readingFiles, setReadingFiles] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState("")
   const [successId, setSuccessId] = useState("")
@@ -95,7 +97,7 @@ export function PortalFeedbackLauncher() {
   async function handleFiles(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files || [])
     event.target.value = ""
-    if (!files.length) return
+    if (!files.length || readingFiles || submitting) return
     if (attachments.length + files.length > 3) return setError("You can attach up to three screenshots.")
     if (files.some((file) => !["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 1_000_000)) {
       return setError("Screenshots must be PNG, JPEG, or WebP files no larger than 1 MB.")
@@ -104,6 +106,7 @@ export function PortalFeedbackLauncher() {
       return setError("The combined screenshot size cannot exceed 2 MB.")
     }
     try {
+      setReadingFiles(true)
       const added = await Promise.all(files.map((file) => new Promise<Attachment>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve({ id: crypto.randomUUID(), name: file.name, type: file.type, size: file.size, url: String(reader.result), uploadedAt: new Date().toISOString() })
@@ -114,6 +117,8 @@ export function PortalFeedbackLauncher() {
       setError("")
     } catch {
       setError("The screenshot could not be read. Please try again.")
+    } finally {
+      setReadingFiles(false)
     }
   }
 
@@ -165,10 +170,10 @@ export function PortalFeedbackLauncher() {
             <label className="grid gap-1.5 text-sm font-medium">Which function is this about?<select value={functionName} onChange={(event) => { setFunctionName(event.target.value as PortalFunction); setModuleName("") }} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm shadow-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"><option value="Home Page">Home Page / Company Portal</option>{PORTAL_FUNCTIONS.filter((item) => item !== "Home Page").map((item) => <option key={item} value={item}>{item}</option>)}</select><span className="text-xs font-normal text-muted-foreground">Choose the area your feedback relates to. The current page is selected automatically.</span></label>
             {functionName !== "Home Page" && <label className="grid gap-1.5 text-sm font-medium">Which module is this about?<select required value={moduleName} onChange={(event) => setModuleName(event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm shadow-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"><option value="" disabled>Select a {functionName} module</option>{FUNCTION_MODULES[functionName].map((module) => <option key={module} value={module}>{module}</option>)}</select><span className="text-xs font-normal text-muted-foreground">Required so the correct team can review your feedback.</span></label>}
             <div className="grid gap-4"><label className="grid gap-1.5 text-sm font-medium">Short title<Input maxLength={140} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Example: The request status is hard to understand" /></label><label className="grid gap-1.5 text-sm font-medium">Tell us more<Textarea maxLength={3000} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="What happened, what did you expect, and how could we make it better?" className="min-h-28" /><span className="text-right text-xs text-muted-foreground">{comment.length}/3000</span></label></div>
-            <div className="rounded-lg border border-dashed border-border bg-muted/30 p-3"><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-medium">Supporting screenshots <span className="font-normal text-muted-foreground">(optional)</span></p><p className="text-xs text-muted-foreground">PNG, JPEG, or WebP — up to 3 files, 2 MB total.</p></div><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm font-medium hover:bg-accent"><FileImage className="h-4 w-4" />Add<input type="file" accept="image/png,image/jpeg,image/webp" multiple className="sr-only" onChange={handleFiles} /></label></div>{attachments.length > 0 && <div className="mt-3 space-y-1.5">{attachments.map((attachment) => <div key={attachment.id} className="flex items-center justify-between rounded bg-background px-2.5 py-1.5 text-xs"><span className="truncate pr-2">{attachment.name}</span><button type="button" aria-label={`Remove ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))} className="text-muted-foreground hover:text-destructive"><X className="h-4 w-4" /></button></div>)}</div>}</div>
+            <FileDropArea disabled={submitting || readingFiles} className="rounded-lg border border-dashed border-border bg-muted/30 p-3"><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-medium">Supporting screenshots <span className="font-normal text-muted-foreground">(optional)</span></p><p className="text-xs text-muted-foreground">Drop PNG, JPEG, or WebP files here — up to 3 files, 2 MB total.</p></div><label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm font-medium hover:bg-accent focus-within:ring-2 focus-within:ring-ring"><FileImage className="h-4 w-4" />{readingFiles ? "Adding..." : "Browse"}<input disabled={submitting || readingFiles} type="file" accept="image/png,image/jpeg,image/webp" multiple className="sr-only" onChange={handleFiles} /></label></div>{attachments.length > 0 && <div className="mt-3 space-y-1.5">{attachments.map((attachment) => <div key={attachment.id} className="flex items-center justify-between rounded bg-background px-2.5 py-1.5 text-xs"><span className="truncate pr-2">{attachment.name}</span><button type="button" aria-label={`Remove ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))} className="text-muted-foreground hover:text-destructive"><X className="h-4 w-4" /></button></div>)}</div>}</FileDropArea>
             {error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-200">{error}</p>}
             {myFeedback.length > 0 && <div className="border-t pt-4"><div className="mb-2 flex items-center justify-between"><p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Your latest feedback</p><button type="button" onClick={() => setShowMySubmissions(true)} className="text-xs font-semibold text-blue-600 hover:underline">View all</button></div><div className="space-y-1.5">{myFeedback.slice(0, 3).map((item) => <div key={item.id} className="flex items-center justify-between gap-3 rounded-md bg-muted/50 px-3 py-2 text-xs"><span className="min-w-0 truncate font-medium">{item.title}</span><span className="shrink-0 rounded-full bg-background px-2 py-0.5 text-muted-foreground">{formatStatus(item.status)}</span></div>)}</div></div>}
-            <DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>Cancel</Button><Button type="submit" disabled={submitting}><Send className="h-4 w-4" />{submitting ? "Sending…" : "Send feedback"}</Button></DialogFooter>
+            <DialogFooter className="border-t pt-4"><Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>Cancel</Button><Button type="submit" disabled={submitting || readingFiles}><Send className="h-4 w-4" />{submitting ? "Sending…" : "Send feedback"}</Button></DialogFooter>
           </form>
         )}
       </DialogContent>

@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -55,7 +56,7 @@ function AttachmentUploadZone({ label, required = false, onChange, value }: { la
       <Label className="text-sm font-medium">
         {label} {required && <span className="text-red-500">*</span>}
       </Label>
-      <div className="relative">
+      <FileDropArea className="relative">
         <input
           type="file"
           className="hidden"
@@ -73,13 +74,13 @@ function AttachmentUploadZone({ label, required = false, onChange, value }: { la
         >
           <Upload className="h-5 w-5 group-hover:scale-110 transition-transform" style={{ color: BRAND }} />
           <span className="text-sm font-medium text-gray-700">
-            {value ? value.name : "Click to browse"}
+            {value ? value.name : "Drop a file here or browse"}
           </span>
           <span className="text-xs text-muted-foreground">
             {value ? `${(value.size / 1024 / 1024).toFixed(2)} MB` : "Select a file"}
           </span>
         </button>
-      </div>
+      </FileDropArea>
     </div>
   )
 }
@@ -545,7 +546,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
               </div>
               <div>
                 <Label className="text-sm font-medium">Hotel Photo / Screenshot (Optional)</Label>
-                <div className="mt-2">
+                <FileDropArea className="mt-2">
                   <input
                     type="file"
                     id="hotel-photo"
@@ -568,10 +569,10 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
                       className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm text-gray-600 hover:bg-gray-50 transition-colors"
                     >
                       <Upload className="h-4 w-4" />
-                      Attach Photo
+                      Drop a photo or PDF here, or browse
                     </button>
                   )}
-                </div>
+                </FileDropArea>
               </div>
             </div>
           )}
@@ -596,7 +597,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
               </div>
               <div>
                 <Label className="text-sm font-medium">Flight Photo / Screenshot (Optional)</Label>
-                <div className="mt-2">
+                <FileDropArea className="mt-2">
                   <input
                     type="file"
                     id="flight-photo"
@@ -619,10 +620,10 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
                       className="flex items-center gap-2 px-3 py-2 border rounded-lg text-sm text-gray-600 hover:bg-gray-50 transition-colors"
                     >
                       <Upload className="h-4 w-4" />
-                      Attach Photo
+                      Drop a photo or PDF here, or browse
                     </button>
                   )}
-                </div>
+                </FileDropArea>
               </div>
             </div>
           )}
@@ -963,13 +964,17 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
 
           <div>
             <Label className="text-sm font-medium">Additional Attachments (Optional)</Label>
-            <div className="mt-2 space-y-2">
+            <FileDropArea className="mt-2 space-y-2">
               <input
                 type="file"
                 className="hidden"
                 id="additional-files"
                 multiple
-                onChange={(e) => setAdditionalFiles(Array.from(e.target.files || []))}
+                onChange={(e) => {
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  setAdditionalFiles(current => [...current, ...files])
+                  e.currentTarget.value = ""
+                }}
               />
               <button
                 type="button"
@@ -977,7 +982,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
                 className="w-full px-4 py-3 border-2 border-dashed rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-2 text-sm font-medium text-gray-700"
               >
                 <Upload className="h-4 w-4" />
-                Click to add files
+                Drop files here or browse
               </button>
               {additionalFiles.length > 0 && (
                 <div className="space-y-2">
@@ -997,7 +1002,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
                   ))}
                 </div>
               )}
-            </div>
+            </FileDropArea>
           </div>
         </CardContent>
       </Card>

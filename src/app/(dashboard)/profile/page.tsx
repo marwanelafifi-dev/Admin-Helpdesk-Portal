@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect, useRef } from "react"
 import { useSession } from "next-auth/react"
 import { User, Mail, Shield, Calendar, Building2, Save, CheckCircle2, Camera, Upload, Trash2 } from "lucide-react"
@@ -127,7 +128,7 @@ export default function ProfilePage() {
         <CardContent className="pt-6">
           <div className="flex items-center gap-6">
             {/* Avatar with change overlay */}
-            <div className="relative group shrink-0">
+            <FileDropArea className="relative group shrink-0">
               <Avatar className="h-20 w-20">
                 {avatarSrc
                   ? <AvatarImage src={avatarSrc} alt={user?.name ?? "User"} />
@@ -153,7 +154,7 @@ export default function ProfilePage() {
                 className="hidden"
                 onChange={handleAvatarChange}
               />
-            </div>
+            </FileDropArea>
 
             <div className="space-y-2 flex-1">
               <div>

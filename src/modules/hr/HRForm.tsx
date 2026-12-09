@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -346,16 +347,16 @@ function OnboardingFormFields({ onCancel, editingRequest, isEditing }: { onCance
       <Card>
         <SectionHeader icon={Upload} title="Attachments" subtitle="Upload supporting documents" />
         <CardContent>
-          <div className="space-y-3">
+          <FileDropArea className="space-y-3">
             <input
               id="attachments"
               type="file"
               multiple
               className="hidden"
               onChange={(e) => {
-                if (e.target.files) {
-                  setUploadedFiles(Array.from(e.target.files))
-                }
+                const files = Array.from(e.currentTarget.files ?? [])
+                setUploadedFiles(current => [...current, ...files])
+                e.currentTarget.value = ""
               }}
             />
             <button
@@ -369,12 +370,12 @@ function OnboardingFormFields({ onCancel, editingRequest, isEditing }: { onCance
                   <span className="text-sm font-semibold text-teal-700">
                     {uploadedFiles.length === 1 ? uploadedFiles[0].name : `${uploadedFiles.length} files selected`}
                   </span>
-                  <span className="text-xs text-teal-500">Click to add more</span>
+                  <span className="text-xs text-teal-500">Drop more files or browse</span>
                 </>
               ) : (
                 <>
                   <Upload className="h-6 w-6 text-teal-600" />
-                  <span className="text-sm font-medium text-gray-700">Click to browse files</span>
+                  <span className="text-sm font-medium text-gray-700">Drop files here or browse</span>
                   <span className="text-xs text-muted-foreground">ID copies, contracts, or other documents</span>
                 </>
               )}
@@ -398,7 +399,7 @@ function OnboardingFormFields({ onCancel, editingRequest, isEditing }: { onCance
               </div>
             )}
             <p className="text-xs text-muted-foreground">Optional: Upload supporting documents for faster processing</p>
-          </div>
+          </FileDropArea>
         </CardContent>
       </Card>
 
@@ -680,16 +681,16 @@ function OffboardingFormFields({ onCancel, editingRequest, isEditing }: { onCanc
       <Card>
         <SectionHeader icon={Upload} title="Attachments" subtitle="Upload supporting documents" />
         <CardContent>
-          <div className="space-y-3">
+          <FileDropArea className="space-y-3">
             <input
               id="offboarding-attachments"
               type="file"
               multiple
               className="hidden"
               onChange={(e) => {
-                if (e.target.files) {
-                  setUploadedFiles(Array.from(e.target.files))
-                }
+                const files = Array.from(e.currentTarget.files ?? [])
+                setUploadedFiles(current => [...current, ...files])
+                e.currentTarget.value = ""
               }}
             />
             <button
@@ -698,7 +699,7 @@ function OffboardingFormFields({ onCancel, editingRequest, isEditing }: { onCanc
               className="w-full px-6 py-8 border-2 border-dashed border-red-300 rounded-lg hover:border-red-500 hover:bg-red-50 transition-all duration-200 flex flex-col items-center justify-center gap-2 group"
             >
               <Upload className="h-6 w-6 text-red-600 group-hover:scale-110 transition-transform duration-200" />
-              <span className="text-sm font-medium text-gray-700">Click to browse files</span>
+              <span className="text-sm font-medium text-gray-700">Drop files here or browse</span>
               <span className="text-xs text-muted-foreground">Exit documents or other files</span>
             </button>
 
@@ -722,7 +723,7 @@ function OffboardingFormFields({ onCancel, editingRequest, isEditing }: { onCanc
               </div>
             )}
             <p className="text-xs text-muted-foreground">Optional: Upload supporting documents for faster processing</p>
-          </div>
+          </FileDropArea>
         </CardContent>
       </Card>
 

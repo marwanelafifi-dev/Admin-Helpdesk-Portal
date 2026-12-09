@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import React, { useState, useMemo, useEffect } from "react"
 import { Plus, Search, CheckCircle2, Clock, AlertCircle, Trash2, MessageSquare, Paperclip, AlertTriangle } from "lucide-react"
 import { useSession } from "next-auth/react"
@@ -109,10 +110,10 @@ export default function TasksPage({ functionId = "admin" }: TasksPageProps) {
   }, [tasks])
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, isComment?: boolean, taskId?: string) => {
-    const files = e.target.files
-    if (!files) return
+    const files = Array.from(e.currentTarget.files ?? [])
+    e.currentTarget.value = ""
 
-    Array.from(files).forEach((file) => {
+    files.forEach((file) => {
       const reader = new FileReader()
       reader.onload = (event) => {
         const att = {
@@ -122,12 +123,12 @@ export default function TasksPage({ functionId = "admin" }: TasksPageProps) {
           uploadedAt: new Date().toISOString(),
         }
         if (isComment && taskId) {
-          setCommentAttachments({
-            ...commentAttachments,
-            [taskId]: [...(commentAttachments[taskId] || []), att],
-          })
+          setCommentAttachments(current => ({
+            ...current,
+            [taskId]: [...(current[taskId] || []), att],
+          }))
         } else {
-          setTaskAttachments([...taskAttachments, att])
+          setTaskAttachments(current => [...current, att])
         }
       }
       reader.readAsDataURL(file)
@@ -270,7 +271,7 @@ export default function TasksPage({ functionId = "admin" }: TasksPageProps) {
             {/* Attachments Section */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">Attachments (Optional)</label>
-              <div className="flex items-center gap-2 mb-2">
+              <FileDropArea className="flex items-center gap-2 mb-2">
                 <input
                   type="file"
                   id="task-file-input"
@@ -283,9 +284,9 @@ export default function TasksPage({ functionId = "admin" }: TasksPageProps) {
                   className="px-3 py-2 text-sm font-medium rounded-md border border-gray-300 text-gray-700 hover:bg-gray-50 flex items-center gap-2"
                 >
                   <Paperclip className="h-4 w-4" />
-                  Add File
+                  Drop files here or browse
                 </button>
-              </div>
+              </FileDropArea>
               {taskAttachments.length > 0 && (
                 <div className="space-y-2">
                   {taskAttachments.map((att) => (
@@ -529,7 +530,7 @@ export default function TasksPage({ functionId = "admin" }: TasksPageProps) {
                             <p className="text-sm text-gray-500">No comments yet</p>
                           )}
                           {/* Comment Input Form */}
-                          <div className="mt-4 pt-4 border-t border-gray-200 space-y-3">
+                          <FileDropArea className="mt-4 pt-4 border-t border-gray-200 space-y-3">
                             <textarea
                               placeholder="Add a comment..."
                               value={commentText[task.id] || ""}
@@ -550,7 +551,7 @@ export default function TasksPage({ functionId = "admin" }: TasksPageProps) {
                                 className="px-2 py-1 text-xs font-medium rounded border border-gray-300 text-gray-700 hover:bg-gray-50 flex items-center gap-1"
                               >
                                 <Paperclip className="h-3 w-3" />
-                                Add Attachment
+                                Drop files here or browse
                               </button>
                               <input
                                 id={`comment-file-input-${task.id}`}
@@ -593,7 +594,7 @@ export default function TasksPage({ functionId = "admin" }: TasksPageProps) {
                             >
                               Add Comment
                             </button>
-                          </div>
+                          </FileDropArea>
                         </div>
 
                         {/* Activity Tab */}

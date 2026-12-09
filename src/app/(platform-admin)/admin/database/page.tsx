@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { Fragment, useState, useRef, useEffect, useCallback } from "react"
 import { useSession } from "next-auth/react"
 import {
@@ -1391,15 +1392,17 @@ export default function DatabasePage() {
               <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
               <p className="text-xs text-amber-800">Restoring will overwrite all current data with the backup. This action cannot be undone. Download a fresh backup before restoring.</p>
             </div>
-            <div
-              className="border-2 border-dashed border-gray-200 rounded-lg p-8 text-center cursor-pointer hover:border-amber-400 hover:bg-amber-50 transition-colors"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <Upload className="h-8 w-8 text-gray-300 mx-auto mb-2" />
-              <p className="text-sm font-medium text-gray-600">Click to upload backup file</p>
-              <p className="text-xs text-gray-400 mt-1">JSON files only (.json)</p>
-            </div>
-            <input ref={fileInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleRestoreFile} />
+            <FileDropArea disabled={restoring}>
+              <input ref={fileInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleRestoreFile} />
+              <div
+                className="border-2 border-dashed border-gray-200 rounded-lg p-8 text-center cursor-pointer hover:border-amber-400 hover:bg-amber-50 transition-colors"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Upload className="h-8 w-8 text-gray-300 mx-auto mb-2" />
+                <p className="text-sm font-medium text-gray-600">Drop a backup file here or browse</p>
+                <p className="text-xs text-gray-400 mt-1">JSON files only (.json)</p>
+              </div>
+            </FileDropArea>
             {restorePreview && (
               <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
                 <p className="font-semibold">Review backup before restore</p>
@@ -1447,23 +1450,25 @@ export default function DatabasePage() {
                 ))}
               </select>
             </div>
-            <Button
-              onClick={() => importInputRef.current?.click()}
-              disabled={importingRequests}
-              className="bg-blue-600 hover:bg-blue-700 text-white"
-            >
-              <Upload className="h-4 w-4 mr-2" />
-              {importingRequests ? "Importing..." : "Import Request JSON"}
-            </Button>
+            <FileDropArea disabled={importingRequests}>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={handleImportRequests}
+              />
+              <Button
+                onClick={() => importInputRef.current?.click()}
+                disabled={importingRequests}
+                className="bg-blue-600 hover:bg-blue-700 text-white"
+              >
+                <Upload className="h-4 w-4 mr-2" />
+                {importingRequests ? "Importing..." : "Import Request JSON"}
+              </Button>
+            </FileDropArea>
           </div>
 
-          <input
-            ref={importInputRef}
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            onChange={handleImportRequests}
-          />
 
           <div className="flex items-start gap-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-3">
             <Shield className="h-4 w-4 text-blue-600 shrink-0 mt-0.5" />

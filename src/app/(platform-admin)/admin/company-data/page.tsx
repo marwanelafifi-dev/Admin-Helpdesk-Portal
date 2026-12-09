@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { usePathname } from "next/navigation"
 import { Building2, Layers, Users, Truck, Plus, X, Upload, Download, Check, Search, ChevronDown, ChevronUp, Briefcase, Network, Plane } from "lucide-react"
@@ -285,17 +286,19 @@ function ManagersSection({
             </div>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".csv,.xlsx,.xls"
-              className="hidden"
-              onChange={handleImport}
-            />
-            <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs" onClick={() => fileRef.current?.click()}>
-              <Upload className="h-3.5 w-3.5" />
-              Import
-            </Button>
+            <FileDropArea>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                className="hidden"
+                onChange={handleImport}
+              />
+              <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs" onClick={() => fileRef.current?.click()}>
+                <Upload className="h-3.5 w-3.5" />
+                Import
+              </Button>
+            </FileDropArea>
             <Button type="button" variant="outline" size="sm" className="gap-1.5 text-xs" onClick={() => exportManagersToCsv(managers)}>
               <Download className="h-3.5 w-3.5" />
               Export
@@ -483,23 +486,25 @@ function LookupSection({
             </div>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".csv,.xlsx,.xls"
-              className="hidden"
-              onChange={handleImport}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="gap-1.5 text-xs"
-              onClick={() => fileRef.current?.click()}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Import
-            </Button>
+            <FileDropArea>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                className="hidden"
+                onChange={handleImport}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="gap-1.5 text-xs"
+                onClick={() => fileRef.current?.click()}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import
+              </Button>
+            </FileDropArea>
             <Button
               type="button"
               variant="outline"

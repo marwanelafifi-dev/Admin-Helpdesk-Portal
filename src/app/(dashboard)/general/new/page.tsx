@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useEffect, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -367,7 +368,7 @@ export default function NewGeneralRequestPage({
                 <div className="space-y-1.5">
                   <Label htmlFor="passportFile">Attach Passport <span className="text-red-500">*</span></Label>
                   <Controller name="passportFile" control={control} render={({ field }) => (
-                    <div className="space-y-3">
+                    <FileDropArea className="space-y-3">
                       <input id="passportFileInput" type="file" name={field.name} className="hidden"
                         onChange={event => {
                           const file = event.target.files?.[0]
@@ -380,8 +381,8 @@ export default function NewGeneralRequestPage({
                         className={cn("w-full px-6 py-8 border-2 border-dashed rounded-lg transition-all duration-200 flex flex-col items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2",
                           errors.passportFile ? "border-red-500 bg-red-50" : field.value ? "border-indigo-400 bg-indigo-50/60 hover:bg-indigo-50" : "border-indigo-300 hover:border-indigo-500 hover:bg-indigo-50")}>
                         {field.value ? <FileText className="h-5 w-5 text-indigo-600" /> : <Upload className="h-6 w-6 text-indigo-600" />}
-                        <span className="text-sm font-medium text-gray-700">{field.value ? field.value.name : "Click to browse passport"}</span>
-                        <span className="text-xs text-muted-foreground">{field.value ? "Click to replace passport" : "Upload your passport"}</span>
+                        <span className="text-sm font-medium text-gray-700">{field.value ? field.value.name : "Drop a passport file here or browse"}</span>
+                        <span className="text-xs text-muted-foreground">{field.value ? "Drop a file or browse to replace it" : "Upload your passport"}</span>
                       </button>
                       {field.value && (
                         <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-indigo-50 border border-indigo-200">
@@ -394,12 +395,12 @@ export default function NewGeneralRequestPage({
                         </div>
                       )}
                       <p className="text-xs text-muted-foreground">Required: Attach your passport</p>
-                    </div>
+                    </FileDropArea>
                   )} />
                   {errors.passportFile && <p id="passportFileError" className="text-sm text-red-500" role="alert">{errors.passportFile.message}</p>}
                 </div>
             )}
-            <div className="space-y-3">
+            <FileDropArea className="space-y-3">
               {isPersonalTravel && <Label htmlFor="additionalAttachments">Additional Attachment</Label>}
               <input
                 id="general-attachments"
@@ -407,7 +408,9 @@ export default function NewGeneralRequestPage({
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  if (e.target.files) setUploadedFiles(prev => [...prev, ...Array.from(e.target.files!)])
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  setUploadedFiles(current => [...current, ...files])
+                  e.currentTarget.value = ""
                 }}
               />
               <button
@@ -422,12 +425,12 @@ export default function NewGeneralRequestPage({
                     <span className="text-sm font-semibold text-indigo-700">
                       {uploadedFiles.length === 1 ? uploadedFiles[0].name : `${uploadedFiles.length} files selected`}
                     </span>
-                    <span className="text-xs text-indigo-500">Click to add more</span>
+                    <span className="text-xs text-indigo-500">Drop more files or browse</span>
                   </>
                 ) : (
                   <>
                     <Upload className="h-6 w-6 text-indigo-600" />
-                    <span className="text-sm font-medium text-gray-700">Click to browse files</span>
+                    <span className="text-sm font-medium text-gray-700">Drop files here or browse</span>
                     <span className="text-xs text-muted-foreground">Any supporting documents or files</span>
                   </>
                 )}
@@ -451,7 +454,7 @@ export default function NewGeneralRequestPage({
                 </div>
               )}
               <p className="text-xs text-muted-foreground">Optional: Upload any supporting documents</p>
-            </div>
+            </FileDropArea>
           </CardContent>
         </Card>
 

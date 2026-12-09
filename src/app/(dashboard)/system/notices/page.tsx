@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
 import { useSession } from "next-auth/react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -150,14 +151,14 @@ export default function SystemNoticesPage() {
 
       reader.onload = () => {
         const attachment: Attachment = {
-          id: `att-${Date.now()}-${i}`,
+          id: crypto.randomUUID(),
           name: file.name,
           type: file.type,
           size: file.size,
           url: reader.result as string,
           uploadedAt: new Date().toISOString(),
         }
-        setAttachments([...attachments, attachment])
+        setAttachments(current => [...current, attachment])
       }
 
       reader.readAsDataURL(file)
@@ -723,13 +724,13 @@ export default function SystemNoticesPage() {
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                     Attachments (Photos, Videos, Files)
                   </label>
-                  <div className="border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-4 text-center hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+                  <FileDropArea className="focus-within:ring-2 focus-within:ring-ring border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-4 text-center hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
                     <input
                       type="file"
                       multiple
                       accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx"
                       onChange={handleFileUpload}
-                      className="hidden"
+                      className="sr-only"
                       id="feedback-file-input"
                     />
                     <label htmlFor="feedback-file-input" className="cursor-pointer flex flex-col items-center gap-2">
@@ -739,7 +740,7 @@ export default function SystemNoticesPage() {
                       </span>
                       <span className="text-xs text-gray-500">PNG, JPG, MP4, PDF up to 10MB each</span>
                     </label>
-                  </div>
+                  </FileDropArea>
 
                   {attachments.length > 0 && (
                     <div className="mt-3 space-y-2">

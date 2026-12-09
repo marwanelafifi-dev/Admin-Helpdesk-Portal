@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Search, MoreHorizontal, UserPlus, FileUp, Download } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -561,15 +562,17 @@ export default function AdminUsersPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input ref={csvInputRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(event) => void handleCsvImport(event.target.files?.[0])} />
           <Button variant="outline" onClick={downloadCsvTemplate}>
             <Download className="h-4 w-4 mr-2" />
             CSV Template
           </Button>
-          <Button variant="outline" disabled={importing} onClick={() => csvInputRef.current?.click()}>
-            <FileUp className="h-4 w-4 mr-2" />
-            {importing ? "Importing..." : "Import CSV"}
-          </Button>
+          <FileDropArea disabled={importing}>
+            <input ref={csvInputRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(event) => void handleCsvImport(event.target.files?.[0])} />
+            <Button variant="outline" disabled={importing} onClick={() => csvInputRef.current?.click()}>
+              <FileUp className="h-4 w-4 mr-2" />
+              {importing ? "Importing..." : "Import CSV"}
+            </Button>
+          </FileDropArea>
           <Button
             onClick={async () => {
               await loadRoles()

@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -238,16 +239,16 @@ export function MaintenanceForm({ onCancel, editingRequest, isEditing }: { onCan
         <Card>
           <SectionHeader icon={Upload} title="Attachments" subtitle="Upload photos or documents" />
           <CardContent>
-            <div className="space-y-3">
+            <FileDropArea className="space-y-3">
               <input
                 id="attachments"
                 type="file"
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  if (e.target.files) {
-                    setUploadedFiles(Array.from(e.target.files))
-                  }
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  setUploadedFiles(current => [...current, ...files])
+                  e.currentTarget.value = ""
                 }}
               />
               <button
@@ -261,12 +262,12 @@ export function MaintenanceForm({ onCancel, editingRequest, isEditing }: { onCan
                     <span className="text-sm font-semibold text-purple-700">
                       {uploadedFiles.length === 1 ? uploadedFiles[0].name : `${uploadedFiles.length} files selected`}
                     </span>
-                    <span className="text-xs text-purple-500">Click to add more</span>
+                    <span className="text-xs text-purple-500">Drop more files or browse</span>
                   </>
                 ) : (
                   <>
                     <Upload className="h-6 w-6 text-purple-600" />
-                    <span className="text-sm font-medium text-gray-700">Click to browse files</span>
+                    <span className="text-sm font-medium text-gray-700">Drop files here or browse</span>
                     <span className="text-xs text-muted-foreground">Photos or supporting documents</span>
                   </>
                 )}
@@ -290,7 +291,7 @@ export function MaintenanceForm({ onCancel, editingRequest, isEditing }: { onCan
                 </div>
               )}
               <p className="text-xs text-muted-foreground">Optional: Upload issue photos for faster resolution</p>
-            </div>
+            </FileDropArea>
           </CardContent>
         </Card>
 

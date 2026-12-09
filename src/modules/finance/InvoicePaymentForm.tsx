@@ -1,5 +1,6 @@
 "use client"
 
+import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -385,7 +386,7 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
         <Card>
           <SectionHeader icon={FileText} title="Attach Invoices" subtitle="Select every vendor invoice for the rows above" />
           <CardContent>
-            <div className="space-y-3">
+            <FileDropArea className="space-y-3">
               <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                 If you have a hard copy, please provide it to the Finance Team.
               </p>
@@ -395,9 +396,9 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  const files = e.currentTarget.files
-                  if (files?.length) {
-                    setInvoiceFiles((current) => [...current, ...Array.from(files)])
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  if (files.length) {
+                    setInvoiceFiles((current) => [...current, ...files])
                     setInvoiceFileError(null)
                   }
                   e.currentTarget.value = ""
@@ -415,12 +416,12 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
                   <>
                     <FileText className="h-5 w-5 text-amber-600" />
                     <span className="text-sm font-semibold text-amber-700">{invoiceFiles.length} invoice file{invoiceFiles.length === 1 ? "" : "s"} selected</span>
-                    <span className="text-xs text-amber-500">Click to add more</span>
+                    <span className="text-xs text-amber-500">Drop more files or browse</span>
                   </>
                 ) : (
                   <>
                     <Upload className="h-6 w-6 text-amber-600" />
-                    <span className="text-sm font-medium text-gray-700">Click to browse files</span>
+                    <span className="text-sm font-medium text-gray-700">Drop files here or browse</span>
                     <span className="text-xs text-muted-foreground">One or more vendor invoice documents (required)</span>
                   </>
                 )}
@@ -438,7 +439,7 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
                 </div>
               )}
               <FieldError message={invoiceFileError ?? undefined} />
-            </div>
+            </FileDropArea>
           </CardContent>
         </Card>
 
@@ -446,14 +447,16 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
         <Card>
           <SectionHeader icon={Upload} title="Additional Attachments" subtitle="Any other supporting documents" />
           <CardContent>
-            <div className="space-y-3">
+            <FileDropArea className="space-y-3">
               <input
                 id="additional-attachments"
                 type="file"
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  if (e.target.files) setAdditionalFiles((prev) => [...prev, ...Array.from(e.target.files!)])
+                  const files = Array.from(e.currentTarget.files ?? [])
+                  setAdditionalFiles(current => [...current, ...files])
+                  e.currentTarget.value = ""
                 }}
               />
               <button
@@ -462,7 +465,7 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
                 className="w-full px-6 py-8 border-2 border-dashed rounded-lg transition-all duration-200 flex flex-col items-center justify-center gap-2 border-gray-300 hover:border-gray-400 hover:bg-gray-50"
               >
                 <Upload className="h-6 w-6 text-gray-500" />
-                <span className="text-sm font-medium text-gray-700">Click to browse files</span>
+                <span className="text-sm font-medium text-gray-700">Drop files here or browse</span>
                 <span className="text-xs text-muted-foreground">Optional supporting documents</span>
               </button>
 
@@ -483,7 +486,7 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
                   ))}
                 </div>
               )}
-            </div>
+            </FileDropArea>
           </CardContent>
         </Card>
 
