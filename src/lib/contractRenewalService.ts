@@ -266,7 +266,7 @@ export async function retryRenewalDelivery(notificationId: string) {
 export function markOverdueContractRenewals(today = todayCairo()) {
   let changed = 0
   for (const cycle of readRenewalStore().cycles) {
-    if (!cycle.decision && cycle.contractEnd <= today && !["closed_renewed", "closed_not_renewed", "missed_before_portal"].includes(cycle.status)) {
+    if (!cycle.decision && cycle.contractEnd < today && !["closed_renewed", "closed_not_renewed", "missed_before_portal"].includes(cycle.status)) {
       cycle.status = "overdue"; cycle.updatedAt = new Date().toISOString(); saveCycle(cycle); changed++
     }
   }

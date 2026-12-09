@@ -21,7 +21,7 @@ export type RenewalSyncStatus = { lastAutomaticSlot?: string; lastRunAt?: string
 export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment" | "newRenewalDate" | "closedAt" | "closedBy" | "closureAction" | "closureDate"> & {
   id: string; cycleId: string; employeeName: string
 }
-export type RenewalStore = { tests: RenewalTest[]; pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
+export type RenewalStore = { inclusiveContractEnds: true; tests: RenewalTest[]; pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
 
 const bool = (value: string | undefined, fallback = false) => value === undefined ? fallback : value.toLowerCase() === "true"
 export const renewalConfig = () => ({
@@ -50,7 +50,9 @@ export function hrReminderDate(contractEnd: string) {
 }
 export function cycleDates(baseDate: string) {
   const c = renewalConfig(); const adjust = (value: string) => c.shiftWeekend ? shiftToWorkday(value) : value
-  const notice1 = adjust(addMonths(baseDate, c.notice1Months)); return { contractEnd: addMonths(baseDate, c.contractLengthMonths), notice1, notice2: adjust(addDays(notice1, c.notice2Days)), notice3: adjust(addDays(notice1, c.notice3Days)) }
+  const contractEnd = addDays(addMonths(baseDate, c.contractLengthMonths), -1)
+  const notice1 = adjust(addMonths(baseDate, c.notice1Months))
+  return { contractEnd, notice1, notice2: adjust(addDays(notice1, c.notice2Days)), notice3: adjust(addDays(notice1, c.notice3Days)) }
 }
 export function todayCairo(now = new Date()): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now) }
 
@@ -88,6 +90,6 @@ export function nextRenewalRun(now = new Date()) {
 }
 export function dueStage(cycle: RenewalCycle, today = todayCairo()): RenewalStage | null {
   if (cycle.decision || ["closed_renewed", "closed_not_renewed", "missed_before_portal", "pending_google_update"].includes(cycle.status)) return null
-  if (today >= cycle.contractEnd) return null
+  if (today > cycle.contractEnd) return null
   if (today >= cycle.notice3) return "notice_3"; if (today >= cycle.notice2) return "notice_2"; if (today >= cycle.notice1) return "notice_1"; return null
 }

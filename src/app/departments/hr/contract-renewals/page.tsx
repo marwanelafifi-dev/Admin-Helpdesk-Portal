@@ -118,7 +118,7 @@ export default function ContractRenewalsPage() {
       }
       if (cycle.decision || !employee.isActive || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) ||
           ["closed_renewed", "closed_not_renewed", "pending_google_update", "missed_before_portal"].includes(cycle.status) ||
-          today >= cycle.contractEnd || date >= cycle.contractEnd || (date <= today && due !== stage)) return []
+          today > cycle.contractEnd || date > cycle.contractEnd || (date <= today && due !== stage)) return []
       if (email && (email.status === "failed" || email.status === "pending")) {
         return [{ number: i + 1, date, dateKey: date, status: email.status === "failed" ? "Failed" : "Sending" }]
       }

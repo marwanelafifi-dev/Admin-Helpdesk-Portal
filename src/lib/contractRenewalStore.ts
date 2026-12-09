@@ -2,11 +2,28 @@ import fs from "fs"
 import path from "path"
 import { employeeOwnsMailbox } from "./emailAudience"
 import { renewalTestRecipient } from "./contractRenewalTest"
+import { addDays } from "./contractRenewals"
 import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, RenewalStore, RenewalSyncStatus } from "./contractRenewals"
 
 const file = path.join(process.cwd(), "data", "contract-renewals.json")
-const empty = (): RenewalStore => ({ tests: [], pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
-export function readRenewalStore(): RenewalStore { try { if (!fs.existsSync(file)) return empty(); const data = JSON.parse(fs.readFileSync(file, "utf8")); return { ...empty(), ...data } } catch { return empty() } }
+const empty = (): RenewalStore => ({ inclusiveContractEnds: true, tests: [], pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
+export function readRenewalStore(): RenewalStore {
+  try {
+    if (!fs.existsSync(file)) return empty()
+    const saved = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<RenewalStore>
+    const data = { ...empty(), ...saved }
+    if (!saved.inclusiveContractEnds) {
+      // Older stores kept the anniversary as the exclusive boundary for each cycle.
+      for (const cycle of data.cycles) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(cycle.contractEnd) && Number.isFinite(Date.parse(cycle.contractEnd))) {
+          cycle.contractEnd = addDays(cycle.contractEnd, -1)
+        }
+      }
+      data.inclusiveContractEnds = true
+    }
+    return data
+  } catch { return empty() }
+}
 export function claimRenewalSlot(slot: string) {
   const data = readRenewalStore()
   if (data.sync.lastAutomaticSlot && data.sync.lastAutomaticSlot >= slot) return false
