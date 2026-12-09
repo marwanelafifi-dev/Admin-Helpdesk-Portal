@@ -1,7 +1,7 @@
 import fs from "fs"
 import path from "path"
 import { renewalTestRecipient } from "./contractRenewalTest"
-import { addDays, cycleDates } from "./contractRenewals"
+import { addDays, cycleDates, isTestEmailLog } from "./contractRenewals"
 import { z } from "zod"
 import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, RenewalStore, RenewalSyncStatus } from "./contractRenewals"
 
@@ -30,6 +30,24 @@ export function claimRenewalSlot(slot: string) {
   data.sync.lastAutomaticSlot = slot
   write(data)
   return true
+}
+
+export function visibleRenewalHistory(store: RenewalStore, canTest: boolean) {
+  const manualIds = new Set(store.manualEmployees.map(row => row.cycle.id))
+  const tests = store.tests.filter(test => canTest || manualIds.has(test.cycleId))
+  const testIds = new Set(tests.map(test => test.id))
+  const notifications = store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canTest || testIds.has(n.cycleId))
+  return { tests, notifications }
+}
+
+export function clearTestEmailLogs(canTest: boolean) {
+  const data = readRenewalStore()
+  const removable = new Set(visibleRenewalHistory(data, canTest).notifications.filter(isTestEmailLog))
+  if (removable.size) {
+    data.notifications = data.notifications.filter(n => !removable.has(n))
+    write(data)
+  }
+  return removable.size
 }
 function write(data: RenewalStore) {
   fs.mkdirSync(path.dirname(file), { recursive: true })

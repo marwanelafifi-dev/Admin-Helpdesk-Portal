@@ -17,6 +17,9 @@ export type RenewalCycle = {
 
 export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage | "renewal_approved" | "renewal_rejected" | "escalation" | "hr_action_reminder"; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string; attempts?: number; lastAttemptAt?: string; nextRetryAt?: string }
 export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
+export function isTestEmailLog(notice: RenewalNotification) {
+  return notice.channel === "email" && (notice.status === "dry_run" || notice.cycleId.startsWith("preview-"))
+}
 export type RenewalSyncStatus = { lastAutomaticSlot?: string; lastRunAt?: string; lastSuccessAt?: string; lastError?: string; activeRequiredCount: number; syncedCount: number }
 
 export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment" | "newRenewalDate" | "closedAt" | "closedBy" | "closureAction" | "closureDate"> & {

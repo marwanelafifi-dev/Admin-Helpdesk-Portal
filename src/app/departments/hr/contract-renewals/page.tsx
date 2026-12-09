@@ -1,6 +1,6 @@
 "use client"
 import { RenewalDecision } from "./RenewalDecision"
-import { hrReminderDate, dueStage, todayCairo, type RenewalCycle, type RenewalTest, type RenewalNotification } from "@/lib/contractRenewals"
+import { hrReminderDate, dueStage, todayCairo, isTestEmailLog, type RenewalCycle, type RenewalTest, type RenewalNotification } from "@/lib/contractRenewals"
 import { RenewalAlerts } from "./RenewalAlerts"
 import { AddManualEmployee, DeleteManualRecord } from "./ManualEmployee"
 import { DeliveryTest } from "./DeliveryTest"
@@ -20,9 +20,12 @@ const dateLabels: Record<DateField, string> = {
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true })
 const title = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
 export default function ContractRenewalsPage() {
-  const [tab, setTab] = useState<"notifications" | "decisions">("notifications")
+  const [tab, setTab] = useState<"notifications" | "decisions" | "audit">("notifications")
   useEffect(() => {
-    const readTab = () => setTab(new URLSearchParams(window.location.search).get("tab") === "decisions" ? "decisions" : "notifications")
+    const readTab = () => {
+      const key = new URLSearchParams(window.location.search).get("tab")
+      setTab(key === "decisions" || key === "audit" ? key : "notifications")
+    }
     readTab()
     window.addEventListener("popstate", readTab)
     return () => window.removeEventListener("popstate", readTab)
@@ -204,7 +207,7 @@ export default function ContractRenewalsPage() {
   const columns = ["Employee ID", "Employee", "Manager", "Department", ...(showNotifications
     ? ["Start date", "Last renewal", "Contract end", "Status", "Reminder delivery", "Delivery setting"]
     : ["Contract end", "Decision", "Decided by", "Decision date", "Comment", "HR follow-up"])]
-  const tabs = ["notifications", "decisions"] as const
+  const tabs = ["notifications", "decisions", "audit"] as const
   const departments = [...new Set(data?.employees.map(e => e.department).filter((v): v is string => Boolean(v)))].sort(collator.compare)
   const managers = [...new Set(data?.employees.map(e => e.managerEmail).filter((v): v is string => Boolean(v)))].sort(collator.compare)
   const dateOptions: DateField[] = [showNotifications ? "reminderDate" : "decisionAt", "contractEnd", "startDate", "lastRenewalDate"]
@@ -235,19 +238,20 @@ export default function ContractRenewalsPage() {
         onKeyDown={event => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
           event.preventDefault()
-          const next = tabs[event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index]
+          const offset = event.key === "ArrowLeft" ? -1 : 1
+          const next = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + offset + tabs.length) % tabs.length]
           selectTab(next)
           document.getElementById(`tab-${next}`)?.focus()
         }}
         className="border-b-2 border-transparent px-4 py-2 text-sm font-semibold text-muted-foreground aria-selected:border-primary aria-selected:text-primary">
-        {key === "notifications" ? "Notifications" : "Decisions"}
+        {key === "audit" ? "Notification audit" : title(key)}
       </button>)}
     </div>
     <div id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`} className="space-y-4">
       {showNotifications && data && <p className="text-sm text-muted-foreground">
         {data.config.dryRun ? "Preview delivery is enabled for this deployment." : "Live delivery is on for directory employees."}
       </p>}
-      <section className="overflow-hidden rounded-xl border bg-card">
+      {tab === "audit" ? <NotificationAudit records={emailRecords} reload={load} /> : <section className="overflow-hidden rounded-xl border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b px-5 py-4">
           <div><h2 className="font-semibold">{showNotifications ? "Renewal notifications" : "Renewal decisions"}</h2>
             {showNotifications && <p className="mt-1 text-xs text-muted-foreground">Last directory sync: {data?.sync.lastSuccessAt ? new Date(data.sync.lastSuccessAt).toLocaleString() : "Not yet run"}</p>}
@@ -355,8 +359,7 @@ export default function ContractRenewalsPage() {
             </td></tr>}
           </tbody>
         </table></div>
-      </section>
-      {showNotifications && <NotificationAudit records={emailRecords} />}
+      </section>}
     </div>
   </main>
 }
@@ -366,17 +369,52 @@ function EmployeeCells({ employee }: { employee: Employee }) {
     <td>{employee.managerEmail || "Missing manager"}</td><td>{employee.department || "—"}</td></>
 }
 
-function NotificationAudit({ records }: { records: Notice[] }) {
-  const latest = [...records].sort((a, b) => (b.sentAt || "").localeCompare(a.sentAt || "")).slice(0, 50)
+const auditTime = (n: Notice) => n.sentAt || n.lastAttemptAt || ""
+function NotificationAudit({ records, reload }: { records: Notice[]; reload: () => Promise<void> }) {
+  const [requestedPage, setPage] = useState(1)
+  const [deleting, setDeleting] = useState(false)
+  const [message, setMessage] = useState("")
+  const sorted = [...records].sort((a, b) => auditTime(b).localeCompare(auditTime(a)) || b.id.localeCompare(a.id))
+  const pages = Math.max(1, Math.ceil(sorted.length / 10))
+  const page = Math.min(requestedPage, pages)
+  const latest = sorted.slice((page - 1) * 10, page * 10)
+  const testCount = records.filter(isTestEmailLog).length
+  async function clearTests() {
+    if (!window.confirm(`Delete all ${testCount} test and dry-run email records visible in this audit? Live delivery records and renewal decisions will be kept.`)) return
+    setDeleting(true)
+    setMessage("")
+    try {
+      const response = await fetch("/api/contract-renewals", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear_test_email_logs" }) })
+      if (!response.ok) throw new Error("Could not clear test logs.")
+      const { deleted } = await response.json()
+      await reload()
+      setPage(1)
+      setMessage(`Cleared ${deleted} test and dry-run email records.`)
+    } catch {
+      setMessage("Refresh the audit to check which records remain.")
+    } finally { setDeleting(false) }
+  }
   return <section className="overflow-hidden rounded-xl border bg-card">
-    <h2 className="border-b px-5 py-4 font-semibold">Notification audit</h2>
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3">
+      <h2 className="font-semibold">Notification audit</h2>
+      <Button size="sm" variant="outline" onClick={() => void clearTests()} disabled={deleting || !testCount}>
+        {deleting ? "Clearing…" : "Clear test logs"}
+      </Button>
+    </div>
+    {message && <p role="status" className="px-5 pt-3 text-sm">{message}</p>}
     <div className="overflow-x-auto"><table className="w-full min-w-[780px] text-left text-sm [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3">
       <thead className="bg-muted/50 text-xs text-muted-foreground"><tr>{["Time", "Notification", "Recipient", "HR copy", "Result"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
-      <tbody className="divide-y">{latest.map(n => <tr key={n.id}><td>{n.sentAt ? new Date(n.sentAt).toLocaleString() : "—"}</td><td>{n.cycleId.startsWith("preview-") && "[TEST] "}{title(n.stage)}</td>
+      <tbody className="divide-y">{latest.map(n => <tr key={n.id}><td>{auditTime(n) ? new Date(auditTime(n)).toLocaleString() : "—"}</td><td>{n.cycleId.startsWith("preview-") && "[TEST] "}{title(n.stage)}</td>
         <td>{n.to}</td><td>{n.cc.join(", ") || "—"}</td><td>{title(n.status)}</td></tr>)}
         {!latest.length && <tr><td colSpan={5} className="text-center">No notification deliveries recorded.</td></tr>}
       </tbody>
     </table></div>
+    {sorted.length > 0 && <nav aria-label="Notification audit pages" className="flex flex-wrap items-center justify-end gap-3 border-t px-5 py-3">
+      <span className="mr-auto text-sm text-muted-foreground" aria-live="polite">Page {page} of {pages} · {sorted.length} records</span>
+      <Button size="sm" variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+      <Button size="sm" variant="outline" disabled={page === pages} onClick={() => setPage(page + 1)}>Next</Button>
+    </nav>}
   </section>
 }
 

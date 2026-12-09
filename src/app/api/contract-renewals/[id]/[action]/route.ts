@@ -48,7 +48,7 @@ function decisionReceipt(name: string, approved: boolean, comment: string, actor
   const title = `Contract renewal ${approved ? "approved" : "rejected"}`
   const summary = preview ? "Personal test. In live use, the People Team receives this decision and your note."
     : "The People Team can review this decision and your note in Contract Renewals."
-  const link = preview ? `<a class="action" href="/departments/hr/contract-renewals?tab=${mode === "personal" ? "decisions" : "notifications"}">${mode === "personal" ? "View renewal decisions" : "View notification audit"}</a>` : ""
+  const link = preview ? `<a class="action" href="/departments/hr/contract-renewals?tab=${mode === "personal" ? "decisions" : "audit"}">${mode === "personal" ? "View renewal decisions" : "View notification audit"}</a>` : ""
   return page(title, summary, 200, `<dl>${details}</dl><p class="delivery">${escape(email)}</p>${link}`)
 }
 

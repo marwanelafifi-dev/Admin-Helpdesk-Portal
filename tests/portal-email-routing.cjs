@@ -172,6 +172,38 @@ test("all renewal sends and bells exclude the employee even with overlapping HR,
   for (const id of ["hr", "employee-full-access"]) assert.deepEqual(serverNotificationStore.getForUser(id), [])
 })
 
+test("audit cleanup removes only visible test email logs and preserves operational records", async t => {
+  const authPath = path.join(dir, "manual-renewal-session.cjs")
+  fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
+  const auth = require(authPath)
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const { POST } = routes("@/app/api/contract-renewals/route")
+  const { readRenewalStore } = routes("@/lib/contractRenewalStore")
+  const clear = () => POST(new Request("https://example.test/api/contract-renewals", {
+    method: "POST", body: JSON.stringify({ action: "clear_test_email_logs" }),
+  }))
+  const snapshot = readRenewalStore()
+  t.after(() => write("contract-renewals", snapshot))
+  const log = (id, cycleId, status, channel = "email") => ({ id, cycleId, status, channel, stage: "notice_1", to: manager, cc: [] })
+  const live = ["sent", "pending", "failed"].map(status => log(status, "live", status))
+  const retained = [...live, log("bell", "preview-private", "sent", "in_app"), log("preview-bell", "live", "dry_run", "in_app")]
+  const privateTest = log("private", "preview-private", "sent")
+  const seeded = { ...snapshot, manualEmployees: [{ cycle: { id: "manual" } }],
+    tests: [{ id: "preview-manual", cycleId: "manual", decision: "renew" }],
+    notifications: [...retained, privateTest, log("dry", "live", "dry_run"), log("manual-test", "preview-manual", "failed")] }
+  write("contract-renewals", seeded)
+  auth.session = { user: { role: "Employee" } }
+  assert.equal((await clear()).status, 403)
+  assert.deepEqual(readRenewalStore(), seeded)
+  auth.session = { user: { role: roles.hr, email: staff.hr } }
+  assert.deepEqual(await (await clear()).json(), { deleted: 2 })
+  assert.deepEqual(readRenewalStore().notifications, [...retained, privateTest])
+  auth.session = { user: { role: "Full Access", email: "marwan.elafifi@si-ware.com" } }
+  assert.deepEqual(await (await clear()).json(), { deleted: 1 })
+  assert.deepEqual(await (await clear()).json(), { deleted: 0 })
+  assert.deepEqual(readRenewalStore(), { ...seeded, notifications: retained })
+})
+
 test("manual renewal employees survive sync, send only to the tester, and can be removed from either tab", async t => {
   const authPath = path.join(dir, "manual-renewal-session.cjs")
   fs.writeFileSync(authPath, "exports.auth = async () => exports.session")

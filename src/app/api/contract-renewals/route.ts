@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { roleToFunctionId } from "@/lib/functionRegistry"
 import { retryRenewalDelivery, runRenewalHrFollowups, notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
-import { addManualEmployee, deleteManualRenewal, closeRejectedRenewal, completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
+import { addManualEmployee, deleteManualRenewal, clearTestEmailLogs, closeRejectedRenewal, completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest, visibleRenewalHistory } from "@/lib/contractRenewalStore"
 import { renewalConfig } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
@@ -17,13 +17,10 @@ export async function GET() {
     ...employee, remindersPaused: store.pausedEmployees.includes(employee.email),
   }))
   const canTest = canReceiveRenewalTest(session?.user?.email)
-  const manualIds = new Set(store.manualEmployees.map(row => row.cycle.id))
-  const tests = store.tests.filter(t => canTest || manualIds.has(t.cycleId))
-  const testIds = new Set(tests.map(t => t.id))
   return NextResponse.json({
     employees: [...employees, ...store.manualEmployees.map(({ employee }) => ({ ...employee, manual: true, remindersPaused: false }))],
     cycles: [...store.cycles.filter(c => employees.some(e => e.email === c.employeeEmail)), ...store.manualEmployees.map(row => row.cycle)],
-    tests, canTest, notifications: store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canTest || testIds.has(n.cycleId)),
+    ...visibleRenewalHistory(store, canTest), canTest,
     sync: store.sync, config: { dryRun: renewalConfig().dryRun, writeback: renewalConfig().writeback },
   })
 }
@@ -33,6 +30,9 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => ({})); const action = body.action
   const actor = session?.user?.email || session?.user?.id || "People Team"
   try {
+    if (action === "clear_test_email_logs") {
+      return NextResponse.json({ deleted: clearTestEmailLogs(canReceiveRenewalTest(session?.user?.email)) })
+    }
     if (action === "add_manual_employee" || action === "delete_manual_employee" || action === "delete_manual_decision") {
       try {
         if (action === "add_manual_employee") return NextResponse.json({ cycle: addManualEmployee(body.employee, actor) }, { status: 201 })
