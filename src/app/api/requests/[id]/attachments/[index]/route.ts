@@ -197,5 +197,10 @@ function collectPayloadAttachments(payload: any): Array<{ id?: string; url: stri
     result.push(...payload.additionalAttachments.filter(Boolean))
   }
 
+  // Append the multi-invoice field to preserve earlier numeric attachment indexes.
+  if (Array.isArray(payload.invoiceAttachments)) {
+    result.push(...payload.invoiceAttachments.filter(Boolean))
+  }
+
   return result
 }
