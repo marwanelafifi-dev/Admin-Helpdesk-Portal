@@ -22,7 +22,8 @@ export type RenewalSyncStatus = { lastAutomaticSlot?: string; lastRunAt?: string
 export type RenewalTest = Pick<RenewalCycle, "decision" | "decisionBy" | "decisionAt" | "decisionComment" | "newRenewalDate" | "closedAt" | "closedBy" | "closureAction" | "closureDate"> & {
   id: string; cycleId: string; employeeName: string
 }
-export type RenewalStore = { inclusiveContractEnds: true; tests: RenewalTest[]; pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
+export type ManualRenewal = { employee: RenewalEmployee; cycle: RenewalCycle }
+export type RenewalStore = { inclusiveContractEnds: true; manualEmployees: ManualRenewal[]; tests: RenewalTest[]; pausedEmployees: string[]; employees: RenewalEmployee[]; cycles: RenewalCycle[]; notifications: RenewalNotification[]; audit: RenewalAudit[]; sync: RenewalSyncStatus }
 
 const bool = (value: string | undefined, fallback = false) => value === undefined ? fallback : value.toLowerCase() === "true"
 export const renewalConfig = () => ({
@@ -31,7 +32,7 @@ export const renewalConfig = () => ({
   // Notices must be delivered during the Egypt working week (Sunday–Thursday).
   shiftWeekend: bool(process.env.SHIFT_WEEKEND_TO_NEXT_WORKDAY, true),
   // A redirected batch is a rehearsal. Only the personal test sends rehearsal mail.
-  dryRun: bool(process.env.NOTIFICATIONS_DRY_RUN, true) || Boolean(process.env.NOTIFICATIONS_REDIRECT_TO?.trim()),
+  dryRun: bool(process.env.NOTIFICATIONS_DRY_RUN, process.env.NODE_ENV !== "production") || Boolean(process.env.NOTIFICATIONS_REDIRECT_TO?.trim()),
   redirectTo: process.env.NOTIFICATIONS_REDIRECT_TO?.trim(), hrEmails: (process.env.HR_NOTIFY_EMAILS ?? "human.resources@si-ware.com").split(",").map((v) => v.trim()).filter(Boolean),
   writeback: bool(process.env.GOOGLE_WRITEBACK_ENABLED),
 })

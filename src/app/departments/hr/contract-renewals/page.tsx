@@ -2,15 +2,16 @@
 import { RenewalDecision } from "./RenewalDecision"
 import { hrReminderDate, dueStage, todayCairo, type RenewalCycle, type RenewalTest, type RenewalNotification } from "@/lib/contractRenewals"
 import { RenewalAlerts } from "./RenewalAlerts"
+import { AddManualEmployee, DeleteManualRecord } from "./ManualEmployee"
 import { DeliveryTest } from "./DeliveryTest"
 import { useEffect, useMemo, useState } from "react"
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Clock3, MailCheck, Play, RefreshCw, Search, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
-type Employee = { isActive: boolean; email: string; fullName: string; employeeId?: string; department?: string; managerEmail?: string; startDate?: string; lastRenewalDate?: string; remindersPaused: boolean }
+type Employee = { manual?: boolean; isActive: boolean; email: string; fullName: string; employeeId?: string; department?: string; managerEmail?: string; startDate?: string; lastRenewalDate?: string; remindersPaused: boolean }
 type Notice = RenewalNotification
-type Data = { tests: RenewalTest[]; employees: Employee[]; cycles: RenewalCycle[]; notifications: Notice[]; sync: { lastSuccessAt?: string }; config: { dryRun: boolean; writeback: boolean } }
+type Data = { canTest: boolean; tests: RenewalTest[]; employees: Employee[]; cycles: RenewalCycle[]; notifications: Notice[]; sync: { lastSuccessAt?: string }; config: { dryRun: boolean; writeback: boolean } }
 type SortField = "department" | "managerEmail" | "fullName" | "startDate" | "lastRenewalDate" | "contractEnd" | "reminderDate" | "decisionAt"
 type DateField = "reminderDate" | "contractEnd" | "startDate" | "lastRenewalDate" | "decisionAt"
 const dateLabels: Record<DateField, string> = {
@@ -85,11 +86,6 @@ export default function ContractRenewalsPage() {
     return matches
   }, [data, query, department, manager])
   const testByCycle = new Map(data?.tests?.map(test => [test.cycleId, test]))
-  const choices = (data?.cycles ?? []).flatMap(cycle => {
-    const employee = data?.employees.find(e => e.email === cycle.employeeEmail)
-    if (!employee?.isActive || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate)) return []
-    return [{ id: cycle.id, label: [employee.fullName, employee.employeeId || employee.email].join(" · ") }]
-  }).sort((a, b) => collator.compare(a.label, b.label))
   const emailRecords = (data?.notifications ?? []).filter(n => n.channel === "email")
   const history = new Map(emailRecords.map(n => [`${n.cycleId}/${n.stage}`, n]))
   const today = todayCairo()
@@ -116,7 +112,7 @@ export default function ContractRenewalsPage() {
       if (email?.status === "sent") {
         return [{ number: i + 1, date: email.sentAt ? new Date(email.sentAt).toLocaleString() : "Date unavailable", dateKey: calendarDate(email.sentAt), status: "Sent" }]
       }
-      if (cycle.decision || !employee.isActive || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) ||
+      if (employee.manual || cycle.decision || !employee.isActive || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) ||
           ["closed_renewed", "closed_not_renewed", "pending_google_update", "missed_before_portal"].includes(cycle.status) ||
           today > cycle.contractEnd || date > cycle.contractEnd || (date <= today && due !== stage)) return []
       if (email && (email.status === "failed" || email.status === "pending")) {
@@ -132,10 +128,10 @@ export default function ContractRenewalsPage() {
         if (email?.status === "sent") notices.push({ number, date: email.sentAt ? new Date(email.sentAt).toLocaleString() : "Date unavailable", dateKey: calendarDate(email.sentAt), status: "Test sent" })
       }
     }
-    const result = cycle.decision ? cycle : test?.decision ? test : undefined
+    const result = cycle.decision ? cycle : employee.manual && test?.decision ? test : undefined
     const signed = Boolean(result?.newRenewalDate && (result === test || cycle.googleWritebackStatus === "completed"))
     const state = signed ? "signed" : result?.decision === "renew" ? "approved" : result?.decision === "not_renew" ? "rejected" : "pending"
-    const personal = !cycle.decision && Boolean(test?.decision)
+    const personal = employee.manual && Boolean(test?.decision)
     const label = state === "signed" ? "Signed / renewed" : state === "approved" ? "Approved · awaiting signing" : state === "rejected" ? "Rejected" : "Awaiting decision"
     if (notificationStatus !== "all" && notificationStatus !== state &&
         !notices.some(n => n.status.toLowerCase() === notificationStatus && (notificationStatus === "sent" || state === "pending"))) return []
@@ -145,7 +141,7 @@ export default function ContractRenewalsPage() {
     if (datesInvalid || (dateFiltered && !dateMatches)) return []
     const next = notices.filter(n => !["Sent", "Test sent"].includes(n.status)).map(n => n.dateKey).sort()[0]
     const reminderDate = next || notices.map(n => n.dateKey).filter(Boolean).sort()[0] || ""
-    return notices.length || result ? [{ ...row, notices, state, label, personal, reminderDate }] : []
+    return employee.manual || notices.length || result ? [{ ...row, notices, state, label, personal, reminderDate }] : []
   })
   notificationRows.sort((a, b) => {
     const field = sort?.field || "reminderDate"
@@ -228,7 +224,7 @@ export default function ContractRenewalsPage() {
     {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-800">{error}</p>}
     <RenewalAlerts failures={failures} followups={followups} reload={load} />
     <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <Metric icon={Users} label="Renewal-required" value={data?.employees.length ?? 0} />
+      <Metric icon={Users} label="Renewal-required" value={data?.employees.filter(e => !e.manual).length ?? 0} />
       <Metric icon={Clock3} label="Awaiting manager" value={awaiting} />
       <Metric icon={AlertTriangle} label="Needs attention" value={attention.size} />
       <Metric icon={MailCheck} label="Email records" value={emailRecords.length} />
@@ -248,16 +244,19 @@ export default function ContractRenewalsPage() {
       </button>)}
     </div>
     <div id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`} className="space-y-4">
-      {showNotifications && <>
-        <DeliveryTest choices={choices} reload={load} disabled={!data || busy !== null} />
-        {data?.config.dryRun && <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><strong>Test mode is on.</strong> Batch runs record previews. Personal tests send to your account.</p>}
-      </>}
+      {showNotifications && data && <p className="text-sm text-muted-foreground">
+        {data.config.dryRun ? "Preview delivery is enabled for this deployment." : "Live delivery is on for directory employees."}
+      </p>}
       <section className="overflow-hidden rounded-xl border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b px-5 py-4">
           <div><h2 className="font-semibold">{showNotifications ? "Renewal notifications" : "Renewal decisions"}</h2>
             {showNotifications && <p className="mt-1 text-xs text-muted-foreground">Last directory sync: {data?.sync.lastSuccessAt ? new Date(data.sync.lastSuccessAt).toLocaleString() : "Not yet run"}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {showNotifications && data && <AddManualEmployee onAdded={async id => {
+              setDepartment(""); setManager(""); setDateFrom(""); setDateTo(""); setNotificationStatus("pending"); setQuery(id)
+              await load()
+            }} />}
             {showNotifications && <label className="flex items-center gap-2 text-sm">Status
               <select className="rounded-md border bg-background p-2" value={notificationStatus} onChange={e => setNotificationStatus(e.target.value)}>
                 <option value="pending">Awaiting decision</option><option value="all">All renewals</option>
@@ -326,13 +325,16 @@ export default function ContractRenewalsPage() {
           <tbody className="divide-y">
             {showNotifications ? notificationRows.map(({ cycle, employee, notices, state, label, personal }) => <tr key={cycle.id}>
               <EmployeeCells employee={employee} /><td>{employee.startDate || "—"}</td><td>{employee.lastRenewalDate || "—"}</td><td>{cycle.contractEnd}</td>
-              <td><strong>{notices.some(n => n.status === "Failed") && state === "pending" ? "Delivery failed" : label}</strong>
+              <td><strong>{employee.manual && state === "pending" ? (testByCycle.has(cycle.id) ? "Awaiting test decision" : "Ready to test") : notices.some(n => n.status === "Failed") && state === "pending" ? "Delivery failed" : label}</strong>
                 {personal && <p className="text-xs text-muted-foreground">Personal test</p>}
                 {state !== "pending" && <button type="button" className="block text-xs text-primary underline underline-offset-4" onClick={() => selectTab("decisions")}>View decision</button>}
               </td>
-              <td><ul className="space-y-1 whitespace-nowrap text-xs">{notices.map(n =>
+              <td>{employee.manual && !notices.length && <span className="text-xs">On demand</span>}<ul className="space-y-1 whitespace-nowrap text-xs">{notices.map(n =>
                 <li key={`${n.number}-${n.status}`}>Notice {n.number} · <strong>{n.status}</strong> · {n.date}</li>)}</ul></td>
-              <td>{cycle.decision ? <span className="text-xs">Reminders stopped</span> : <select aria-label={`Reminder delivery for ${employee.fullName}`} className="rounded-md border bg-background p-1.5"
+              <td>{employee.manual ? <div className="grid justify-items-start gap-1">
+                {data?.canTest && state === "pending" && <DeliveryTest cycleId={cycle.id} reload={load} />}
+                <DeleteManualRecord cycleId={cycle.id} name={employee.fullName} reload={load} />
+              </div> : cycle.decision ? <span className="text-xs">Reminders stopped</span> : <select aria-label={`Reminder delivery for ${employee.fullName}`} className="rounded-md border bg-background p-1.5"
                 value={employee.remindersPaused ? "paused" : "automatic"} disabled={busy !== null}
                 onChange={e => void changeDelivery(employee.email, e.target.value === "paused")}>
                 <option value="automatic">Automatic</option><option value="paused">Paused</option>
@@ -344,8 +346,9 @@ export default function ContractRenewalsPage() {
                 {!personal && cycle.decisionSource === "hr_import" && <p className="text-xs text-muted-foreground">Recorded by HR</p>}</td>
               <td>{result.decisionBy || "—"}</td><td>{result.decisionAt ? new Date(result.decisionAt).toLocaleString() : "—"}</td>
               <td className="min-w-40 whitespace-pre-wrap break-words">{result.decisionComment || "—"}</td>
-              <td>{personal ? <RenewalDecision key={result.id} personal cycle={{ ...cycle, ...result, pendingRenewalDate: undefined, newRenewalDate: result.newRenewalDate, closedAt: result.closedAt, closedBy: result.closedBy, googleWritebackStatus: undefined, googleWritebackError: undefined, closureAction: result.closureAction, closureDate: result.closureDate }} employeeName={employee.fullName} writeback={false} reload={load} /> : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}
-                outcome={history.get(`${cycle.id}/${cycle.decision === "renew" ? "renewal_approved" : "renewal_rejected"}`)?.status} />}</td>
+              <td>{personal && !data?.canTest ? null : personal ? <RenewalDecision key={result.id} personal cycle={{ ...cycle, ...result, pendingRenewalDate: undefined, newRenewalDate: result.newRenewalDate, closedAt: result.closedAt, closedBy: result.closedBy, googleWritebackStatus: undefined, googleWritebackError: undefined, closureAction: result.closureAction, closureDate: result.closureDate }} employeeName={employee.fullName} writeback={false} reload={load} /> : <RenewalDecision cycle={cycle} employeeName={employee.fullName} writeback={Boolean(data?.config.writeback)} reload={load}
+                outcome={history.get(`${cycle.id}/${cycle.decision === "renew" ? "renewal_approved" : "renewal_rejected"}`)?.status} />}
+                {employee.manual && <DeleteManualRecord cycleId={cycle.id} decisionId={result.id} name={employee.fullName} reload={load} />}</td>
             </tr>)}
             {(showNotifications ? notificationRows : filteredDecisions).length === 0 && <tr><td colSpan={columns.length} className="h-24 text-center text-muted-foreground">
               {!data ? "Loading renewals…" : showNotifications ? "No sent or upcoming reminders match this view." : "No approved or rejected renewals match this view."}
@@ -359,7 +362,7 @@ export default function ContractRenewalsPage() {
 }
 
 function EmployeeCells({ employee }: { employee: Employee }) {
-  return <><td>{employee.employeeId || "—"}</td><td className="font-semibold">{employee.fullName}</td>
+  return <><td>{employee.employeeId || "—"}</td><td className="font-semibold">{employee.fullName}{employee.manual && <span className="block text-xs font-normal text-muted-foreground">Manual test employee</span>}</td>
     <td>{employee.managerEmail || "Missing manager"}</td><td>{employee.department || "—"}</td></>
 }
 

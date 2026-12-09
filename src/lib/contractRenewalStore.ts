@@ -1,12 +1,12 @@
 import fs from "fs"
 import path from "path"
-import { employeeOwnsMailbox } from "./emailAudience"
 import { renewalTestRecipient } from "./contractRenewalTest"
-import { addDays } from "./contractRenewals"
+import { addDays, cycleDates } from "./contractRenewals"
+import { z } from "zod"
 import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, RenewalStore, RenewalSyncStatus } from "./contractRenewals"
 
 const file = path.join(process.cwd(), "data", "contract-renewals.json")
-const empty = (): RenewalStore => ({ inclusiveContractEnds: true, tests: [], pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
+const empty = (): RenewalStore => ({ inclusiveContractEnds: true, manualEmployees: [], tests: [], pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
 export function readRenewalStore(): RenewalStore {
   try {
     if (!fs.existsSync(file)) return empty()
@@ -58,12 +58,51 @@ export function recordRenewalDecision(cycleId: string, decision: "renew" | "not_
   return cycle
 }
 
+const manualDetails = z.object({
+  employeeId: z.string().trim().min(1).max(64), fullName: z.string().trim().min(1).max(160),
+  department: z.string().trim().min(1).max(160), startDate: z.iso.date(),
+  lastRenewalDate: z.iso.date().optional(),
+})
+
+export function addManualEmployee(input: unknown, actor: string) {
+  const parsed = manualDetails.safeParse(input)
+  if (!parsed.success) throw new Error("Enter an employee ID, name, department and valid contract dates.")
+  const fields = parsed.data
+  if (fields.lastRenewalDate && fields.lastRenewalDate < fields.startDate) throw new Error("Last renewal must be on or after the start date.")
+  const data = readRenewalStore()
+  const employees = [...data.employees, ...data.manualEmployees.map(row => row.employee)]
+  if (employees.some(e => String(e.employeeId ?? "").toLowerCase() === fields.employeeId.toLowerCase())) throw new Error("This employee ID is already in use.")
+  const id = crypto.randomUUID()
+  const at = new Date().toISOString()
+  const email = id + "@manual.invalid"
+  const baseDate = fields.lastRenewalDate || fields.startDate
+  const employee = { ...fields, email, managerEmail: renewalTestRecipient, isActive: true, renewalRequired: true, syncedAt: at }
+  const cycle: RenewalCycle = { id, employeeEmail: email, baseDate, ...cycleDates(baseDate), createdAt: at, updatedAt: at, status: "scheduled" }
+  data.manualEmployees.push({ employee, cycle })
+  data.audit.unshift({ id: crypto.randomUUID(), actor, action: "manual_employee_added", targetEmail: email, newValue: fields.employeeId, at })
+  write(data)
+  return cycle
+}
+
+export function deleteManualRenewal(cycleId: string, actor: string, decisionId?: string) {
+  const data = readRenewalStore()
+  const row = data.manualEmployees.find(row => row.cycle.id === cycleId)
+  if (!row) throw new Error("Only a manually added test employee can be deleted.")
+  if (decisionId !== undefined && !data.tests.some(t => t.cycleId === cycleId && t.id === decisionId && t.decision)) {
+    throw new Error("This test decision has changed. Refresh Decisions.")
+  }
+  data.tests = data.tests.filter(t => t.cycleId !== cycleId)
+  if (decisionId === undefined) data.manualEmployees = data.manualEmployees.filter(item => item !== row)
+  data.audit.unshift({ id: crypto.randomUUID(), actor, action: decisionId === undefined ? "manual_employee_deleted" : "manual_decision_deleted",
+    targetEmail: row.employee.email, oldValue: decisionId ?? row.employee.employeeId, at: new Date().toISOString() })
+  write(data)
+}
+
 export function startRenewalTest(cycleId: string) {
   const data = readRenewalStore()
-  const cycle = data.cycles.find(c => c.id === cycleId)
-  const employee = data.employees.find(e => e.email === cycle?.employeeEmail)
-  if (!cycle || !employee?.isActive || !employee.renewalRequired || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate)) return null
-  if (employeeOwnsMailbox(employee, renewalTestRecipient)) return null
+  const row = data.manualEmployees.find(row => row.cycle.id === cycleId)
+  if (!row || data.tests.some(t => t.cycleId === cycleId && t.decision)) return null
+  const { cycle, employee } = row
   const test = { id: `preview-employee-${crypto.randomUUID()}`, cycleId, employeeName: employee.fullName }
   data.tests = [...data.tests.filter(t => t.cycleId !== cycleId), test]
   write(data)
@@ -82,7 +121,7 @@ export function recordRenewalTestDecision(id: string, decision: "renew" | "not_r
 export function completeRenewalTest(id: string, date: string, actor: string) {
   const data = readRenewalStore()
   const test = data.tests.find(t => t.id === id)
-  const cycle = data.cycles.find(c => c.id === test?.cycleId)
+  const cycle = data.manualEmployees.find(row => row.cycle.id === test?.cycleId)?.cycle ?? data.cycles.find(c => c.id === test?.cycleId)
   if (!test || !cycle || test.decision !== "renew") throw new Error("An approved personal test is required.")
   const parsed = new Date(date + "T00:00:00Z")
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date || date <= cycle.baseDate) {

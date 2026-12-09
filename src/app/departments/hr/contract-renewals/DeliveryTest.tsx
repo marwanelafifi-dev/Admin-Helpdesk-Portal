@@ -1,17 +1,11 @@
 "use client"
 
 import { useState } from "react"
-import { useSession } from "next-auth/react"
 import { Button } from "@/components/ui/button"
-import { canReceiveRenewalTest, renewalTestRecipient } from "@/lib/contractRenewalTest"
 
-export function DeliveryTest({ disabled, choices, reload }: { disabled: boolean; choices: { id: string; label: string }[]; reload: () => Promise<void> }) {
-  const { data: session } = useSession()
+export function DeliveryTest({ cycleId, reload }: { cycleId: string; reload: () => Promise<void> }) {
   const [sending, setSending] = useState(false)
   const [result, setResult] = useState("")
-  const [cycleId, setCycleId] = useState("")
-  if (!canReceiveRenewalTest(session?.user?.email)) return null
-
   async function send() {
     setSending(true)
     setResult("")
@@ -21,12 +15,11 @@ export function DeliveryTest({ disabled, choices, reload }: { disabled: boolean;
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "test_delivery", cycleId }),
       })
-      if (response.status === 400) {
+      if (!response.ok) {
         const body = await response.json()
-        setResult(body.error || "Choose another employee with an active renewal.")
+        setResult(body.error || "Could not send the test reminders.")
         return
       }
-      if (!response.ok) throw new Error()
       const { results } = await response.json() as { results: { number: number; bellCreated: boolean; emailAccepted: boolean }[] }
       setResult(results.map(r => `Notice ${r.number} · ${r.bellCreated ? "Bell created" : "Bell failed"} · ${r.emailAccepted ? "Email accepted" : "Email failed"}`).join("\n"))
       await reload()
@@ -37,19 +30,8 @@ export function DeliveryTest({ disabled, choices, reload }: { disabled: boolean;
     }
   }
 
-  return <section className="rounded-lg border bg-card p-4">
-    <h2 className="font-semibold">Personal delivery test</h2>
-    <p className="my-2 text-sm text-muted-foreground">Send this employee’s three reminders only to {renewalTestRecipient}. Open Decisions to see your response and comment under Personal test.</p>
-    <div className="flex flex-wrap items-end gap-3">
-      <label className="grid gap-1 text-sm font-medium">Employee to test
-        <select className="max-w-full rounded-md border bg-background p-2" disabled={sending || disabled} value={cycleId}
-          onChange={e => { setCycleId(e.target.value); setResult("") }}>
-          <option value="">Select an employee</option>
-          {choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
-        </select>
-      </label>
-      <Button variant="outline" onClick={send} disabled={sending || disabled || !choices.some(c => c.id === cycleId)}>{sending ? "Sending…" : "Send test to me"}</Button>
-    </div>
-    <p className="mt-2 whitespace-pre-line text-sm" role="status">{result}</p>
-  </section>
+  return <div>
+    <Button size="sm" variant="outline" onClick={send} disabled={sending}>{sending ? "Sending…" : "Send test to me"}</Button>
+    {result && <p className="mt-1 whitespace-pre-line text-xs" role="status">{result}</p>}
+  </div>
 }

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { roleToFunctionId } from "@/lib/functionRegistry"
 import { retryRenewalDelivery, runRenewalHrFollowups, notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
-import { closeRejectedRenewal, completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
+import { addManualEmployee, deleteManualRenewal, closeRejectedRenewal, completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest } from "@/lib/contractRenewalStore"
 import { renewalConfig } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
@@ -16,12 +16,33 @@ export async function GET() {
   const employees = store.employees.filter(employee => employee.renewalRequired).map(({ aliases: _aliases, ...employee }) => ({
     ...employee, remindersPaused: store.pausedEmployees.includes(employee.email),
   }))
-  return NextResponse.json({ employees, tests: canReceiveRenewalTest(session?.user?.email) ? store.tests : [], cycles: store.cycles.filter((cycle) => employees.some((employee) => employee.email === cycle.employeeEmail)), notifications: store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canReceiveRenewalTest(session?.user?.email)), sync: store.sync, config: { ...renewalConfig(), redirectTo: renewalConfig().redirectTo ? "configured" : undefined } })
+  const canTest = canReceiveRenewalTest(session?.user?.email)
+  const manualIds = new Set(store.manualEmployees.map(row => row.cycle.id))
+  const tests = store.tests.filter(t => canTest || manualIds.has(t.cycleId))
+  const testIds = new Set(tests.map(t => t.id))
+  return NextResponse.json({
+    employees: [...employees, ...store.manualEmployees.map(({ employee }) => ({ ...employee, manual: true, remindersPaused: false }))],
+    cycles: [...store.cycles.filter(c => employees.some(e => e.email === c.employeeEmail)), ...store.manualEmployees.map(row => row.cycle)],
+    tests, canTest, notifications: store.notifications.filter(n => !n.cycleId.startsWith("preview-") || canTest || testIds.has(n.cycleId)),
+    sync: store.sync, config: { dryRun: renewalConfig().dryRun, writeback: renewalConfig().writeback },
+  })
 }
+const testing = new Set<string>()
 export async function POST(request: Request) {
   const session = await auth(); if (!canManage(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   const body = await request.json().catch(() => ({})); const action = body.action
+  const actor = session?.user?.email || session?.user?.id || "People Team"
   try {
+    if (action === "add_manual_employee" || action === "delete_manual_employee" || action === "delete_manual_decision") {
+      try {
+        if (action === "add_manual_employee") return NextResponse.json({ cycle: addManualEmployee(body.employee, actor) }, { status: 201 })
+        if (testing.has(body.cycleId)) return NextResponse.json({ error: "A test is sending. Try again when delivery finishes." }, { status: 409 })
+        deleteManualRenewal(body.cycleId, actor, action === "delete_manual_decision" ? String(body.decisionId ?? "") : undefined)
+        return NextResponse.json({ ok: true })
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : "Could not update the manual employee." }, { status: 400 })
+      }
+    }
     if (action === "set_reminders_paused") {
       if (typeof body.email !== "string" || typeof body.paused !== "boolean") {
         return NextResponse.json({ error: "Choose an employee and a delivery setting." }, { status: 400 })
@@ -33,31 +54,35 @@ export async function POST(request: Request) {
       if (!session?.user?.id || !canReceiveRenewalTest(session.user.email)) {
         return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })
       }
+      if (testing.has(body.cycleId)) return NextResponse.json({ error: "A test is already sending." }, { status: 409 })
       const selected = startRenewalTest(body.cycleId)
-      if (!selected) return NextResponse.json({ error: "Choose another employee with an active renewal. Personal delivery tests exclude your own contract." }, { status: 400 })
-      const { cycle: dates, employee, test: { id: previewId } } = selected
-      const results = []
-      for (const [index, date] of [dates.notice1, dates.notice2, dates.notice3].entries()) {
-        const number = index + 1
-        const [bell, email] = await Promise.allSettled([
-          Promise.resolve().then(() => serverNotificationStore.add({
-            id: `renewal-test-${crypto.randomUUID()}`,
-            userId: session.user.id,
-            type: "contract_renewal_test",
-            title: `[TEST] Contract renewal · Notice ${number} of 3`,
-            description: `${employee.fullName} · Planned reminder for ${date}. Check your email to try the decision buttons.`,
-            actionUrl: "/departments/hr/contract-renewals",
-            functionIds: ["hr"],
-            createdAt: new Date().toISOString(),
-            read: false,
-          })),
-          sendRenewalDeliveryTest(previewId, number, date, dates.contractEnd, employee),
-        ])
-        saveNotification({ id: crypto.randomUUID(), cycleId: previewId, stage: (["notice_1", "notice_2", "notice_3"] as const)[index],
-          channel: "email", to: session.user.email!, cc: [], sentAt: new Date().toISOString(), status: email.status === "fulfilled" ? "sent" : "failed" })
-        results.push({ number, bellCreated: bell.status === "fulfilled", emailAccepted: email.status === "fulfilled" })
-      }
-      return NextResponse.json({ results, bellCreated: results.every(r => r.bellCreated), emailAccepted: results.every(r => r.emailAccepted) })
+      if (!selected) return NextResponse.json({ error: "Choose a manual employee awaiting a test decision." }, { status: 400 })
+      testing.add(body.cycleId)
+      try {
+        const { cycle: dates, employee, test: { id: previewId } } = selected
+        const results = []
+        for (const [index, date] of [dates.notice1, dates.notice2, dates.notice3].entries()) {
+          const number = index + 1
+          const [bell, email] = await Promise.allSettled([
+            Promise.resolve().then(() => serverNotificationStore.add({
+              id: `renewal-test-${crypto.randomUUID()}`,
+              userId: session.user.id,
+              type: "contract_renewal_test",
+              title: `[TEST] Contract renewal · Notice ${number} of 3`,
+              description: `${employee.fullName} · Planned reminder for ${date}. Check your email to try the decision buttons.`,
+              actionUrl: "/departments/hr/contract-renewals",
+              functionIds: ["hr"],
+              createdAt: new Date().toISOString(),
+              read: false,
+            })),
+            sendRenewalDeliveryTest(previewId, number, date, dates.contractEnd, employee),
+          ])
+          saveNotification({ id: crypto.randomUUID(), cycleId: previewId, stage: (["notice_1", "notice_2", "notice_3"] as const)[index],
+            channel: "email", to: session.user.email!, cc: [], sentAt: new Date().toISOString(), status: email.status === "fulfilled" ? "sent" : "failed" })
+          results.push({ number, bellCreated: bell.status === "fulfilled", emailAccepted: email.status === "fulfilled" })
+        }
+        return NextResponse.json({ results, bellCreated: results.every(r => r.bellCreated), emailAccepted: results.every(r => r.emailAccepted) })
+      } finally { testing.delete(body.cycleId) }
     }
     if (action === "sync") return NextResponse.json(await syncContractRenewalEmployees())
     if (action === "run") {
@@ -67,7 +92,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ created, notices, overdue: markOverdueContractRenewals() })
     }
     if (action === "retry_delivery") return NextResponse.json({ notification: await retryRenewalDelivery(String(body.notificationId)) })
-    const actor = session?.user?.email || session?.user?.id || "People Team"
     if (action === "close_rejected" || action === "close_test_rejected") {
       const personal = action === "close_test_rejected"
       if (personal && !canReceiveRenewalTest(session?.user?.email)) return NextResponse.json({ error: "Sign in as the test recipient." }, { status: 403 })

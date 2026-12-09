@@ -12,11 +12,11 @@ export async function register() {
       withdrawLegacyRenewalPreviews()
       const { startDecisionEmailWorker } = await import("@/lib/approvalNotify")
       startDecisionEmailWorker()
+      startContractRenewalScheduler()
     }
     startBackupHealthMonitor()
     startAnnouncementScheduler()
     startRequestSlaReminderScheduler()
     startAdminSlaReminderScheduler()
-    startContractRenewalScheduler()
   }
 }

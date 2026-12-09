@@ -172,6 +172,62 @@ test("all renewal sends and bells exclude the employee even with overlapping HR,
   for (const id of ["hr", "employee-full-access"]) assert.deepEqual(serverNotificationStore.getForUser(id), [])
 })
 
+test("manual renewal employees survive sync, send only to the tester, and can be removed from either tab", async t => {
+  const authPath = path.join(dir, "manual-renewal-session.cjs")
+  fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
+  const auth = require(authPath)
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const api = routes("@/app/api/contract-renewals/route")
+  const store = routes("@/lib/contractRenewalStore")
+  const service = routes("@/lib/contractRenewalService")
+  const { renewalTestRecipient: tester } = routes("@/lib/contractRenewalTest")
+  const post = (action, fields = {}) => api.POST(new Request("https://example.test/api/contract-renewals", {
+    method: "POST", body: JSON.stringify({ action, ...fields }),
+  }))
+  const snapshot = store.readRenewalStore()
+  t.after(() => write("contract-renewals", snapshot))
+  const secret = process.env.AUTH_SECRET
+  process.env.AUTH_SECRET = "manual-renewal-fixture-secret-for-mocked-mail"
+  t.after(() => { if (secret === undefined) delete process.env.AUTH_SECRET; else process.env.AUTH_SECRET = secret })
+  const fields = { employee: { employeeId: "TEST-11", fullName: "Manual employee", department: "Testing", startDate: "2026-01-01" } }
+  auth.session = { user: { id: "outsider", role: "Employee" } }
+  assert.equal((await post("add_manual_employee", fields)).status, 403)
+  auth.session = { user: { id: "operator", role: "Full Access", email: tester } }
+  assert.equal((await post("add_manual_employee", { employee: { ...fields.employee, startDate: "2026-02-31" } })).status, 400)
+  const response = await post("add_manual_employee", fields)
+  assert.equal(response.status, 201)
+  const { cycle } = await response.json()
+  assert.equal(cycle.contractEnd, "2026-12-31")
+  assert.equal((await post("add_manual_employee", fields)).status, 400)
+  store.replaceEmployees(snapshot.employees, {})
+  assert.equal(store.readRenewalStore().manualEmployees.length, 1)
+  assert.ok(!store.readRenewalStore().cycles.some(c => c.id === cycle.id))
+  const before = messages.length
+  assert.equal(await service.runContractRenewalNotifications("2026-12-09", cycle.id), 0)
+  await service.runRenewalHrFollowups("2026-12-09", cycle.id)
+  assert.equal(messages.length, before)
+  assert.equal((await post("test_delivery", { cycleId: cycle.id })).status, 200)
+  assert.equal(messages.length, before + 3)
+  for (const email of messages.slice(before)) audience(email, [tester], [])
+  const test = store.readRenewalStore().tests.find(t => t.cycleId === cycle.id)
+  assert.ok(store.recordRenewalTestDecision(test.id, "renew", tester, "Looks good"))
+  assert.equal(await service.notifyRenewalOutcome(test.id, fields.employee.fullName, tester, true), "sent")
+  audience(messages.at(-1), [tester], [])
+  assert.equal(store.completeRenewalTest(test.id, "2027-01-01", tester).newRenewalDate, "2027-01-01")
+  auth.session = { user: { id: "hr", role: roles.hr, email: staff.hr } }
+  assert.ok((await (await api.GET()).json()).tests.some(t => t.id === test.id))
+  assert.equal((await post("test_delivery", { cycleId: cycle.id })).status, 403)
+  assert.equal((await post("delete_manual_decision", { cycleId: cycle.id, decisionId: "stale" })).status, 400)
+  assert.equal((await post("delete_manual_decision", { cycleId: cycle.id, decisionId: test.id })).status, 200)
+  assert.ok(store.readRenewalStore().manualEmployees.length)
+  assert.equal(store.recordRenewalTestDecision(test.id, "renew", tester, ""), false)
+  assert.equal((await post("delete_manual_employee", { cycleId: "renewal-fixture" })).status, 400)
+  assert.equal((await post("delete_manual_employee", { cycleId: cycle.id })).status, 200)
+  assert.equal(store.readRenewalStore().manualEmployees.length, 0)
+  assert.deepEqual(store.readRenewalStore().cycles, snapshot.cycles)
+  assert.ok(store.readRenewalStore().notifications.some(n => n.cycleId === test.id))
+})
+
 test("SLA, personal feedback, welcome and targeted announcements retain their delivery rules", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-08T08:00:00Z") })
   const info = { requestId: "REQ", requestTitle: "Fixture", requesterName: "Employee", status: "new", slaBasis: "submission", deadline: "2027-01-01" }
