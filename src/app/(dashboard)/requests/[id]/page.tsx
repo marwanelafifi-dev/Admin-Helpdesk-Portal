@@ -154,7 +154,7 @@ export default function RequestDetailPage() {
   const [activeTab, setActiveTab] = useState<Tab>("details")
   const [surveyRating, setSurveyRating] = useState(0)
   const [preparingPrint, setPreparingPrint] = useState(false)
-  const [includeSignatures, setIncludeSignatures] = useState(true)
+  const [signatureChoice, setIncludeSignatures] = useState<boolean | null>(null)
   const [printError, setPrintError] = useState("")
   const [surveyHover, setSurveyHover] = useState(0)
   const [surveyComment, setSurveyComment] = useState("")
@@ -349,6 +349,9 @@ export default function RequestDetailPage() {
 
   const financeRequest = request && functionForModule(request.module) === "finance"
   const canPrintSignatures = request && canPrintFinanceSignatures(request.module, session?.user?.role)
+  const hasReimbursementTable = request?.module === "finance_reimbursement"
+    && Array.isArray(request.payload.expenseRows) && request.payload.expenseRows.length > 0
+  const includeSignatures = signatureChoice ?? !hasReimbursementTable
 
   const handlePrint = async (includeAttachments = false) => {
     if (!request) return
@@ -364,7 +367,8 @@ export default function RequestDetailPage() {
     try {
       printWindow.document.body.textContent = "Preparing request for printing…"
       const expenseTable = financeRequest ? buildFinanceExpensePrintTable(request.module, request.payload) : ""
-      const attachmentHtml = financeRequest ? await financePrintAttachments(request.attachments, request.id, includeAttachments) : ""
+      const attachmentHtml = financeRequest && (!hasReimbursementTable || includeAttachments)
+        ? await financePrintAttachments(request.attachments, request.id, includeAttachments) : ""
       const signatures = canPrintSignatures && includeSignatures ? '<div class="finance-print-signatures"><span>Reviewed by <i></i></span><span>Approved by <i></i></span></div>' : ""
 
       const moduleLabel = request.module.charAt(0).toUpperCase() + request.module.slice(1)
@@ -444,6 +448,7 @@ export default function RequestDetailPage() {
         </head>
         <body>
           <div class="container">
+            ${hasReimbursementTable ? `${expenseTable}${signatures}${attachmentHtml}` : `
             <div class="logo-section">
               <img src="/siware-logo.png" alt="Si-Ware Systems" style="max-height: 50px;">
             </div>
@@ -530,6 +535,7 @@ export default function RequestDetailPage() {
             <div class="print-date">
               Printed on ${new Date().toLocaleString()}
             </div>
+            `}
           </div>
         </body>
         </html>

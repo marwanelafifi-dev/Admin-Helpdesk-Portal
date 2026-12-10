@@ -112,9 +112,8 @@ export function buildFinanceExpensePrintTable(module: string, payload: Record<st
       .join("")
 
     return `
-      <div class="section expense-section">
-        <div class="section-title">Expense Details</div>
         <table class="expense-table">
+          <caption class="section-title" style="text-align:left">Expense Details</caption>
           <thead><tr>${hasPo ? "<th>PO</th>" : ""}<th>Description</th><th>Cost Center</th><th class="amount-cell">Invoice Amount</th><th>Invoice Currency</th><th class="amount-cell">Refund Amount</th><th>Refund Currency</th></tr></thead>
           <tbody>${body}</tbody>
           <tfoot>
@@ -122,7 +121,6 @@ export function buildFinanceExpensePrintTable(module: string, payload: Record<st
             <tr><td colspan="${hasPo ? 3 : 2}" class="total-label">Refund totals by currency</td><td colspan="4"><div class="currency-totals">${refundTotalsText}</div></td></tr>
           </tfoot>
         </table>
-      </div>
     `
   }
 

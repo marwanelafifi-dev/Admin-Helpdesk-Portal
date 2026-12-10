@@ -2346,7 +2346,8 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 ## Phase 31: Finance Printed Review Signatures (Implemented - 15 Oct 2026)
 
 - Finance request details offer **Print** for a summary and **Print with Attachments** for a packet including form and comment files. The packet renders images and PDF pages, with a named fallback for unsupported or unavailable files. Both actions support Pre Paid Invoice, General Reimbursement and Travel Reimbursement.
-- Finance Team and Full Access users have an **Include signature lines** checkbox on Finance requests, selected by default. It prints blank **Reviewed by** and **Approved by** lines beneath the financial details in either print format.
+- General Reimbursement requests with expense rows print just the Expense Details table by default. **Print with Attachments** appends the files. Older reimbursements with no expense rows use the request summary.
+- Finance Team and Full Access users can select **Include signature lines** to add blank **Reviewed by** and **Approved by** lines. It defaults off for the table-only reimbursement layout and on for other Finance print layouts.
 
 ## Phase 32: Secure Comment-Attachment Opening (Implemented - 15 Oct 2026)
 
