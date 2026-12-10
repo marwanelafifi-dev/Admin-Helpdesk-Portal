@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { X, Plus, Mail, Users, ChevronDown, Search, Check } from "lucide-react"
+import { X, Plus, Users, ChevronDown, Search, Check } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface CcPanelProps {
@@ -154,25 +154,35 @@ function UserPicker({
   )
 }
 
+const normalizeEmail = (email: string) => email.trim().toLowerCase()
+
+export function CcRecipientList({ ccEmails, adminCc, onRemove }: Pick<CcPanelProps, "ccEmails" | "adminCc"> & {
+  onRemove?: (email: string) => void
+}) {
+  const form = new Set(ccEmails.map(normalizeEmail))
+  const comments = new Set(adminCc.map(normalizeEmail))
+  const emails = [...new Set([...form, ...comments])].filter(Boolean)
+  if (!emails.length) return <p className="text-sm text-muted-foreground">No CC recipients added.</p>
+  return <ul aria-label="Saved CC recipients" className="flex flex-wrap gap-2">
+    {emails.map(email => <li key={email} className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
+      <span className="break-all">{email}</span>
+      <span className="shrink-0 text-muted-foreground">{form.has(email) ? (comments.has(email) ? "Form and Comments" : "Form") : "Comments"}</span>
+      {onRemove && comments.has(email) && <button type="button" onClick={() => onRemove(email)}
+        className="rounded p-0.5 hover:bg-background" aria-label={`Remove ${email} from Comments CC`}><X className="h-3 w-3" /></button>}
+    </li>)}
+  </ul>
+}
+
 export function CcPanel({ ccEmails, adminCc, onAdminCcChange, canEdit = false }: CcPanelProps) {
   const [input, setInput] = useState("")
   const [error, setError] = useState("")
-
-  const allCc = useMemo(() => {
-    const unique = new Map<string, string>()
-    for (const rawEmail of [...ccEmails, ...adminCc]) {
-      const email = rawEmail.trim()
-      if (email && !unique.has(email.toLowerCase())) unique.set(email.toLowerCase(), email)
-    }
-    return Array.from(unique.values())
-  }, [ccEmails, adminCc])
-  const lowerAll = useMemo(() => new Set(allCc.map((e) => e.toLowerCase())), [allCc])
+  const lowerAll = useMemo(() => new Set([...ccEmails, ...adminCc].map(normalizeEmail)), [ccEmails, adminCc])
 
   function addEmail(rawEmail: string) {
     const email = rawEmail.trim().toLowerCase()
     if (!email) return
     if (!isValidEmail(email)) { setError("Invalid email address"); return }
-    if (adminCc.some((e) => e.toLowerCase() === email)) { setError("Already in CC list"); return }
+    if (lowerAll.has(email)) { setError("Already in CC list"); return }
     onAdminCcChange([...adminCc, email])
     setInput("")
     setError("")
@@ -181,7 +191,7 @@ export function CcPanel({ ccEmails, adminCc, onAdminCcChange, canEdit = false }:
   function handleAdd() { addEmail(input) }
 
   function handleRemove(email: string) {
-    onAdminCcChange(adminCc.filter((e) => e.toLowerCase() !== email.toLowerCase()))
+    onAdminCcChange(adminCc.filter((e) => normalizeEmail(e) !== normalizeEmail(email)))
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -193,39 +203,9 @@ export function CcPanel({ ccEmails, adminCc, onAdminCcChange, canEdit = false }:
       <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
         <Users className="h-4 w-4 text-blue-500" />
         CC Recipients
-        <span className="ml-auto text-xs font-normal text-gray-400">
-          Copied on all email updates for this request
-        </span>
       </div>
 
-      {/* CC list */}
-      <div className="flex flex-wrap gap-2 min-h-[24px]">
-        {allCc.length === 0 ? (
-          <span className="text-xs text-gray-400 italic">No CC recipients added yet</span>
-        ) : (
-          allCc.map((email) => {
-            const isAdminAdded = adminCc.some((e) => e.toLowerCase() === email.toLowerCase())
-            return (
-              <span
-                key={email}
-                className="inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-3 py-1 text-xs font-medium text-blue-700"
-              >
-                <Mail className="h-3 w-3 shrink-0" />
-                {email}
-                {canEdit && isAdminAdded && (
-                  <button
-                    onClick={() => handleRemove(email)}
-                    className="ml-0.5 rounded-full hover:bg-blue-200 p-0.5 transition-colors"
-                    aria-label={`Remove ${email}`}
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                )}
-              </span>
-            )
-          })
-        )}
-      </div>
+      <CcRecipientList ccEmails={ccEmails} adminCc={adminCc} onRemove={canEdit ? handleRemove : undefined} />
 
       {/* Admin-only add row */}
       {canEdit && (

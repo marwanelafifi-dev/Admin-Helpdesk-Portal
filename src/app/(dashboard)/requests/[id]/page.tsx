@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import { useParams, useRouter } from "next/navigation"
 import Link from "next/link"
 import { useSession } from "next-auth/react"
-import { ArrowLeft, Calendar, User, FileText, Clock, CheckCircle2, AlertCircle, ChevronDown, Star, Send, Printer } from "lucide-react"
+import { ArrowLeft, Calendar, User, FileText, Clock, CheckCircle2, AlertCircle, ChevronDown, Star, Send, Printer, Mail } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -19,6 +19,7 @@ import { requiresManagerApproval, requestApproverLabel, roleToFunctionId, functi
 import { createRequestUpdateNotifications, createAssignmentNotifications } from "@/lib/notificationStore"
 import { DecisionEmailStatus } from "@/components/request/DecisionEmailStatus"
 import { CommentsTab } from "@/components/request/CommentsTab"
+import { CcRecipientList } from "@/components/request/CcPanel"
 import { invalidateCommentCountCache } from "@/hooks/useCommentCounts"
 import {
   DropdownMenu,
@@ -1049,6 +1050,20 @@ export default function RequestDetailPage() {
                     {!canAssign && !request.assignedToId && (
                       <p className="text-xs text-muted-foreground mt-2">No assignee yet</p>
                     )}
+                  </CardContent>
+                </Card>
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-sm font-medium flex items-center gap-2">
+                      <Mail className="h-4 w-4" />
+                      CC Recipients
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    <CcRecipientList ccEmails={request.ccEmails} adminCc={request.adminCc} />
+                    <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setActiveTab("comments")}>
+                      Open Comments
+                    </button>
                   </CardContent>
                 </Card>
               </div>

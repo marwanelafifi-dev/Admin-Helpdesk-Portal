@@ -2128,7 +2128,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
   - Printed attachment groups use real file-name links, form-field labels, comment author/date/time, and file sizes. This applies to every module using the shared request detail/print route.
   - Finance Reimbursement print and on-screen expense tables show separate, correct **Invoice totals** and **Refund totals** by USD, EUR, and EGP; persisted totals remain a fallback for legacy data.
 - [x] **CC recipients: unified display, attribution, and audit behavior:**
-  - Form CC and Comment-added CC recipients are shown as one de-duplicated recipient list in the Comments panel and as one combined **CC Recipients** field in print.
+  - Shared request details, including Finance invoices, show **CC Recipients** beside **Assigned To**. Details and Comments use the same saved list and identify the form and Comments CC sources for each address. **Open Comments** leads to the existing permission-controlled editor.
   - The Request Details page separately explains provenance: form recipients are attributed to the requester, while Comment-added recipients record the actor and timestamp. Existing recipients without historical attribution are explicitly marked as legacy.
   - `EngineRequest.commentCcRecipients` persists email, actor name/email, and addition time. `updateAdminCc()` tracks additions/removals, preserves attribution for retained recipients, and sends a named audit action.
   - The request upsert API no longer writes false `request_edited` audit records for ordinary background synchronization. Explicit CC changes record `cc_recipients_updated`; the Audit Trail labels these as **CC Recipients updated** and ignores legacy sync-only edit noise.
