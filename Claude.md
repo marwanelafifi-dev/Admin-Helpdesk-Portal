@@ -2127,6 +2127,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
   - The same primary narrative keys are excluded from the remaining payload grid, preventing duplicate descriptions. Attachment metadata is likewise excluded from the payload grid and rendered once under grouped attachments.
   - Printed attachment groups use real file-name links, form-field labels, comment author/date/time, and file sizes. This applies to every module using the shared request detail/print route.
   - Finance Reimbursement print and on-screen expense tables show separate, correct **Invoice totals** and **Refund totals** by USD, EUR, and EGP; persisted totals remain a fallback for legacy data.
+  - When a Finance printout includes the expense table, currency totals appear in its footer. Both print options omit the duplicate currency summaries from Request Details.
 - [x] **CC recipients: unified display, attribution, and audit behavior:**
   - Shared request details, including Finance invoices, show **CC Recipients** beside **Assigned To**. Details and Comments use the same saved list and identify the form and Comments CC sources for each address. **Open Comments** leads to the existing permission-controlled editor.
   - Each portal’s All Requests, My Requests, Team Requests and module queues show a **CC recipients** count on each request row. Expand it to see the saved addresses and their sources. The HR Travel Letter detail page shows the letter’s own CC list.

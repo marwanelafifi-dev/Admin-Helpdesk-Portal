@@ -500,7 +500,11 @@ export default function RequestDetailPage() {
                 <div class="section-title">Request Details</div>
                 <div class="details-grid">
                   ${Object.entries(request.payload || {})
-                    .filter(([key, value]) => !["attachments", "ccEmails", "adminCc"].includes(key) && !(financeRequest && isPrintAttachmentField(key, value)) && !(expenseTable && ["expenseRows", "invoiceRows"].includes(key)))
+                    .filter(([key, value]) =>
+                      !["attachments", "ccEmails", "adminCc"].includes(key)
+                      && !(financeRequest && isPrintAttachmentField(key, value))
+                      && !(expenseTable && ["expenseRows", "invoiceRows", "totalsByCurrency", "invoiceTotalsByCurrency", "refundTotalsByCurrency"].includes(key))
+                    )
                     .map(([key, value]) => {
                       if (value === null || value === undefined || value === "") return ""
                       const label = key.replace(/([A-Z])/g, " $1").trim()
