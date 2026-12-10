@@ -15,6 +15,7 @@ import { createRequestUpdateNotifications } from '@/lib/notificationStore';
 import { getAuthorizedManagerEmail } from '@/lib/companyDataStore';
 import RequestDetailPage from '@/app/(dashboard)/requests/[id]/page';
 import { CommentsTab, type Comment } from '@/components/request/CommentsTab';
+import { RequestCcRecipients } from '@/components/request/CcPanel';
 import { InlineStatusSelect } from '@/components/ui/InlineStatusSelect';
 import { RequesterFeedbackCard } from '@/components/request/RequesterFeedbackCard';
 import { getRequestBackDestination } from '@/lib/requestNavigation';
@@ -297,6 +298,13 @@ function HrTravelLetterDetail({ id }: { id: string }) {
       )}
 
       {activeTab === 'details' && <>
+      <Card>
+        <CardHeader><CardTitle className="text-sm font-medium">CC Recipients</CardTitle></CardHeader>
+        <CardContent className="space-y-2">
+          <RequestCcRecipients request={request} />
+          <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setActiveTab('comments')}>Open Comments</button>
+        </CardContent>
+      </Card>
       <Card className="border-l-4 border-l-blue-500 bg-blue-50">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

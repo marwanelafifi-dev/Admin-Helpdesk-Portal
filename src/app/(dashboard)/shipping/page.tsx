@@ -15,6 +15,7 @@ import {
 import { mockUsers, type MockShipment } from "@/lib/mock-data"
 import { cn, fmtDate, fmtDateTime, recordsMatchSearch } from "@/lib/utils"
 import { getRequests } from "@/services/engineService"
+import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { scopeRequestsByModuleAccess, type UserWithModuleAccess } from "@/lib/access"
 import { useCommentCounts } from "@/hooks/useCommentCounts"
 import { useViewedComments } from "@/hooks/useViewedComments"
@@ -253,7 +254,7 @@ export default function ShippingPage() {
     let allShipping = getRequestsByModule("shipping")
     allShipping.forEach((r: any) => map.set(r.id, r))
     return map
-  }, [])
+  }, [shipments])
 
   const filtered = useMemo(() => {
     let result = allVisibleShipments.filter((s) => {
@@ -445,6 +446,7 @@ export default function ShippingPage() {
                         </span>
                       )}
                     </div>
+                    <RequestCcRecipients request={originalRequestsMap.get(shipment.id)} compact />
                   </td>
                   <td className="py-3 px-3 overflow-hidden">
                     <span className="text-sm text-gray-700 font-medium whitespace-nowrap">{shipment.pickupDate}</span>

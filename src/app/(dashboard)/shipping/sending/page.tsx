@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { mockShipments, mockUsers, type MockShipment } from "@/lib/mock-data"
 import { cn, fmtDate, fmtDateTime, recordsMatchSearch } from "@/lib/utils"
 import { getRequestsByModule, initializeMockData, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc } from "@/services/engineService"
+import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import { useCommentCounts } from "@/hooks/useCommentCounts"
 import { useViewedComments } from "@/hooks/useViewedComments"
@@ -250,7 +251,7 @@ export default function SendingPage() {
     })
     allShipping.forEach((r: any) => map.set(r.id, r))
     return map
-  }, [])
+  }, [shipments])
 
   const filtered = useMemo(() => {
     let result = allVisibleShipments.filter((s) => {
@@ -443,7 +444,10 @@ export default function SendingPage() {
                             )}
                           </div>
                         </td>
-                        <td className="py-3 px-3 overflow-hidden"><span className="text-sm text-gray-700 font-medium truncate block">{shipment.title}</span></td>
+                        <td className="py-3 px-3 overflow-hidden">
+                          <span className="text-sm text-gray-700 font-medium truncate block">{shipment.title}</span>
+                          <RequestCcRecipients request={originalRequestsMap.get(shipment.id)} compact />
+                        </td>
                         <td className="py-3 px-3 overflow-hidden"><span className="text-sm text-gray-700 font-medium whitespace-nowrap">{shipment.pickupDate}</span></td>
                         <td className="py-3 px-3 overflow-hidden"><span className="text-sm text-gray-700 font-medium truncate block">{shipment.trackingNumber}</span></td>
                         <td className="py-3 px-3 overflow-hidden"><span className="text-sm text-gray-700 font-medium truncate block">{shipment.poNumber}</span></td>

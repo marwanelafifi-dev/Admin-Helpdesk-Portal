@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Card, CardHeader } from "@/components/ui/card"
 import { InlineStatusSelect } from "@/components/ui/InlineStatusSelect"
 import { getRequests, initializeMockData, type EngineRequest } from "@/services/engineService"
+import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { getManagerEmail } from "@/lib/companyDataStore"
 import { companyFromEmail } from "@/lib/company"
 import { cn, fmtDate, fmtDateTime, requestMatchesSearch } from "@/lib/utils"
@@ -502,6 +503,7 @@ export default function TeamRequestsPage({ moduleScope, detailSource = "team-req
                           >
                             {request.title}
                           </Link>
+                          <RequestCcRecipients request={request} compact />
                         </td>
 
                         {/* Submitted */}

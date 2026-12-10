@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { X, Plus, Users, ChevronDown, Search, Check } from "lucide-react"
 import { cn } from "@/lib/utils"
+import type { EngineRequest } from "@/services/engineService"
 
 interface CcPanelProps {
   ccEmails: string[]        // from form payload (read-only display)
@@ -154,16 +155,23 @@ function UserPicker({
   )
 }
 
-const normalizeEmail = (email: string) => email.trim().toLowerCase()
+const normalizeEmail = (email: string) => typeof email === "string" ? email.trim().toLowerCase() : ""
 
-export function CcRecipientList({ ccEmails, adminCc, onRemove }: Pick<CcPanelProps, "ccEmails" | "adminCc"> & {
+export function RequestCcRecipients({ request, compact }: { request?: Pick<EngineRequest, "payload" | "adminCc">; compact?: boolean }) {
+  if (!request) return null
+  const form = request.payload?.ccEmails
+  return <CcRecipientList ccEmails={Array.isArray(form) ? form : []} adminCc={Array.isArray(request.adminCc) ? request.adminCc : []} compact={compact} />
+}
+
+export function CcRecipientList({ ccEmails, adminCc, onRemove, compact }: Pick<CcPanelProps, "ccEmails" | "adminCc"> & {
   onRemove?: (email: string) => void
+  compact?: boolean
 }) {
   const form = new Set(ccEmails.map(normalizeEmail))
   const comments = new Set(adminCc.map(normalizeEmail))
   const emails = [...new Set([...form, ...comments])].filter(Boolean)
-  if (!emails.length) return <p className="text-sm text-muted-foreground">No CC recipients added.</p>
-  return <ul aria-label="Saved CC recipients" className="flex flex-wrap gap-2">
+  if (!emails.length) return <p className={compact ? "mt-1 text-xs text-muted-foreground" : "text-sm text-muted-foreground"}>{compact ? "No CC" : "No CC recipients added."}</p>
+  const list = <ul aria-label="Saved CC recipients" className="flex flex-wrap gap-2">
     {emails.map(email => <li key={email} className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
       <span className="break-all">{email}</span>
       <span className="shrink-0 text-muted-foreground">{form.has(email) ? (comments.has(email) ? "Form and Comments" : "Form") : "Comments"}</span>
@@ -171,6 +179,11 @@ export function CcRecipientList({ ccEmails, adminCc, onRemove }: Pick<CcPanelPro
         className="rounded p-0.5 hover:bg-background" aria-label={`Remove ${email} from Comments CC`}><X className="h-3 w-3" /></button>}
     </li>)}
   </ul>
+  if (!compact) return list
+  return <details className="mt-1 text-xs">
+    <summary className="w-fit cursor-pointer text-primary">CC recipients ({emails.length})</summary>
+    <div className="mt-2">{list}</div>
+  </details>
 }
 
 export function CcPanel({ ccEmails, adminCc, onAdminCcChange, canEdit = false }: CcPanelProps) {

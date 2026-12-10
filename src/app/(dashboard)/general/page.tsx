@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { CcVisibilityToggle } from "@/components/ui/CcVisibilityToggle"
 import { getRequests, initializeMockData, syncFromServer, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { useCcVisibility } from "@/hooks/useCcVisibility"
 import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { createRequestUpdateNotifications, createAssignmentNotifications } from "@/lib/notificationStore"
@@ -492,6 +493,7 @@ export default function GeneralRequestPage({
                   </td>
                   <td className="py-3 px-3 overflow-hidden">
                     <span className="text-sm font-medium text-gray-700 truncate block">{req.title}</span>
+                    <RequestCcRecipients request={req} compact />
                   </td>
                   <td className="py-3 px-3 overflow-hidden">
                     <span className="text-sm font-medium text-gray-700 truncate block">{fmtDateTime(req.createdAt)}</span>

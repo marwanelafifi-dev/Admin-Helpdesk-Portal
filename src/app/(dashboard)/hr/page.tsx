@@ -11,6 +11,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { getRequests, initializeMockData, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import type { HRPayload } from "@/modules/hr/hr.schema"
 import { cn, fmtDate, fmtDateTime, requestMatchesSearch } from "@/lib/utils"
@@ -451,6 +452,7 @@ export default function HRPage({ defaultTab = "all" }: { defaultTab?: Tab }) {
                     </td>
                     <td className="py-3 px-3 overflow-hidden">
                       <span className="text-sm font-medium text-gray-700 truncate block">{req.title}</span>
+                      <RequestCcRecipients request={req} compact />
                     </td>
                     <td className="py-3 px-3">
                       <span className="text-sm font-medium text-gray-700">{p.employeeId}</span>
