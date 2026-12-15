@@ -185,6 +185,8 @@ All request data is stored in server-side JSON files (no PostgreSQL for requests
 └── email-config.json    # SMTP configuration
 ```
 
+For a new installation, initialize the first Full Access account before users sign in. Run `node scripts/bootstrap-owner.cjs admin@si-ware.com` from the application directory using your corporate email address. The command works with an empty user store and displays a freshly generated temporary password once. Pass `google` as the second argument to use configured Google sign-in. In Docker, run the script as the application user with the normal data mount. Existing installations keep their mounted user store.
+
 ### Scheduled Backups
 
 - Configurable from Admin → Database → "Scheduled Backups" card
