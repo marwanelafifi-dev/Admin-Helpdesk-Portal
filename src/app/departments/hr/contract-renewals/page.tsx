@@ -19,8 +19,15 @@ const dateLabels: Record<DateField, string> = {
 }
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true })
 const title = (value: string) => value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+const defaultColumnWidths: Record<string, number> = {
+  "Employee ID": 100, Employee: 160, Manager: 235, Department: 220,
+  "Start date": 115, "Last renewal": 115, "Contract end": 115, Status: 140,
+  "Reminder delivery": 230, "Delivery setting": 155, Decision: 130, "Decided by": 190,
+  "Decision date": 180, Comment: 200, "HR follow-up": 250,
+}
 export default function ContractRenewalsPage() {
   const [tab, setTab] = useState<"notifications" | "decisions" | "audit">("notifications")
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({})
   useEffect(() => {
     const readTab = () => {
       const key = new URLSearchParams(window.location.search).get("tab")
@@ -207,6 +214,11 @@ export default function ContractRenewalsPage() {
   const columns = ["Employee ID", "Employee", "Manager", "Department", ...(showNotifications
     ? ["Start date", "Last renewal", "Contract end", "Status", "Reminder delivery", "Delivery setting"]
     : ["Contract end", "Decision", "Decided by", "Decision date", "Comment", "HR follow-up"])]
+  const columnKey = (heading: string) => `${tab}:${heading}`
+  const columnWidth = (heading: string) => columnWidths[columnKey(heading)] ?? defaultColumnWidths[heading]
+  function resizeColumn(heading: string, width: number) {
+    setColumnWidths(previous => ({ ...previous, [columnKey(heading)]: Math.max(70, Math.round(width)) }))
+  }
   const tabs = ["notifications", "decisions", "audit"] as const
   const departments = [...new Set(data?.employees.map(e => e.department).filter((v): v is string => Boolean(v)))].sort(collator.compare)
   const managers = [...new Set(data?.employees.map(e => e.managerEmail).filter((v): v is string => Boolean(v)))].sort(collator.compare)
@@ -315,15 +327,35 @@ export default function ContractRenewalsPage() {
             {datesInvalid ? "Choose an end date on or after the start date." : `${shownCount} renewal${shownCount === 1 ? "" : "s"} shown`}
           </p>
         </div>
-        <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-left text-sm [&_td]:px-4 [&_td]:py-3">
+        <div className="overflow-x-auto"><table className="min-w-full table-fixed text-left text-sm [&_td]:px-4 [&_td]:py-3 [&_td]:break-words" style={{ width: columns.reduce((total, heading) => total + columnWidth(heading), 0) }}>
+          <colgroup>{columns.map(heading => <col key={heading} style={{ width: columnWidth(heading) }} />)}</colgroup>
           <thead className="bg-muted/50 text-xs text-muted-foreground"><tr>{columns.map(heading => {
             const fields: Record<string, SortField> = { Department: "department", Manager: "managerEmail", Employee: "fullName", "Start date": "startDate", "Last renewal": "lastRenewalDate", "Contract end": "contractEnd", "Reminder delivery": "reminderDate", "Decision date": "decisionAt" }
             const field = fields[heading]
             const active = Boolean(field) && sort?.field === field
-            return <th key={heading} scope="col" className="px-4 py-3" aria-sort={active ? sort?.direction : undefined}>
+            return <th key={heading} scope="col" className="group relative px-4 py-3" aria-sort={active ? sort?.direction : undefined}>
               {field ? <button type="button" onClick={() => toggleSort(field)} aria-label={`Sort by ${heading}`} className="inline-flex items-center gap-1">
                 {heading}{active ? (sort?.direction === "ascending" ? <ArrowUp size={14} /> : <ArrowDown size={14} />) : <ArrowUpDown size={14} />}
               </button> : heading}
+              <span role="separator" tabIndex={0} aria-orientation="vertical" aria-label={`Resize ${heading} column`} aria-valuemin={70} aria-valuenow={columnWidth(heading)}
+                className="absolute right-0 top-0 z-10 flex h-full w-3 cursor-col-resize touch-none items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                onPointerDown={event => {
+                  event.preventDefault()
+                  event.currentTarget.setPointerCapture(event.pointerId)
+                  event.currentTarget.dataset.startX = String(event.clientX)
+                  event.currentTarget.dataset.startWidth = String(event.currentTarget.closest("th")?.getBoundingClientRect().width ?? columnWidth(heading))
+                }}
+                onPointerMove={event => {
+                  if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+                  resizeColumn(heading, Number(event.currentTarget.dataset.startWidth) + event.clientX - Number(event.currentTarget.dataset.startX))
+                }}
+                onKeyDown={event => {
+                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
+                  event.preventDefault()
+                  resizeColumn(heading, columnWidth(heading) + (event.key === "ArrowRight" ? 10 : -10))
+                }}>
+                <span className="h-5 w-px bg-border group-hover:bg-primary" />
+              </span>
             </th>
           })}</tr></thead>
           <tbody className="divide-y">
