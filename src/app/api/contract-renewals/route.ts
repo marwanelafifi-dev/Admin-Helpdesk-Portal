@@ -1,32 +1,51 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/auth"
-import { roleToFunctionId } from "@/lib/functionRegistry"
+import { canAccessContractRenewals, canManageContractRenewals } from "@/lib/access"
 import { retryRenewalDelivery, runRenewalHrFollowups, notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
 import { addManualEmployee, deleteManualRenewal, clearTestEmailLogs, closeRejectedRenewal, completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest, visibleRenewalHistory } from "@/lib/contractRenewalStore"
-import { addDays, renewalConfig } from "@/lib/contractRenewals"
+import { addDays, renewalConfig, resolveRenewalManager } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
 import { serverNotificationStore } from "@/lib/serverNotificationStore"
 
 export const runtime = "nodejs"
-function canManage(session: { user?: { role?: string | null } } | null) { return Boolean(session?.user && (session.user.role === "Full Access" || roleToFunctionId(session.user.role) === "hr")) }
 export async function GET() {
-  const session = await auth(); if (!canManage(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
-  const store = readRenewalStore()
+  const session = await auth()
+  if (!session?.user || !canAccessContractRenewals(session.user.role, session.user.permissions)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
+  let store: ReturnType<typeof readRenewalStore>
+  try {
+    store = readRenewalStore()
+  } catch (error) {
+    console.error("[contract-renewals] Could not read renewal data", error)
+    return NextResponse.json({ error: "Contract renewal data is unavailable. Contact Platform Administration." }, { status: 503 })
+  }
   const employees = store.employees.filter(employee => employee.renewalRequired).map(({ aliases: _aliases, ...employee }) => ({
-    ...employee, remindersPaused: store.pausedEmployees.includes(employee.email),
+    ...employee, managerEmail: resolveRenewalManager(employee.managerEmail, store.employees),
+    remindersPaused: store.pausedEmployees.includes(employee.email),
   }))
-  const canTest = canReceiveRenewalTest(session?.user?.email)
+  const canManage = canManageContractRenewals(session.user.role, session.user.permissions)
+  const canTest = canManage && canReceiveRenewalTest(session.user.email)
+  const history = visibleRenewalHistory(store, canTest)
   return NextResponse.json({
     employees: [...employees, ...store.manualEmployees.map(({ employee }) => ({ ...employee, manual: true, remindersPaused: false }))],
     cycles: [...store.cycles.filter(c => employees.some(e => e.email === c.employeeEmail)), ...store.manualEmployees.map(row => row.cycle)],
-    ...visibleRenewalHistory(store, canTest), canTest,
+    ...history,
+    notifications: history.notifications.map(notice => ({
+      ...notice, managerEmail: notice.stage.startsWith("notice_") && (notice.managerEmail || notice.status === "sent")
+        ? resolveRenewalManager(notice.managerEmail || notice.to, store.employees) : undefined,
+    })),
+    canManage, canTest,
     sync: store.sync, config: { dryRun: renewalConfig().dryRun, writeback: renewalConfig().writeback },
   })
 }
 const testing = new Set<string>()
 export async function POST(request: Request) {
-  const session = await auth(); if (!canManage(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  const session = await auth()
+  if (!session?.user || !canManageContractRenewals(session.user.role, session.user.permissions)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
   const body = await request.json().catch(() => ({})); const action = body.action
   const actor = session?.user?.email || session?.user?.id || "People Team"
   try {
@@ -114,7 +133,9 @@ export async function POST(request: Request) {
         if (!["renew", "not_renew"].includes(body.decision) || (body.decision === "not_renew" && !comment) || comment.length > 2000) {
           return NextResponse.json({ error: "Choose a decision and include a reason for rejection." }, { status: 400 })
         }
-        cycle = recordRenewalDecision(cycle.id, body.decision, actor, comment || undefined)
+        const decided = recordRenewalDecision(cycle.id, body.decision, actor, comment || undefined)
+        if (!decided) return NextResponse.json({ error: "This renewal is no longer awaiting a decision." }, { status: 409 })
+        cycle = decided
       }
       if (!cycle.decision) return NextResponse.json({ error: "A manager decision is required." }, { status: 409 })
       const employee = store.employees.find(e => e.email === cycle.employeeEmail)

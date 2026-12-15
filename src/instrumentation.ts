@@ -9,7 +9,11 @@ export async function register() {
     const { startContractRenewalScheduler } = await import("@/lib/contractRenewalScheduler")
     if (process.env.NEXT_PHASE !== "phase-production-build") {
       const { withdrawLegacyRenewalPreviews } = await import("@/lib/renewalPreviewCleanup")
-      withdrawLegacyRenewalPreviews()
+      try {
+        withdrawLegacyRenewalPreviews()
+      } catch (error) {
+        console.error("[contract-renewals] Could not clean up legacy previews", error)
+      }
       const { startDecisionEmailWorker } = await import("@/lib/approvalNotify")
       startDecisionEmailWorker()
       startContractRenewalScheduler()

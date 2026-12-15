@@ -4,9 +4,10 @@ import { useState } from "react"
 import type { RenewalNotification } from "@/lib/contractRenewals"
 import { Button } from "@/components/ui/button"
 
-export function RenewalAlerts({ failures, followups, reload }: {
+export function RenewalAlerts({ failures, followups, canManage, reload }: {
   failures: { notice: RenewalNotification; employee: string; retryable: boolean }[]
   followups: string[]
+  canManage: boolean
   reload: () => Promise<void>
 }) {
   const [busy, setBusy] = useState("")
@@ -38,7 +39,7 @@ export function RenewalAlerts({ failures, followups, reload }: {
           : "Automatic attempts exhausted or manual review required."}</p>
         {!retryable && <p>This reminder is paused, decided, or superseded. Review its audit entry.</p>}
       </div>
-      {retryable && <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void retry(notice.id)}>{busy === notice.id ? "Retrying…" : "Retry delivery"}</Button>}
+      {retryable && canManage && <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void retry(notice.id)}>{busy === notice.id ? "Retrying…" : "Retry delivery"}</Button>}
     </div>)}
     {error && <p role="alert" className="text-sm">{error}</p>}
   </section>

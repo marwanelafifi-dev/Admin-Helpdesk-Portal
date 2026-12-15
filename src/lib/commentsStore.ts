@@ -1,6 +1,7 @@
 import fs from "fs"
 import path from "path"
 import { textMatchesSearch } from "@/lib/utils"
+import { fileRevision } from "@/lib/fileRevision"
 
 export interface StoredComment {
   id: string
@@ -44,7 +45,19 @@ function writeToDisk(data: CommentsData) {
 }
 
 class CommentsStoreManager {
-  private store: CommentsData
+  private snapshot: CommentsData = {}
+  private revision: string | undefined
+
+  private get store(): CommentsData {
+    const revision = fileRevision(STORE_PATH)
+    if (revision !== this.revision) this.store = readFromDisk()
+    return this.snapshot
+  }
+
+  private set store(data: CommentsData) {
+    this.snapshot = data
+    this.revision = fileRevision(STORE_PATH)
+  }
 
   constructor() {
     this.store = readFromDisk()
@@ -63,47 +76,29 @@ class CommentsStoreManager {
     return comment
   }
 
-  /**
-   * Remove every comment attached to a request. Returns the number of
-   * comments that were deleted. Used to keep comments in sync when a
-   * request is created with a recycled ID — without this, comments from
-   * the previous request with the same ID would surface on the new one.
-   */
-  clearForRequest(requestId: string): number {
-    const existing = this.store[requestId]
-    if (!existing || existing.length === 0) return 0
-    const count = existing.length
-    delete this.store[requestId]
-    writeToDisk(this.store)
-    console.log(`[CommentsStore] clearForRequest(${requestId}): removed ${count} comments`)
-    return count
+  deleteComment(requestId: string, commentId: string, authorId: string): boolean {
+    const comments = this.getComments(requestId)
+    const remaining = comments.filter(comment => comment.id !== commentId || comment.authorId !== authorId)
+    if (remaining.length === comments.length) return false
+
+    const next = { ...this.store, [requestId]: remaining }
+    writeToDisk(next)
+    this.store = next
+    return true
   }
 
-  deleteComment(commentId: string): boolean {
-    for (const requestId of Object.keys(this.store)) {
-      const index = this.store[requestId].findIndex((c) => c.id === commentId)
-      if (index > -1) {
-        this.store[requestId].splice(index, 1)
-        writeToDisk(this.store)
-        console.log(`[CommentsStore] deleteComment(${commentId}): deleted`)
-        return true
-      }
-    }
-    return false
-  }
+  updateComment(requestId: string, commentId: string, authorId: string, content: string): StoredComment | null {
+    const comments = this.getComments(requestId)
+    const index = comments.findIndex(comment => comment.id === commentId && comment.authorId === authorId)
+    if (index === -1) return null
 
-  updateComment(commentId: string, content: string): StoredComment | null {
-    for (const requestId of Object.keys(this.store)) {
-      const comment = this.store[requestId].find((c) => c.id === commentId)
-      if (comment) {
-        comment.content = content
-        comment.updatedAt = new Date().toISOString()
-        writeToDisk(this.store)
-        console.log(`[CommentsStore] updateComment(${commentId}): updated`)
-        return comment
-      }
-    }
-    return null
+    const comment = { ...comments[index], content, updatedAt: new Date().toISOString() }
+    const updated = comments.slice()
+    updated[index] = comment
+    const next = { ...this.store, [requestId]: updated }
+    writeToDisk(next)
+    this.store = next
+    return comment
   }
 
   getAllComments(): Record<string, StoredComment[]> {

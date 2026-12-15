@@ -8,7 +8,7 @@ import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
 import { auth } from "@/auth"
 import { requestApproverLabel, requiresManagerApproval } from "@/lib/functionRegistry"
 import { logApprovalAttempt } from "@/lib/approvalSecurity"
-import { hasRecordedApproval } from "@/lib/approvalRules"
+import { managerApprovalDate } from "@/lib/approvalRules"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
 
 export const runtime = "nodejs"
@@ -47,7 +47,7 @@ export async function GET(
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: verified.managerEmail, outcome: "denied", details: "Request is not eligible for manager approval" })
     return htmlResponse({ title: "Approval not required", body: `<p>This request does not require manager approval. No change made.</p>`, accent: "red" }, 403)
   }
-  if (hasRecordedApproval(request)) {
+  if (managerApprovalDate(request)) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: verified.managerEmail, outcome: "denied", details: "A prior manager approval is already recorded" })
     return htmlResponse({ title: "Already processed", body: `<p>A manager approval is already recorded for this request. No change made.</p>` }, 200)
   }
@@ -78,8 +78,8 @@ export async function GET(
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: verified.managerEmail, outcome: "denied", details: "Manager sign-in required" })
     return NextResponse.redirect(new URL("/login", req.url), 303)
   }
-  if (signedInEmail !== verified.managerEmail) {
-    logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: signedInEmail, outcome: "denied", details: `Signed-in user does not match assigned manager ${verified.managerEmail}` })
+  if (signedInEmail !== verified.managerEmail || (request.requesterId && session?.user?.id === request.requesterId)) {
+    logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: signedInEmail, outcome: "denied", details: "Signed-in identity cannot decide this request" })
     return htmlResponse({ title: "Not authorized", body: `<p>Sign in as the assigned ${approverLabel} to approve this request.</p>`, accent: "red" }, 403)
   }
 
@@ -108,7 +108,8 @@ export async function GET(
       adminCc,
       statusHistory: [...(current.statusHistory ?? []), { status: "in_progress" as const, changedBy: signedInEmail, changedAt: now, comment: `Approved by ${approverLabel}` }],
     }
-  }, record => makeDecisionEmail(record, jobId, "approved", signedInEmail, managerName))
+  }, record => makeDecisionEmail(record, jobId, "approved", signedInEmail, managerName),
+  current => current.updatedAt === request.updatedAt && requiresManagerApproval(current) && resolveRequestManagerEmail(current) === signedInEmail)
   if (!updated) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: signedInEmail, outcome: "denied", details: "Concurrent decision already recorded" })
     return htmlResponse({ title: "Already processed", body: `<p>This request was already decided. No change made.</p>` }, 200)
@@ -116,7 +117,7 @@ export async function GET(
   logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "approve", actorEmail: signedInEmail, outcome: "success", details: "Approved by assigned manager" })
 
   try {
-    await autoCreateHrLetterFromTravel(updated)
+    await autoCreateHrLetterFromTravel(updated.id)
   } catch (err) {
     console.error("Failed to create HR Letter:", err)
   }

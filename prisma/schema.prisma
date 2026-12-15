@@ -30,6 +30,8 @@ model User {
   image             String?
   picture           String?
   passwordHash      String?
+  mustChangePassword Boolean                 @default(false)
+  sessionsRevokedAt DateTime?
   role              String                  @default("requester") // super_admin, admin, manager, requester, viewer
   department        String?
   emailVerified     DateTime?

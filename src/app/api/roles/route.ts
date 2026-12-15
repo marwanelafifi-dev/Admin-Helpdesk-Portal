@@ -5,6 +5,8 @@ import { canManageRoles } from "@/lib/access"
 import { readRoles, findRoleByName, createRole } from "@/lib/rolesStore"
 import { logServerAudit } from "@/lib/serverAuditLog"
 import type { CompanyId } from "@/lib/userCompany"
+import { canDelegateRole, isPlatformOwner } from "@/lib/accountManagement"
+import { readUsers } from "@/lib/userStore"
 
 const createRoleSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(50),
@@ -17,20 +19,21 @@ const createRoleSchema = z.object({
 
 export async function GET(request: Request) {
   const session = await auth()
-  if (!canManageRoles(session?.user?.role, session?.user?.permissions ?? [])) {
+  if (!session?.user || !canManageRoles(session.user.role, session.user.permissions)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
   const requestedCompany = new URL(request.url).searchParams.get("company")
+  const roles = readRoles().filter(role => canDelegateRole(session.user, role))
   if (requestedCompany !== "si_ware" && requestedCompany !== "buchi") {
-    return NextResponse.json({ roles: readRoles() })
+    return NextResponse.json({ roles })
   }
   const company: CompanyId = requestedCompany
-  return NextResponse.json({ roles: readRoles().filter((role) => (role.companyId ?? "si_ware") === company) })
+  return NextResponse.json({ roles: roles.filter((role) => (role.companyId ?? "si_ware") === company) })
 }
 
 export async function POST(request: Request) {
   const session = await auth()
-  if (!canManageRoles(session?.user?.role, session?.user?.permissions ?? [])) {
+  if (!session?.user || !canManageRoles(session.user.role, session.user.permissions)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
@@ -42,6 +45,10 @@ export async function POST(request: Request) {
 
   if (findRoleByName(parsed.data.name)) {
     return NextResponse.json({ error: "A role with this name already exists" }, { status: 409 })
+  }
+  if (!canDelegateRole(session.user, parsed.data) || (!isPlatformOwner(session.user.role) &&
+      readUsers().some(user => user.role.toLowerCase() === parsed.data.name.toLowerCase()))) {
+    return NextResponse.json({ error: "Cannot create this role" }, { status: 403 })
   }
 
   const role = createRole({

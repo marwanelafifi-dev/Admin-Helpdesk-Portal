@@ -1,28 +1,20 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import { HRForm } from "@/modules/hr/HRForm"
-import { getRequests, type EngineRequest } from "@/services/engineService"
+import { useAuthorizedRequestEdit } from "@/hooks/useAuthorizedRequestEdit"
+import { RequestEditNotice } from "@/components/request/RequestEditNotice"
 import { FirstRequestGuide } from "@/components/help/FirstRequestGuide"
 
 export default function NewHRRequestPage() {
   const searchParams = useSearchParams()
   const type = searchParams.get("type") === "offboarding" ? "offboarding" : "onboarding"
   const requestId = searchParams.get("id")
-  const [existingRequest, setExistingRequest] = useState<EngineRequest | null>(null)
-
-  useEffect(() => {
-    if (requestId) {
-      const requests = getRequests()
-      const request = requests.find(r => r.id === requestId)
-      if (request) {
-        setExistingRequest(request)
-      }
-    }
-  }, [requestId])
-
-  const isEditing = !!requestId
+  const edit = useAuthorizedRequestEdit(requestId, "hr")
+  if (edit.status === "loading") return <RequestEditNotice />
+  if (edit.status === "error") return <RequestEditNotice message={edit.message} />
+  const existingRequest = edit.request
+  const isEditing = edit.status === "ready"
   const title = isEditing ? "Edit HR Request" : "New HR Request"
   const subtitle = isEditing ? "Update the HR request details" : "Submit an onboarding or offboarding request for the administration team"
 
@@ -34,6 +26,7 @@ export default function NewHRRequestPage() {
       </div>
       <FirstRequestGuide moduleId="hr" isEditing={isEditing} />
       <HRForm
+        key={existingRequest?.id ?? "new"}
         defaultType={type}
         editingRequest={existingRequest}
         isEditing={isEditing}

@@ -5,7 +5,7 @@ import { requestStore } from "@/lib/requestStore"
 import { signApprovalToken } from "@/lib/approvalToken"
 import { sendPurchaseApprovalEmail, sendShippingApprovalEmail, sendTravelApprovalEmail, sendReimbursementApprovalEmail, sendTravelReimbursementApprovalEmail, sendInvoicePaymentApprovalEmail } from "@/lib/emailService"
 import { requiresManagerApproval } from "@/lib/functionRegistry"
-import { hasRecordedApproval } from "@/lib/approvalRules"
+import { managerApprovalDate } from "@/lib/approvalRules"
 import { resolveRequestManagerEmail, resolveRequestManagerName } from "@/lib/requestManager"
 import { requestEmailRecipients } from "@/lib/requestEmailRecipients"
 
@@ -41,7 +41,7 @@ export async function POST(
   if (!requiresManagerApproval(request)) {
     return NextResponse.json({ error: "This request does not require approval." }, { status: 400 })
   }
-  if (request.status !== "awaiting_approval" || hasRecordedApproval(request)) {
+  if (request.status !== "awaiting_approval" || managerApprovalDate(request)) {
     return NextResponse.json({ error: "This request is not awaiting an approval decision." }, { status: 409 })
   }
 

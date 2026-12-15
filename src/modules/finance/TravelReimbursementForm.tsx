@@ -1,7 +1,7 @@
 "use client"
 
 import { FileDropArea } from "@/components/ui/FileDropArea"
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
 import { useForm, Controller, useFieldArray, useWatch } from "react-hook-form"
@@ -13,7 +13,7 @@ import {
   TravelReimbursementPayloadSchema,
 } from "./travelReimbursement.schema"
 import { INVOICE_PAYMENT_CURRENCIES } from "./invoicePayment.schema"
-import { submitRequest, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
+import { submitRequestWithDocuments, updateRequest, pushToServer, type DocumentSubmissionAttempt, type EngineRequest } from "@/services/engineService"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -71,6 +71,7 @@ function SectionHeader({ icon: Icon, title, subtitle }: { icon: React.ElementTyp
 export function TravelReimbursementForm({ onCancel, editingRequest, isEditing }: { onCancel?: () => void; editingRequest?: EngineRequest | null; isEditing?: boolean }) {
   const router = useRouter()
   const { data: session } = useSession()
+  const submission = useRef<DocumentSubmissionAttempt>({})
   const [supportingDocFiles, setSupportingDocFiles] = useState<File[]>([])
   const [creditCardStatementFile, setCreditCardStatementFile] = useState<File | null>(null)
   const [additionalFiles, setAdditionalFiles] = useState<File[]>([])
@@ -184,7 +185,7 @@ export function TravelReimbursementForm({ onCancel, editingRequest, isEditing }:
     try {
       if (isEditing && editingRequest) {
         const existingPayload = editingRequest.payload as Record<string, unknown>
-        updateRequest(editingRequest.id, {
+        const updated = updateRequest(editingRequest.id, {
           ...payload,
           // Editing form values must never discard already-uploaded files.
           supportingDocument: existingPayload.supportingDocument,
@@ -196,40 +197,30 @@ export function TravelReimbursementForm({ onCancel, editingRequest, isEditing }:
           requesterId: editingRequest.requesterId,
           requesterName: editingRequest.requesterName,
           requesterEmail: editingRequest.requesterEmail,
-        })
+        }, false)
+        if (!updated || !await pushToServer(updated)) throw new Error("Could not save the reimbursement changes.")
       } else {
-        // 1. Create request first (server-assigns the ID)
-        const newReq = await submitRequest("finance_travel_reimbursement", {
-          ...payload,
-        } as any, {
+        await submitRequestWithDocuments("finance_travel_reimbursement", {
           title: data.requestTitle,
           requesterId: session?.user?.id || "USR-001",
           requesterName: session?.user?.name || session?.user?.email || "Current User",
           requesterEmail: session?.user?.email || "user@si-ware.com",
-        })
-
-        // 2. Upload all selected invoices, company-expense payment evidence
-        // (when applicable), and any additional files, then patch them in.
-        const namedFiles: File[] = [...supportingDocFiles]
-        if (creditCardStatementFile) namedFiles.push(creditCardStatementFile)
-        const filesToUpload = [...namedFiles, ...additionalFiles]
-        if (filesToUpload.length > 0) {
-          const attachments = await filesToAttachments(filesToUpload, newReq.id)
-          const invoiceAttachments = attachments.slice(0, supportingDocFiles.length)
-          let idx = supportingDocFiles.length
-          const supportingDocument = invoiceAttachments[0]
-          const creditCardStatement = creditCardStatementFile ? attachments[idx++] : undefined
-          const additionalAttachments = attachments.slice(idx)
-          const updated = updateRequest(newReq.id, { ...payload, supportingDocument, invoiceAttachments, creditCardStatement, additionalAttachments } as any, { title: data.requestTitle })
-          if (updated) {
-            void pushToServer(updated)
+        }, submission.current, async draftId => {
+          const paymentEvidence = data.paidByPersonalCreditCard && creditCardStatementFile ? [creditCardStatementFile] : []
+          const attachments = await filesToAttachments([...supportingDocFiles, ...paymentEvidence, ...additionalFiles], draftId)
+          const invoiceCount = supportingDocFiles.length
+          return {
+            ...payload,
+            supportingDocument: attachments[0],
+            invoiceAttachments: attachments.slice(0, invoiceCount),
+            creditCardStatement: paymentEvidence.length ? attachments[invoiceCount] : undefined,
+            additionalAttachments: attachments.slice(invoiceCount + paymentEvidence.length),
           }
-        }
-
+        })
       }
       redirectTo = "/departments/finance/travel-reimbursement"
     } catch (error) {
-      console.error(isEditing ? "Failed to update request:" : "Failed to create request:", error)
+      setError("root", { message: error instanceof Error ? error.message : "Could not save the reimbursement request. Try again." })
     }
     if (redirectTo) {
       router.push(redirectTo)
@@ -627,6 +618,7 @@ export function TravelReimbursementForm({ onCancel, editingRequest, isEditing }:
           </CardContent>
         </Card>
 
+        <div role="alert"><FieldError message={errors.root?.message} /></div>
         <div className="form-footer border-t bg-gray-50 py-4 px-1 flex items-center justify-between gap-3">
           <Button type="button" variant="ghost" onClick={handleCancel}>Cancel</Button>
           <Button type="submit" disabled={isSubmitting} style={{ backgroundColor: BRAND }} className="text-white hover:opacity-90 min-w-[160px]">

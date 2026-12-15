@@ -582,6 +582,8 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
                   </td>
                   <td className="py-3 px-3 overflow-hidden">
                     <span className="text-sm font-medium text-gray-700 truncate block">{req.title}</span>
+                    {req.status !== "draft" && ["purchase", "event", "maintenance", "shipping", "travel", "general"].includes(req.module) && currentUserEmail && req.requesterEmail?.toLowerCase() === currentUserEmail &&
+                      <Link href={`${req.module === "shipping" ? `/shipping/${(req.payload as any)?.direction === "sending" ? "sending" : "receiving"}` : `/${req.module}`}/new?duplicate=${encodeURIComponent(req.id)}`} className="text-xs text-blue-600 hover:underline">Duplicate Request</Link>}
                     <RequestCcRecipients request={req} compact />
                   </td>
                   <td className="py-3 px-3">

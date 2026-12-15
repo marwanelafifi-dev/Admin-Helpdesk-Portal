@@ -14,13 +14,16 @@ import { MarkdownEditor } from "@/components/ui/MarkdownEditor"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent } from "@/components/ui/card"
 import { Upload, X, Inbox, Mail, FileText } from "lucide-react"
-import { submitRequest, getRequests, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
+import { submitRequest, updateRequest, pushToServer, type EngineRequest } from "@/services/engineService"
 import { CcEmailsField } from "@/components/ui/CcEmailsField"
 import { filesToAttachments } from "@/lib/attachments"
 import { cn } from "@/lib/utils"
 import { SearchableSelect } from "@/components/ui/SearchableSelect"
 import { getList, getManagerEmail } from "@/lib/companyDataStore"
 import { FirstRequestGuide } from "@/components/help/FirstRequestGuide"
+import { useDuplicateRequest } from "@/hooks/useDuplicateRequest"
+import { useAuthorizedRequestEdit } from "@/hooks/useAuthorizedRequestEdit"
+import { RequestEditNotice } from "@/components/request/RequestEditNotice"
 
 const HR_LETTER_TYPES = ["Bank Account Letter", "Travel HR Letter - Personal", "Others"] as const
 const HR_LETTER_DATA = ["Name", "Title", "Start Date", "National ID", "Passport No", "Salary"] as const
@@ -69,22 +72,35 @@ interface NewGeneralRequestPageProps {
   formSubtitle?: string
 }
 
-export default function NewGeneralRequestPage({
+export default function NewGeneralRequestPage(props: NewGeneralRequestPageProps = {}) {
+  const requestId = useSearchParams().get("id")
+  const edit = useAuthorizedRequestEdit(requestId, props.moduleId ?? "general")
+  if (edit.status === "loading") return <RequestEditNotice />
+  if (edit.status === "error") return <RequestEditNotice message={edit.message} />
+  return <GeneralRequestForm key={edit.request?.id ?? "new"} {...props} existingRequest={edit.request} />
+}
+
+function GeneralRequestForm({
   moduleId = "general",
   basePath = "/general",
   departmentName,
   requestLabel = "General Request",
   formSubtitle,
-}: NewGeneralRequestPageProps = {}) {
+  existingRequest,
+}: NewGeneralRequestPageProps & { existingRequest: EngineRequest | null }) {
   const router = useRouter()
-  const searchParams = useSearchParams()
   const { data: session } = useSession()
-  const requestId = searchParams.get("id")
-  const [existingRequest, setExistingRequest] = useState<EngineRequest | null>(null)
+  const storedPayload = existingRequest?.payload
+  const storedAttachments = Array.isArray(storedPayload?.attachments) ? storedPayload.attachments : []
+  const firstAttachment = storedAttachments[0]
+  const storedPassportName = storedPayload?.hrLetterType === "Travel HR Letter - Personal" &&
+    typeof firstAttachment?.name === "string" ? firstAttachment.name : undefined
+  const hasStoredPassport = Boolean(storedPassportName)
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
-  const [ccEmails, setCcEmails] = useState<string[]>([])
+  const [ccEmails, setCcEmails] = useState<string[]>(() => Array.isArray(storedPayload?.ccEmails)
+    ? storedPayload.ccEmails.filter((email): email is string => typeof email === "string") : [])
   const [managers, setManagers] = useState<string[]>([])
-  const isEditing = !!requestId
+  const isEditing = Boolean(existingRequest)
   const isHRLetter = moduleId === "hr_letter"
   const formSchema = schema.superRefine((values, ctx) => {
     if (!isHRLetter) return
@@ -102,7 +118,7 @@ export default function NewGeneralRequestPage({
       }
     }
     if (values.hrLetterType === "Travel HR Letter - Personal") {
-      if (!values.passportFile || values.passportFile.size === 0) {
+      if (!hasStoredPassport && (!values.passportFile || values.passportFile.size === 0)) {
         ctx.addIssue({ code: "custom", path: ["passportFile"], message: "Attach your passport" })
       }
       if (!values.embassy?.trim()) {
@@ -136,9 +152,28 @@ export default function NewGeneralRequestPage({
     control,
     handleSubmit,
     reset,
+    setError,
     watch,
     formState: { errors, isSubmitting },
-  } = useForm<FormValues>({ resolver: zodResolver(formSchema), defaultValues: { letterData: [] } })
+  } = useForm<FormValues>({
+    resolver: zodResolver(formSchema),
+    defaultValues: {
+      title: existingRequest?.title ?? "",
+      description: String(storedPayload?.description ?? ""),
+      hrLetterType: schema.shape.hrLetterType.safeParse(storedPayload?.hrLetterType).data,
+      directManager: String(storedPayload?.directManager ?? ""),
+      toEntity: String(storedPayload?.toEntity ?? ""),
+      embassy: String(storedPayload?.embassy ?? ""),
+      travelDateFrom: String(storedPayload?.travelDateFrom ?? ""),
+      travelDateTo: String(storedPayload?.travelDateTo ?? ""),
+      language: schema.shape.language.safeParse(storedPayload?.language).data,
+      letterData: schema.shape.letterData.safeParse(storedPayload?.letterData).data ?? [],
+    },
+  })
+  const duplicate = useDuplicateRequest(moduleId === "general" ? "general" : "", reset, "title")
+  useEffect(() => {
+    if (duplicate && Array.isArray(duplicate.payload.ccEmails)) setCcEmails(duplicate.payload.ccEmails)
+  }, [duplicate])
   const directManager = watch("directManager")
   const managerEmail = isHRLetter && directManager ? getManagerEmail(directManager) : undefined
   const requestCcEmails = Array.from(new Map(
@@ -152,38 +187,14 @@ export default function NewGeneralRequestPage({
     if (isHRLetter) setManagers(getList("managers"))
   }, [isHRLetter])
 
-  useEffect(() => {
-    if (requestId) {
-      const req = getRequests().find(r => r.id === requestId)
-      if (req) {
-        setExistingRequest(req)
-        const payload = req.payload as Record<string, unknown>
-        reset({
-          title: req.title,
-          description: String(payload.description ?? ""),
-          hrLetterType: schema.shape.hrLetterType.safeParse(payload.hrLetterType).data,
-          directManager: String(payload.directManager ?? ""),
-          toEntity: String(payload.toEntity ?? ""),
-          embassy: String(payload.embassy ?? ""),
-          travelDateFrom: String(payload.travelDateFrom ?? ""),
-          travelDateTo: String(payload.travelDateTo ?? ""),
-          language: schema.shape.language.safeParse(payload.language).data,
-          letterData: schema.shape.letterData.safeParse(payload.letterData).data ?? [],
-        })
-        if (Array.isArray(payload.ccEmails)) setCcEmails(payload.ccEmails as string[])
-      }
-    }
-  }, [requestId, reset])
-
   async function onSubmit(values: FormValues) {
+    if (duplicate && values.title.trim().toLowerCase() === duplicate.title.trim().toLowerCase()) {
+      window.alert("Please enter a different request title.")
+      return
+    }
     const userId    = session?.user?.id    || "USR-001"
     const userName  = session?.user?.name  || "Unknown User"
     const userEmail = session?.user?.email || ""
-
-    if (isEditing) {
-      router.push(basePath)
-      return
-    }
 
     const payload = {
       description: values.description ?? "",
@@ -204,6 +215,23 @@ export default function NewGeneralRequestPage({
       } : {}),
     }
 
+    const passportFile = isPersonalTravel ? values.passportFile : undefined
+    const files = passportFile ? [passportFile, ...uploadedFiles] : uploadedFiles
+    if (existingRequest) {
+      try {
+        const added = await filesToAttachments(files, existingRequest.id)
+        const attachments = passportFile
+          ? [added[0], ...(hasStoredPassport ? storedAttachments.slice(1) : storedAttachments), ...added.slice(1)]
+          : [...storedAttachments, ...added]
+        const updated = updateRequest(existingRequest.id, { ...storedPayload, ...payload, attachments }, { title: values.title }, false)
+        if (!updated || !await pushToServer(updated)) throw new Error("Could not save the request changes.")
+        router.push(basePath)
+      } catch (error) {
+        setError("root", { message: error instanceof Error ? error.message : "Could not save the request changes." })
+      }
+      return
+    }
+
     // 1. Submit request first (without attachments) to get server-assigned ID
     const saved = await submitRequest(
       moduleId,
@@ -213,7 +241,6 @@ export default function NewGeneralRequestPage({
 
     // 2. Upload files if any
     let attachments = []
-    const files = isPersonalTravel && values.passportFile ? [values.passportFile, ...uploadedFiles] : uploadedFiles
     if (files.length > 0) {
       attachments = await filesToAttachments(files, saved.id)
       // 3. Patch attachments back into the request
@@ -381,8 +408,10 @@ export default function NewGeneralRequestPage({
                         className={cn("w-full px-6 py-8 border-2 border-dashed rounded-lg transition-all duration-200 flex flex-col items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2",
                           errors.passportFile ? "border-red-500 bg-red-50" : field.value ? "border-indigo-400 bg-indigo-50/60 hover:bg-indigo-50" : "border-indigo-300 hover:border-indigo-500 hover:bg-indigo-50")}>
                         {field.value ? <FileText className="h-5 w-5 text-indigo-600" /> : <Upload className="h-6 w-6 text-indigo-600" />}
-                        <span className="text-sm font-medium text-gray-700">{field.value ? field.value.name : "Drop a passport file here or browse"}</span>
-                        <span className="text-xs text-muted-foreground">{field.value ? "Drop a file or browse to replace it" : "Upload your passport"}</span>
+                          <span className="text-sm font-medium text-gray-700">
+                            {field.value?.name || storedPassportName || "Drop a passport file here or browse"}
+                          </span>
+                          <span className="text-xs text-muted-foreground">{field.value || hasStoredPassport ? "Drop a file or browse to replace it" : "Upload your passport"}</span>
                       </button>
                       {field.value && (
                         <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-indigo-50 border border-indigo-200">
@@ -394,7 +423,6 @@ export default function NewGeneralRequestPage({
                           </button>
                         </div>
                       )}
-                      <p className="text-xs text-muted-foreground">Required: Attach your passport</p>
                     </FileDropArea>
                   )} />
                   {errors.passportFile && <p id="passportFileError" className="text-sm text-red-500" role="alert">{errors.passportFile.message}</p>}
@@ -469,6 +497,7 @@ export default function NewGeneralRequestPage({
           </CardContent>
         </Card>
 
+        {errors.root?.message && <p className="text-sm text-red-600" role="alert">{errors.root.message}</p>}
         {/* Footer */}
         <div className="form-footer flex items-center justify-between gap-3 border-t bg-gray-50 px-6 py-4">
           <Button type="button" variant="outline" onClick={() => router.push(basePath)}> 

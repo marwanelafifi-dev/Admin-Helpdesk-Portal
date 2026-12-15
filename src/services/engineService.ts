@@ -1,9 +1,5 @@
 /**
- * Core Request Engine â€" localStorage mock
- *
- * Simulates the backend "requests" table.
- * All writes go to localStorage under `arp_requests`.
- * Swap localStorage calls for Firestore writes when the backend is ready.
+ * Request API and in-memory browser cache.
  */
 
 import { logAuditEvent } from "@/lib/auditLog"
@@ -100,7 +96,6 @@ export interface SubmitMeta {
 
 // â"€â"€â"€ Internal constants â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
 
-const STORAGE_KEY = "arp_requests"
 
 const MODULE_PREFIX: Record<string, string> = {
   shipping:    "SHP",
@@ -135,144 +130,73 @@ function generateId(module: string): string {
 
 // ─── localStorage helpers ────────────────────────────────────────────────────
 
-// In-memory read cache — avoids repeated JSON.parse of the same large string.
-// Invalidated on every write so reads always reflect current state.
-let _readCache: EngineRequest[] | null = null
-let _readCacheRaw = ""
+let cachedRequests: EngineRequest[] = []
+let cacheOwner: string | null | undefined
+let cacheGeneration = 0
+const pendingPushes = new Map<string, EngineRequest>()
 
 function readAll(): EngineRequest[] {
-  if (typeof window === "undefined") return []
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY) ?? ""
-    if (_readCache && raw === _readCacheRaw) return _readCache
-    _readCacheRaw = raw
-    _readCache = raw ? (JSON.parse(raw) as EngineRequest[]) : []
-    return _readCache
-  } catch {
-    _readCache = []
-    return []
-  }
-}
-
-/**
- * Strip attachment base64 data from a list of requests to make them fit in
- * localStorage when quota is exceeded. Only strips from requests that have
- * attachments; others are left untouched. The server is authoritative for the
- * full attachment data (it received it via pushToServer before writeAll was
- * called), and the next syncFromServer pull will restore full versions.
- */
-function stripAttachmentDataToFitQuota(requests: EngineRequest[]): EngineRequest[] {
-  return requests.map((r) => {
-    const payload = r.payload as Record<string, unknown>
-    if (!payload?.attachments) return r
-    // Mark as attachment-stripped so syncFromServer knows to pull fresh from server
-    const attachmentMetadata = (Array.isArray(payload.attachments) ? payload.attachments : [])
-      .map((a: any) => ({
-        id: a?.id,
-        name: a?.name,
-        mimeType: a?.mimeType,
-        sizeBytes: a?.sizeBytes,
-        uploadedAt: a?.uploadedAt,
-        // Preserve links to files already stored by the server.  These are
-        // tiny compared with legacy data: URLs, and retaining them prevents a
-        // localStorage quota cleanup from making a live attachment disappear
-        // from its request before the next server sync.
-        url: typeof a?.url === "string" && a.url.startsWith("/api/requests/")
-          ? a.url
-          : undefined,
-      }))
-    return {
-      ...r,
-      payload: { ...payload, attachments: attachmentMetadata },
-    }
-  })
+  return typeof window === "undefined" ? [] : cachedRequests
 }
 
 function writeAll(requests: EngineRequest[]): void {
   if (typeof window === "undefined") return
-  // Invalidate read cache so the next readAll() picks up fresh data.
-  _readCache = null
-  _readCacheRaw = ""
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(requests))
-  } catch (e) {
-    // QuotaExceededError — attachments (base64 data URLs) are usually the culprit.
-    // The server already holds the full payload via pushToServer, so it's safe to
-    // compress attachment data by stripping base64 URLs and keeping only metadata.
-    // When syncFromServer runs next, it will pull full versions from the server.
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(stripAttachmentDataToFitQuota(requests)))
-    } catch {
-      // Still full — wipe the cache entirely. The next syncFromServer() pull
-      // will restore all requests (with full attachments) from the server.
-      localStorage.removeItem(STORAGE_KEY)
-    }
-  }
-  // Only notify listeners if there are no pending pushes in flight.
-  // If pushes are pending, the server data is stale — listeners that fetch
-  // from the server would get old values and overwrite local changes.
-  // pushToServer() dispatches arp:storage itself after the push succeeds.
-  if (_pendingPush.size === 0) {
-    try { window.dispatchEvent(new Event("arp:storage")) } catch {}
-  }
+  cachedRequests = requests.slice()
+  if (pendingPushes.size === 0) window.dispatchEvent(new Event("arp:storage"))
 }
 
-/**
- * Server sync helpers — keep localStorage in step with the shared server
- * store at /api/requests so users see each others' submissions.
- *
- * Reads stay synchronous (the existing getRequests / getRequestsByModule
- * APIs are called from rendering paths and we don't want to refactor every
- * caller to async). To make that work we eagerly pull the server state on
- * dashboard mount (via useEngineSync below) and overwrite the local cache,
- * so the next sync read returns the fresh data.
- *
- * Writes still hit localStorage synchronously for instant UI feedback, then
- * fire a background POST so the change reaches the server. If the network
- * call fails (offline, etc.) the local copy diverges until the next pull —
- * acceptable trade-off given there's no real conflict resolution in this
- * mock backend.
- */
-// IDs queued for retry when pushToServer fails transiently.
-// Also persisted to localStorage so a page reload can retry failed pushes.
-const _pendingPush = new Map<string, EngineRequest>()
-const PENDING_KEY = "arp_pending_push"
-
-function loadPending(): void {
+export function clearRequestCache(): void {
+  if (typeof window === "undefined") return
+  cacheGeneration++
+  pendingPushes.clear()
   try {
-    _pendingPush.clear()
-    const raw = localStorage.getItem(PENDING_KEY)
-    if (!raw) return
-    const entries: [string, EngineRequest][] = JSON.parse(raw)
-    entries.forEach(([id, req]) => _pendingPush.set(id, req))
+    localStorage.removeItem("arp_requests")
+    localStorage.removeItem("arp_pending_push")
+    sessionStorage.removeItem("company-portal:request-submission-success")
   } catch {}
+  writeAll([])
 }
 
-function savePending(): void {
-  try {
-    localStorage.setItem(PENDING_KEY, JSON.stringify([..._pendingPush.entries()]))
-  } catch {}
+export function setRequestCacheOwner(userId: string | null): boolean {
+  if (cacheOwner === userId) return false
+  cacheOwner = userId
+  clearRequestCache()
+  return true
+}
+
+export function cacheAuthorizedRequest(request: EngineRequest): void {
+  const local = readAll().filter(item => item.id !== request.id)
+  writeAll([...local, request])
+}
+
+export async function fetchAuthorizedRequest(id: string, signal?: AbortSignal): Promise<EngineRequest> {
+  const generation = cacheGeneration
+  const response = await fetch(`/api/requests?id=${encodeURIComponent(id)}`, { cache: "no-store", signal })
+  if (generation !== cacheGeneration) throw new Error("Your portal session changed. Please try again.")
+  if ([401, 403, 404, 410].includes(response.status)) {
+    pendingPushes.delete(id)
+    writeAll(readAll().filter(request => request.id !== id))
+    throw new Error(response.status === 401 || response.status === 403 ? "Access restricted" : "Request not found")
+  }
+  if (!response.ok) throw new Error("Could not load the request.")
+  const body = await response.json()
+  if (generation !== cacheGeneration || signal?.aborted) throw new Error("The request view changed. Please try again.")
+  if (body?.request?.id !== id) throw new Error("Request not found")
+  cacheAuthorizedRequest(body.request)
+  return body.request
 }
 
 function markPending(request: EngineRequest): void {
-  _pendingPush.set(request.id, request)
-  savePending()
+  pendingPushes.set(request.id, request)
 }
 
-// Load pending pushes immediately on module init (client-side) so syncFromServer
-// knows to prefer local versions before retryPendingPushes() is called.
-if (typeof window !== "undefined") { loadPending() }
-
-// Retry any requests that failed to push in a previous session.
 export async function retryPendingPushes(): Promise<void> {
   if (typeof window === "undefined") return
-  loadPending()
-  if (_pendingPush.size === 0) return
-  const entries = [..._pendingPush.entries()]
-  for (const [, req] of entries) {
-    await pushToServer(req)
+  const generation = cacheGeneration
+  for (const request of [...pendingPushes.values()]) {
+    if (generation !== cacheGeneration) return
+    await pushToServer(request)
   }
-  savePending()
 }
 
 export async function pushToServer(
@@ -280,23 +204,26 @@ export async function pushToServer(
   audit?: { action: "cc_recipients_updated"; details: string },
 ): Promise<boolean> {
   if (typeof window === "undefined") return false
+  const generation = cacheGeneration
   // Callers mark pending before writing locally. Keep this as a fallback for
   // retries and older call paths.
-  if (!_pendingPush.has(request.id)) markPending(request)
+  if (!pendingPushes.has(request.id)) markPending(request)
   const ATTEMPTS = 3
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    if (generation !== cacheGeneration) return false
     try {
       const res = await fetch("/api/requests", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ request, audit }),
       })
-      if (res.status === 410) {
-        // A server-side deletion marker is authoritative, even if this tab
-        // still has an older edit queued in localStorage.
-        _pendingPush.delete(request.id)
-        savePending()
-        writeAll(readAll().filter((item) => item.id !== request.id))
+      if (generation !== cacheGeneration) return false
+      if (res.status >= 400 && res.status < 500) {
+        if (pendingPushes.get(request.id) === request) {
+          pendingPushes.delete(request.id)
+          writeAll(readAll().filter(item => item.id !== request.id))
+          void syncFromServer()
+        }
         return false
       }
       if (!res.ok) {
@@ -304,15 +231,15 @@ export async function pushToServer(
         return false
       }
       const json = await res.json()
+      if (generation !== cacheGeneration) return false
       const saved = json?.request as EngineRequest | undefined
-      const isLatestPush = _pendingPush.get(request.id) === request
+      const isLatestPush = pendingPushes.get(request.id) === request
       if (isLatestPush) {
-        _pendingPush.delete(request.id)
-        savePending()
+        pendingPushes.delete(request.id)
       }
       if (!saved) {
         // Push succeeded but no body — notify listeners now that pending is clear
-        if (_pendingPush.size === 0) try { window.dispatchEvent(new Event("arp:storage")) } catch {}
+        if (pendingPushes.size === 0) try { window.dispatchEvent(new Event("arp:storage")) } catch {}
         return true
       }
 
@@ -328,7 +255,7 @@ export async function pushToServer(
       }
 
       // Notify listeners now that the push is complete and server has latest data
-      if (_pendingPush.size === 0) {
+      if (pendingPushes.size === 0) {
         try { window.dispatchEvent(new Event("arp:storage")) } catch {}
       }
       return true
@@ -336,7 +263,7 @@ export async function pushToServer(
       if (attempt < ATTEMPTS - 1) await new Promise(r => setTimeout(r, (attempt + 1) * 2000))
     }
   }
-  // Push failed after all retries — leave in _pendingPush so syncFromServer preserves it.
+  // Push failed after all retries — leave in pendingPushes so syncFromServer preserves it.
   return false
 }
 
@@ -344,9 +271,11 @@ async function createOnServer<T extends Record<string, unknown>>(
   request: EngineRequest<T>
 ): Promise<EngineRequest<T>> {
   const ATTEMPTS = 3
+  const generation = cacheGeneration
   let lastError: Error | null = null
 
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    if (generation !== cacheGeneration) throw new Error("Your portal session changed. Please try again.")
     try {
       const res = await fetch("/api/requests", {
         method: "POST",
@@ -359,6 +288,7 @@ async function createOnServer<T extends Record<string, unknown>>(
       }
 
       const json = await res.json()
+      if (generation !== cacheGeneration) throw new Error("Your portal session changed. Please try again.")
       const saved = json?.request as EngineRequest<T> | undefined
       if (!saved?.id) throw new Error("Server did not return the created request")
       return saved
@@ -374,51 +304,39 @@ async function createOnServer<T extends Record<string, unknown>>(
 }
 
 /**
- * Evict any stored comments for a request ID. Called when a brand-new
- * request is created, because request IDs reset to *-0001 after a clear
- * and would otherwise inherit ghost comments from the previous request
- * that owned the same ID.
- */
-function clearCommentsForId(requestId: string): void {
-  if (typeof window === "undefined") return
-  fetch(`/api/requests/comments?requestId=${encodeURIComponent(requestId)}`, {
-    method: "DELETE",
-  }).catch(() => {
-    // Best-effort.
-  })
-}
-
-/**
  * Fetch all requests from the server and overwrite the local cache.
  * Resolves after the cache is populated. Safe to call repeatedly.
  */
 export async function syncFromServer(): Promise<void> {
   if (typeof window === "undefined") return
+  const generation = cacheGeneration
   try {
-    loadPending()
     const res = await fetch("/api/requests", { cache: "no-store" })
+    if (generation !== cacheGeneration) return
+    if (res.status === 401 || res.status === 403) {
+      clearRequestCache()
+      return
+    }
     if (!res.ok) return
     const json = await res.json()
+    if (generation !== cacheGeneration) return
     const remote = Array.isArray(json?.data) ? (json.data as EngineRequest[]) : []
 
     // Merge strategy: server is authoritative for everything it knows about,
     // EXCEPT records that are still pending a push — those may be newer than
     // what the server has (e.g. an assignment just made, push not yet complete).
     // For pending records: use the local (newer) version instead of the server version.
-    const local = readAll()
     const merged = remote.map((serverRecord) => {
-      const pending = _pendingPush.get(serverRecord.id)
+      const pending = pendingPushes.get(serverRecord.id)
       // If local has a pending push for this id, prefer the local version
       // (it has the latest field changes like assignedToId/Name/Email).
       return pending ?? serverRecord
     })
-    // Also add any local-only records not yet on the server at all.
     const remoteIds = new Set(remote.map((r) => r.id))
-    const localOnly = local.filter((r) => !remoteIds.has(r.id) && _pendingPush.has(r.id))
-    merged.push(...localOnly)
-    // Polls often return the same data. Avoid rewriting localStorage and
-    // notifying every request-list subscriber when nothing changed.
-    if (JSON.stringify(merged) !== localStorage.getItem(STORAGE_KEY)) {
+    for (const id of pendingPushes.keys()) {
+      if (!remoteIds.has(id)) pendingPushes.delete(id)
+    }
+    if (JSON.stringify(merged) !== JSON.stringify(readAll())) {
       writeAll(merged)
     }
   } catch {
@@ -428,28 +346,28 @@ export async function syncFromServer(): Promise<void> {
 
 // â"€â"€â"€ Public API â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
 
-/**
- * submitRequest
- * Creates a new request in "pending_approval" status and persists it.
- * Returns the full saved request (including the generated ID).
- */
-export async function submitRequest<T extends Record<string, unknown>>(
+function newClientRequestId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function newRequest<T extends Record<string, unknown>>(
   module: RequestModule | string,
   payload: T,
-  meta: SubmitMeta
-): Promise<EngineRequest<T>> {
+  meta: SubmitMeta,
+  status: "new" | "draft",
+  clientRequestId = newClientRequestId(),
+): EngineRequest<T> {
   const now = new Date().toISOString()
   const company = getRequestCompany(module, meta.requesterEmail)
-  const clientRequestId = typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${now}-${Math.random().toString(36).slice(2)}`
 
-  const request: EngineRequest<T> = {
+  return {
     id: `PENDING-${clientRequestId}`,
     clientRequestId,
     module,
     title:          meta.title,
-    status:         "new",
+    status,
     requesterId:    meta.requesterId    ?? "USR-UNKNOWN",
     requesterName:  meta.requesterName  ?? "Unknown User",
     requesterEmail: meta.requesterEmail ?? "",
@@ -457,10 +375,10 @@ export async function submitRequest<T extends Record<string, unknown>>(
     payload,
     statusHistory: [
       {
-        status:    "new",
+        status,
         changedBy: meta.requesterId ?? "USR-CURRENT",
         changedAt: now,
-        comment:   "Submitted",
+        comment:   status === "new" ? "Submitted" : undefined,
       },
     ],
     commentHistory: [],
@@ -468,14 +386,10 @@ export async function submitRequest<T extends Record<string, unknown>>(
     createdAt: now,
     updatedAt: now,
   }
+}
 
-  const saved = await createOnServer(request)
-  // Mark as pending BEFORE writeAll so if localStorage quota is exceeded
-  // and attachments are stripped, the next retryPendingPushes will restore them.
-  markPending(saved)
-  const local = readAll().filter((existing) => existing.id !== saved.id)
-  writeAll([...local, saved])
-  clearCommentsForId(saved.id)
+function announceSubmission(saved: EngineRequest): void {
+  cacheAuthorizedRequest(saved)
   if (typeof window !== "undefined") {
     const notice = { requestId: saved.id, title: saved.title }
     try {
@@ -483,6 +397,82 @@ export async function submitRequest<T extends Record<string, unknown>>(
     } catch {}
     window.dispatchEvent(new CustomEvent("company-portal:request-submitted", { detail: notice }))
   }
+}
+
+export async function submitRequest<T extends Record<string, unknown>>(
+  module: RequestModule | string,
+  payload: T,
+  meta: SubmitMeta,
+): Promise<EngineRequest<T>> {
+  const saved = await createOnServer(newRequest(module, payload, meta, "new"))
+  announceSubmission(saved)
+  return saved
+}
+
+export interface DocumentSubmissionAttempt {
+  clientRequestId?: string
+  prepared?: EngineRequest
+  inFlight?: Promise<EngineRequest>
+}
+
+export function submitRequestWithDocuments(
+  module: RequestModule,
+  meta: SubmitMeta,
+  attempt: DocumentSubmissionAttempt,
+  upload: (requestId: string) => Promise<Record<string, unknown>>,
+  draftPayload: Record<string, unknown> = {},
+): Promise<EngineRequest> {
+  attempt.inFlight ??= saveRequestWithDocuments(module, meta, attempt, upload, draftPayload).finally(() => {
+    attempt.inFlight = undefined
+  })
+  return attempt.inFlight
+}
+
+async function saveRequestWithDocuments(
+  module: RequestModule,
+  meta: SubmitMeta,
+  attempt: DocumentSubmissionAttempt,
+  upload: (requestId: string) => Promise<Record<string, unknown>>,
+  draftPayload: Record<string, unknown>,
+): Promise<EngineRequest> {
+  const generation = cacheGeneration
+  const clientRequestId = attempt.clientRequestId ??= newClientRequestId()
+  const draft = await createOnServer(newRequest(module, draftPayload, meta, "draft", clientRequestId))
+  // The original submission can succeed even if its response was lost.
+  if (draft.status !== "draft") {
+    announceSubmission(draft)
+    return draft
+  }
+
+  if (attempt.prepared?.id !== draft.id) {
+    try {
+      attempt.prepared = { ...draft, payload: await upload(draft.id), status: "new" }
+    } catch (error) {
+      // A retry with different files gets its own draft so no partial uploads
+      // from this attempt become visible on the submitted request.
+      attempt.clientRequestId = undefined
+      throw error
+    }
+  }
+
+  if (generation !== cacheGeneration) throw new Error("Your portal session changed. Please try again.")
+  const response = await fetch("/api/requests", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ request: attempt.prepared }),
+  })
+  const body = await response.json().catch(() => null)
+  if (generation !== cacheGeneration) throw new Error("Your portal session changed. Please try again.")
+  if (!response.ok || !body?.request) {
+    if (response.status >= 400 && response.status < 500) {
+      attempt.clientRequestId = undefined
+      attempt.prepared = undefined
+    }
+    throw new Error(body?.error ?? "Could not submit the request. Please try again.")
+  }
+
+  const saved = body.request as EngineRequest
+  announceSubmission(saved)
   return saved
 }
 
@@ -570,7 +560,6 @@ export function saveDraft<T extends Record<string, unknown>>(
   markPending(request)
   writeAll([...readAll(), request])
   pushToServer(request)
-  clearCommentsForId(id)
   return request
 }
 
@@ -636,23 +625,6 @@ export async function updateStatus(
   }).catch(() => {
     // Email simulation is best-effort in local dev.
   })
-
-  // When a Travel request enters "in_progress", ensure ap@si-ware.com is on the CC list.
-  if (
-    updated.module === "travel" &&
-    status === "in_progress" &&
-    previousStatus !== "in_progress"
-  ) {
-    const currentAdminCc = Array.isArray(updated.adminCc) ? updated.adminCc : []
-    const normalized = currentAdminCc.map((e) => e.toLowerCase().trim())
-    if (!normalized.includes(AUTO_CC_EMAIL.toLowerCase())) {
-      const withAutoCC = { ...updated, adminCc: [...currentAdminCc, AUTO_CC_EMAIL] }
-      requests[requests.findIndex((r) => r.id === id)] = withAutoCC
-      markPending(withAutoCC)
-      writeAll(requests)
-      void pushToServer(withAutoCC)
-    }
-  }
 
   // Travel: when a request moves to "in_progress" and had "I need an HR
   // Letter" checked, auto-create the linked HR Travel Letter request. Mirrors
@@ -898,7 +870,7 @@ export function isUserInCc(request: EngineRequest, userEmail: string): boolean {
 
 /** Wipes the entire store â€" useful for testing / dev reset. */
 export function clearStore(): void {
-  if (typeof window !== "undefined") localStorage.removeItem(STORAGE_KEY)
+  clearRequestCache()
 }
 
 /**
@@ -913,8 +885,7 @@ export function deleteRequestPermanently(id: string): boolean {
   const req = requests.find((r) => r.id === id)
   const next = requests.filter((r) => r.id !== id)
   const changed = next.length !== requests.length
-  _pendingPush.delete(id)
-  savePending()
+  pendingPushes.delete(id)
   if (changed) {
     writeAll(next)
     if (req) {
@@ -936,7 +907,6 @@ export function deleteRequestPermanently(id: string): boolean {
   void fetch(`/api/requests?id=${encodeURIComponent(id)}`, { method: "DELETE" })
     .then(async (response) => {
       if (!response.ok) throw new Error(`Server rejected deletion (${response.status})`)
-      void fetch(`/api/requests/comments?requestId=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {})
     })
     .catch(async (error) => {
       await syncFromServer()
@@ -970,7 +940,8 @@ export function initializeMockData(): void {
   const storedVersion = localStorage.getItem(MOCK_VERSION_KEY)
   if (storedVersion === PROD_VERSION) return
   // Wipe all previous mock data on first production boot
-  localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem("arp_requests")
+  localStorage.removeItem("arp_pending_push")
   localStorage.setItem(MOCK_VERSION_KEY, PROD_VERSION)
 }
 

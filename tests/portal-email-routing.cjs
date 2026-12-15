@@ -13,6 +13,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "portal-mail-"))
 process.chdir(dir)
 fs.mkdirSync("data")
 const write = (name, value) => fs.writeFileSync(path.join("data", name + ".json"), JSON.stringify(value))
+const requestAuthPath = path.join(dir, "request-route-session.cjs")
+fs.writeFileSync(requestAuthPath, "exports.auth = async () => exports.session")
 const messages = []
 const transport = nodemailer.createTransport
 let smtpReply = message => ({ accepted: [...message.to, ...(message.cc ?? [])], rejected: [] })
@@ -32,6 +34,10 @@ const owner = "requester@example.test", manager = "manager@example.test", copy =
 const financeSender = "finance.sender@example.test"
 const roles = { admin: "Administration Team", hr: "People Team - Si-Ware Systems", finance: "Finance Team" }
 write("users", Object.entries(staff).map(([id, email]) => ({ id, email, name: id, role: roles[id], active: true })))
+write("company-data", {
+  managers: [{ name: "Fixture Manager", email: manager }, { name: "Fixture Requester", email: owner }],
+  authorized_managers: [{ name: "Fixture Authorized Manager", email: manager }],
+})
 write("email-config", { accounts: Object.fromEntries(Object.entries({ admin: help, hr, finance: financeSender })
   .map(([fn, smtp_user]) => [fn, { method: "gmail_app_password", values: { smtp_user, smtp_password: "fixture" } }])) })
 write("platform-settings", { feedbackSurveyEnabled: true })
@@ -100,6 +106,81 @@ test("only the selected manager receives actionable Travel approval links", asyn
   }
 })
 
+test("manager decisions use the correct company roster and reject the requester's mailbox", () => {
+  const { resolveRequestManagerEmail } = load("@/lib/requestManager")
+  const from = (module, payload) => resolveRequestManagerEmail({ ...request(module), payload })
+  assert.equal(from("purchase", { directManager: "Fixture Manager", directManagerEmail: copy }), manager)
+  assert.equal(from("shipping", { approvers: { directManager: { name: "Fixture Manager", email: copy } } }), manager)
+  assert.equal(from("finance_travel_reimbursement", { authorizedManager: "Fixture Authorized Manager", directManagerEmail: owner }), manager)
+  assert.equal(from("finance_travel_reimbursement", { authorizedManager: "Fixture Manager" }), undefined)
+  assert.equal(from("finance_reimbursement", { directManager: "Fixture Requester" }), undefined)
+  assert.equal(from("finance_invoice_payment", { poOrContract: "po", approverEmail: copy }), copy)
+  assert.equal(from("finance_invoice_payment", { poOrContract: "po", approverEmail: owner }), undefined)
+})
+
+test("legacy HR Travel Letter conversion is canonical and idempotent", async t => {
+  const authPath = requestAuthPath
+  require(authPath).session = { user: { id: "requester", email: owner, role: "Full Access", permissions: ["*"] } }
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const { POST } = routes("@/app/api/requests/route")
+  const { requestStore } = routes("@/lib/requestStore")
+  const source = requestStore.create({ ...request("travel", true), status: "in_progress" })
+  const legacy = {
+    id: "HRLTR-1770000000000-fixture", module: "hr_travel_letter", status: "completed",
+    title: "Legacy HR Letter", payload: { linkedTravelRequestId: source.id, letterApprovedBy: "Old data" },
+    statusHistory: [{ status: "completed", changedBy: "Legacy browser", changedAt: "2026-02-02T00:00:00Z" }],
+  }
+  const post = () => POST(new Request("https://example.test/api/requests", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request: legacy }),
+  }))
+  const settings = JSON.parse(fs.readFileSync("data/platform-settings.json", "utf8"))
+  t.after(() => write("platform-settings", settings))
+  const notificationsFile = path.join("data", "notifications.json")
+  const previousNotifications = fs.existsSync(notificationsFile)
+    ? JSON.parse(fs.readFileSync(notificationsFile, "utf8")) : []
+  t.after(() => write("notifications", previousNotifications))
+  assert.equal((await post()).status, 409)
+  assert.equal(requestStore.get(source.id).payload.linkedHrLetterRequestId, undefined)
+  write("platform-settings", { ...settings, supportFunctionAvailability: { people: { enabled: true } } })
+  const response = await post()
+  assert.equal(response.status, 200)
+  const { request: letter } = await response.json()
+  assert.match(letter.id, /^HR-LTR-/)
+  assert.equal(letter.status, "new")
+  assert.equal(letter.statusHistory[0].changedBy, "System")
+  assert.equal(letter.payload.letterApprovedBy, null)
+  assert.equal(requestStore.get(source.id).payload.linkedHrLetterRequestId, letter.id)
+  assert.equal((await (await post()).json()).request.id, letter.id)
+  requestStore.remove(letter.id)
+  requestStore.remove(source.id)
+})
+
+test("Finance and Administration cannot enter processing without a recorded manager approval", async () => {
+  const authPath = requestAuthPath
+  require(authPath).session = { user: { id: "operator", email: staff.admin, role: "Full Access", permissions: ["*"] } }
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const { POST } = routes("@/app/api/requests/route")
+  const { requestStore } = routes("@/lib/requestStore")
+  const post = request => POST(new Request("https://example.test/api/requests", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request }),
+  }))
+  const cases = [["finance_travel_reimbursement", "completed"], ["shipping", "in_customs"], ["purchase", "delivered"]]
+  for (const [module, status] of cases) {
+    const waiting = requestStore.create({ ...request(module), status: "awaiting_approval", statusHistory: [] })
+    assert.equal((await post({ ...waiting, status })).status, 409)
+    assert.equal(requestStore.get(waiting.id).status, "awaiting_approval")
+    const approved = requestStore.create({
+      ...request(module), status: "in_progress",
+      statusHistory: [{ status: "in_progress", changedBy: manager, changedAt: "2026-01-01T00:00:00Z",
+        comment: module === "finance_travel_reimbursement" ? "Approved by Authorized Manager" : "Approved by Direct Manager" }],
+    })
+    assert.equal((await post({ ...approved, status })).status, 200)
+    assert.equal(requestStore.get(approved.id).status, status)
+    requestStore.remove(waiting.id)
+    requestStore.remove(approved.id)
+  }
+})
+
 test("renewal manager, HR follow-up, escalation and personal test audiences stay distinct", async () => {
   const configured = [hr, ap, financeSender, help, staff.admin, staff.finance]
   const employee = { email: owner }
@@ -159,7 +240,7 @@ test("all renewal sends and bells exclude the employee even with overlapping HR,
   audience(messages.at(-1), [manager], [hr])
   assert.equal(await runContractRenewalNotifications(), 0)
   const third = readRenewalStore().notifications.find(n => n.id === "old-delivery")
-  saveNotification({ ...third, sentAt: "2026-12-07T08:00:00Z" })
+  saveNotification({ ...third, sentAt: "2026-12-01T08:00:00Z", decisionDeadline: "2026-12-04" })
   await runRenewalHrFollowups()
   for (const decision of ["renew", "not_renew"]) {
     const decided = { ...cycle, id: decision, decision }
@@ -172,12 +253,90 @@ test("all renewal sends and bells exclude the employee even with overlapping HR,
   for (const id of ["hr", "employee-full-access"]) assert.deepEqual(serverNotificationStore.getForUser(id), [])
 })
 
+test("a changed manager gets a replacement final notice and a fresh Cairo decision deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-09T08:00:00Z") })
+  const { replaceEmployees, saveCycle, saveNotification, readRenewalStore, recordRenewalDecision } = load("@/lib/contractRenewalStore")
+  const { runContractRenewalNotifications } = load("@/lib/contractRenewalService")
+  const { finalRenewalNoticesForManager, isRenewalDecisionClosed } = load("@/lib/contractRenewals")
+  const initial = readRenewalStore()
+  t.after(() => write("contract-renewals", initial))
+  const env = { NOTIFICATIONS_DRY_RUN: "false", NOTIFICATIONS_REDIRECT_TO: "", AUTH_SECRET: "synthetic-portal-test-key-for-mocked-email" }
+  for (const [name, value] of Object.entries(env)) {
+    const original = process.env[name]
+    t.after(() => { if (original === undefined) delete process.env[name]; else process.env[name] = original })
+    process.env[name] = value
+  }
+  const replacement = "new.manager@example.test", alias = "manager.alias@example.test"
+  const employee = { email: owner, fullName: "Employee", managerEmail: alias, startDate: "2025-12-09", isActive: true, renewalRequired: true }
+  const newManager = { email: replacement, aliases: [alias], fullName: "Replacement", isActive: true, renewalRequired: false }
+  const cycle = { id: "reassigned-renewal", employeeEmail: owner, baseDate: employee.startDate, contractEnd: "2026-12-08", notice1: "2026-09-09", notice2: "2026-09-16", notice3: "2026-09-19", status: "overdue" }
+  replaceEmployees([employee, newManager], {})
+  saveCycle(cycle)
+  saveNotification({ id: "previous-manager-notice", cycleId: cycle.id, stage: "notice_3", channel: "email", status: "sent", to: manager, cc: [], sentAt: "2026-12-06T08:00:00Z", decisionDeadline: "2026-12-09" })
+
+  assert.equal(await runContractRenewalNotifications(undefined, cycle.id), 1)
+  const { employees, notifications } = readRenewalStore()
+  const current = finalRenewalNoticesForManager(cycle.id, notifications, replacement, employees)
+  assert.equal(notifications.filter(n => n.cycleId === cycle.id && n.stage === "notice_3").length, 2)
+  assert.equal(current[0].managerEmail, replacement)
+  assert.equal(current[0].decisionDeadline, "2026-12-12")
+  assert.ok(messages.some(message => message.to.includes(replacement) && message.subject.includes("Third Notification")))
+  assert.equal(isRenewalDecisionClosed(cycle, current, "2026-12-12"), false)
+  assert.equal(isRenewalDecisionClosed(cycle, current, "2026-12-13"), true)
+  replaceEmployees([{ ...employee, managerEmail: replacement }, newManager], {})
+  assert.equal(await runContractRenewalNotifications(undefined, cycle.id), 0)
+  assert.equal(recordRenewalDecision(cycle.id, "renew", manager, undefined, "manager"), null)
+  assert.equal(recordRenewalDecision(cycle.id, "renew", replacement, undefined, "manager").decision, "renew")
+})
+
+test("request and comment attachment routes apply the safe preview policy", async () => {
+  const authPath = path.join(dir, "attachment-preview-session.cjs")
+  fs.writeFileSync(authPath, "exports.auth = async () => ({ user: { role: 'Full Access', email: 'staff@example.test' } })")
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const { requestStore } = routes("@/lib/requestStore")
+  const { commentsStore } = routes("@/lib/commentsStore")
+  const { POST: upload } = routes("@/app/api/requests/[id]/attachments/upload/route")
+  const { GET: preview } = routes("@/app/api/requests/[id]/attachments/[index]/route")
+  const { GET: openComment } = routes("@/app/api/requests/[id]/comments/attachments/[attachmentId]/open/route")
+  const source = request("general")
+  const data = "data:text/html;base64," + Buffer.from("Attachment fixture").toString("base64")
+  const saved = requestStore.create({ ...source, payload: { attachments: [{ id: "legacy-preview", name: "legacy.html", url: data }] } })
+  const comment = commentsStore.addComment(saved.id, {
+    id: "preview-comment", content: "Fixture", authorId: "fixture", createdAt: new Date().toISOString(),
+    attachments: [{ id: "comment-preview", name: "comment.html", url: data, sizeBytes: 18 }],
+  })
+  assert.equal(comment.id, "preview-comment")
+  const uploadFile = async (name, type) => {
+    const form = new FormData()
+    form.set("file", new File(["Attachment fixture"], name, { type }))
+    const response = await upload(new Request("https://example.test", { method: "POST", body: form }), { params: Promise.resolve({ id: saved.id }) })
+    assert.equal(response.status, 200)
+    return (await response.json()).id
+  }
+  const modern = await uploadFile("upload.svg", "image/svg+xml")
+  const safe = await uploadFile("readme.txt", "text/plain")
+  const requestPreview = index => preview(new Request("https://example.test"), { params: Promise.resolve({ id: saved.id, index }) })
+  const blockedPreviews = await Promise.all([
+    requestPreview(modern), requestPreview("legacy-preview"), openComment(new Request("https://example.test"), {
+      params: Promise.resolve({ id: saved.id, attachmentId: "comment-preview" }),
+    }),
+  ])
+  for (const response of blockedPreviews) {
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("Content-Type"), "application/octet-stream")
+    assert.match(response.headers.get("Content-Disposition"), /^attachment;/)
+  }
+  const safePreview = await requestPreview(safe)
+  assert.equal(safePreview.headers.get("Content-Type"), "text/plain")
+  assert.match(safePreview.headers.get("Content-Disposition"), /^inline;/)
+})
+
 test("audit cleanup removes only visible test email logs and preserves operational records", async t => {
   const authPath = path.join(dir, "manual-renewal-session.cjs")
   fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
   const auth = require(authPath)
   const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
-  const { POST } = routes("@/app/api/contract-renewals/route")
+  const { GET, POST } = routes("@/app/api/contract-renewals/route")
   const { readRenewalStore } = routes("@/lib/contractRenewalStore")
   const clear = () => POST(new Request("https://example.test/api/contract-renewals", {
     method: "POST", body: JSON.stringify({ action: "clear_test_email_logs" }),
@@ -195,7 +354,13 @@ test("audit cleanup removes only visible test email logs and preserves operation
   auth.session = { user: { role: "Employee" } }
   assert.equal((await clear()).status, 403)
   assert.deepEqual(readRenewalStore(), seeded)
-  auth.session = { user: { role: roles.hr, email: staff.hr } }
+  auth.session = { user: { role: roles.hr, email: staff.hr, permissions: ["update_status"] } }
+  assert.equal((await GET()).status, 403)
+  assert.equal((await clear()).status, 403)
+  auth.session.user.permissions = ["page:hr-contract-renewals"]
+  assert.equal((await GET()).status, 200)
+  assert.equal((await clear()).status, 403)
+  auth.session.user.permissions.push("update_status")
   assert.deepEqual(await (await clear()).json(), { deleted: 2 })
   assert.deepEqual(readRenewalStore().notifications, [...retained, privateTest])
   auth.session = { user: { role: "Full Access", email: "marwan.elafifi@si-ware.com" } }
@@ -238,7 +403,8 @@ test("manual renewal employees survive sync, send only to the tester, and can be
   assert.equal(await service.runContractRenewalNotifications("2026-12-09", cycle.id), 0)
   await service.runRenewalHrFollowups("2026-12-09", cycle.id)
   assert.equal(messages.length, before)
-  assert.equal((await post("test_delivery", { cycleId: cycle.id })).status, 200)
+  const delivery = await post("test_delivery", { cycleId: cycle.id })
+  assert.equal(delivery.status, 200, await delivery.text())
   assert.equal(messages.length, before + 3)
   for (const email of messages.slice(before)) audience(email, [tester], [])
   const test = store.readRenewalStore().tests.find(t => t.cycleId === cycle.id)
@@ -246,7 +412,7 @@ test("manual renewal employees survive sync, send only to the tester, and can be
   assert.equal(await service.notifyRenewalOutcome(test.id, fields.employee.fullName, tester, true), "sent")
   audience(messages.at(-1), [tester], [])
   assert.equal(store.completeRenewalTest(test.id, "2027-01-01", tester).newRenewalDate, "2027-01-01")
-  auth.session = { user: { id: "hr", role: roles.hr, email: staff.hr } }
+  auth.session = { user: { id: "hr", role: roles.hr, email: staff.hr, permissions: ["page:hr-contract-renewals", "update_status"] } }
   assert.ok((await (await api.GET()).json()).tests.some(t => t.id === test.id))
   assert.equal((await post("test_delivery", { cycleId: cycle.id })).status, 403)
   assert.equal((await post("delete_manual_decision", { cycleId: cycle.id, decisionId: "stale" })).status, 400)
@@ -339,9 +505,9 @@ test("People Team settings and open-request reminders use an independent policy,
   t.after(() => { write("email-config", config); write("platform-settings", settings) })
   write("roles", [{ id: "people", name: roles.hr, permissions: ["read"] }])
   const authPath = path.join(dir, "sla-settings-session.cjs")
-  fs.writeFileSync(authPath, "exports.getToken = async () => exports.token")
+  fs.writeFileSync(authPath, "exports.auth = async () => ({ user: exports.token })")
   const auth = require(authPath)
-  const api = require("jiti")(__filename, { alias: { "@auth/core/jwt": authPath, "@": src }, cache: false })("@/app/api/admin/settings/route")
+  const api = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })("@/app/api/admin/settings/route")
   const save = body => api.POST({ nextUrl: new URL("https://example.test"), json: async () => body })
   const saved = async () => (await (await api.GET()).json()).settings
   assert.equal((await saved()).peopleSlaWorkingDays, "4")
@@ -482,8 +648,7 @@ test("Finance approval emails and signed decisions follow each form's approval r
 })
 
 test("saved request events dispatch once with a server actor and only their own attachments", async () => {
-  const authPath = path.join(dir, "request-events-session.cjs")
-  fs.writeFileSync(authPath, "exports.auth = async () => exports.session")
+  const authPath = requestAuthPath
   const auth = require(authPath)
   const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
   const save = body => routes("@/app/api/requests/route").POST(new Request("https://example.test/api/requests", {
@@ -500,6 +665,7 @@ test("saved request events dispatch once with a server actor and only their own 
   assert.equal(response.status, 200)
   const { request: created } = await response.json()
   assert.equal(messages.length, start + 1)
+  assert.equal(created.requesterName, "Saved actor requester")
   assert.match(messages.at(-1).html, /Saved actor requester/)
   await save({ operation: "create", request: initial })
   assert.equal(messages.length, start + 1)
@@ -536,7 +702,7 @@ test("saved request events dispatch once with a server actor and only their own 
 })
 
 test("completing a linked HR letter records one ready comment and routes it through Travel", async () => {
-  const authPath = path.join(dir, "request-events-session.cjs")
+  const authPath = requestAuthPath
   require(authPath).session = { user: { id: "hr", email: staff.hr, name: "HR operator", role: roles.hr, permissions: ["read", "update_status"] } }
   const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
   const { requestStore } = routes("@/lib/requestStore")
@@ -547,6 +713,7 @@ test("completing a linked HR letter records one ready comment and routes it thro
   const parent = create("travel", true)
   const letter = create("hr_travel_letter")
   requestStore.upsert({ ...parent, payload: { ...parent.payload, linkedHrLetterRequestId: letter.id } })
+  requestStore.upsert({ ...letter, payload: { ...letter.payload, linkedTravelRequestId: parent.id } })
   const completed = { ...letter, status: "completed", updatedAt: "2032-01-01T10:00:00Z",
     payload: { ...letter.payload, linkedTravelRequestId: parent.id } }
   const save = () => routes("@/app/api/requests/route").POST(new Request("https://example.test/api/requests", {

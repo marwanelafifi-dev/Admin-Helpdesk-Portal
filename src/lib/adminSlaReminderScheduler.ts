@@ -1,5 +1,6 @@
 import { addWorkingDays, cairoDate, dateKey, isWorkingDay } from "./requestSlaCalendar"
 import { canAccessAdministrationSlaReminders, MODULE_REGISTRY, requiresManagerApproval } from "@/lib/functionRegistry"
+import { managerApprovalDate } from "@/lib/approvalRules"
 import { addAdminSlaReminder, markAdminSlaReminder, readAdminSlaReminders } from "@/lib/adminSlaReminderStore"
 import { sendAdminSlaReminderEmail } from "@/lib/emailService"
 import { requestStore } from "@/lib/requestStore"
@@ -15,16 +16,8 @@ const TERMINAL = new Set(["completed", "cancelled", "delivered", "rejected"])
 let started = false
 const sending = new Set<string>()
 
-function approvalReceivedAt(request: EngineRequest): string | null {
-  const history = [...(request.statusHistory ?? [])].sort((a, b) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
-  const entry = history.find((item, index) => String(item.status) === "in_progress" && (
-    history.slice(0, index).some((previous) => previous.status === "awaiting_approval") || item.comment?.toLowerCase().includes("approved")
-  ))
-  return entry?.changedAt ?? null
-}
-
 function resolveStart(request: EngineRequest): { at: string; basis: "submission" | "approval" } | null {
-  const approvedAt = approvalReceivedAt(request)
+  const approvedAt = managerApprovalDate(request)
   if (approvedAt) return { at: approvedAt, basis: "approval" }
   if (requiresManagerApproval(request) || request.status === "awaiting_approval") return null
   return { at: request.createdAt, basis: "submission" }

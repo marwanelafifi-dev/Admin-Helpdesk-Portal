@@ -3,6 +3,8 @@ import { feedbackStore, type StoredFeedbackSurvey } from "@/lib/feedbackStore"
 import { auth } from "@/auth"
 import { functionForModule, FUNCTION_IDS, roleToFunctionId, type FunctionId } from "@/lib/functionRegistry"
 import { requestStore } from "@/lib/requestStore"
+import { authorizeDatabaseMaintenance } from "@/lib/databasePurge"
+import { logServerAudit } from "@/lib/serverAuditLog"
 
 export const runtime = "nodejs"
 
@@ -20,7 +22,7 @@ function belongsToFunction(response: StoredFeedbackSurvey, functionId: FunctionI
   const coveredRequestIds = response.coveredRequestIds ?? []
   return coveredRequestIds.length > 0 && coveredRequestIds.every((requestId) => {
     const request = requestStore.get(requestId)
-    return Boolean(request) && functionForModule(request.module) === functionId
+    return request !== undefined && functionForModule(request.module) === functionId
   })
 }
 
@@ -80,19 +82,18 @@ export async function DELETE(req: NextRequest) {
   if (!session?.user) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 })
   }
-  const permissions = (session.user.permissions as string[] | undefined) ?? []
-  const isAdmin = session.user.role === "Full Access" || permissions.includes("*") || permissions.includes("manage_users")
-  if (!isAdmin) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
-
   const requestedFunction = req.nextUrl.searchParams.get("function")
-  if (requestedFunction) {
-    if (!(["admin", "hr", "finance"] as const).includes(requestedFunction as FunctionId)) {
-      return NextResponse.json({ error: "Invalid function" }, { status: 400 })
-    }
-    const cleared = feedbackStore.clearByFunction(requestedFunction as FunctionId)
-    return NextResponse.json({ cleared: true, function: requestedFunction, ...cleared })
+  if (requestedFunction !== null && !FUNCTION_IDS.includes(requestedFunction as FunctionId)) {
+    return NextResponse.json({ error: "Invalid function" }, { status: 400 })
   }
+  const denied = authorizeDatabaseMaintenance(req, session.user, requestedFunction ?? "feedback")
+  if (denied) return denied
 
-  feedbackStore.clearAll()
-  return NextResponse.json({ cleared: true })
+  const cleared = requestedFunction ? feedbackStore.clearByFunction(requestedFunction as FunctionId) : (feedbackStore.clearAll(), {})
+  logServerAudit({
+    actor: session.user.name ?? session.user.email ?? "Portal user", actorEmail: session.user.email ?? "",
+    action: "database_clear", targetId: requestedFunction ?? "feedback", targetTitle: "Purge feedback",
+    details: "Cleared feedback responses.", category: "database", outcome: "success",
+  })
+  return NextResponse.json({ cleared: true, function: requestedFunction, ...cleared })
 }

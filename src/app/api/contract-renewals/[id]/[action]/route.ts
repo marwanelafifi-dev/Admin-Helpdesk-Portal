@@ -3,6 +3,7 @@ import { auth } from "@/auth"
 import { verifyApprovalToken } from "@/lib/approvalToken"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
 import { readRenewalStore, recordRenewalDecision, recordRenewalTestDecision } from "@/lib/contractRenewalStore"
+import { finalRenewalNoticesForManager, isRenewalDecisionClosed, resolveRenewalManager } from "@/lib/contractRenewals"
 import { notifyRenewalOutcome } from "@/lib/contractRenewalService"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import type { RenewalNotification } from "@/lib/contractRenewals"
@@ -75,7 +76,7 @@ async function handle(request: Request, context: Context) {
     return NextResponse.redirect(login, 303)
   }
   const preview = id.startsWith("preview-")
-  if (actor !== verified.managerEmail || (preview && !canReceiveRenewalTest(actor))) {
+  if (preview && (actor !== verified.managerEmail || !canReceiveRenewalTest(actor))) {
     return page("Manager sign-in required", "Reopen the original email link and sign in with the account it was issued to.", 403)
   }
   // Read the submission before checking current ownership and committing the decision.
@@ -99,7 +100,11 @@ async function handle(request: Request, context: Context) {
     const store = readRenewalStore()
     const cycle = store.cycles.find(c => c.id === id)
     const employee = store.employees.find(e => e.email === cycle?.employeeEmail)
-    if (!cycle || !employee?.isActive || !employee.renewalRequired || employee.managerEmail?.trim().toLowerCase() !== actor) {
+    const managerEmail = resolveRenewalManager(employee?.managerEmail, store.employees)
+    if (resolveRenewalManager(verified.managerEmail, store.employees) !== actor) {
+      return page("Manager sign-in required", "Reopen the original email link and sign in with the account it was issued to.", 403)
+    }
+    if (!cycle || !employee?.isActive || !employee.renewalRequired || managerEmail !== actor) {
       return page("Renewal unavailable", "This renewal is no longer assigned to your account.", 403)
     }
     if (cycle.decision) {
@@ -109,6 +114,9 @@ async function handle(request: Request, context: Context) {
     }
     if (cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) || ["closed_renewed", "closed_not_renewed", "pending_google_update", "missed_before_portal"].includes(cycle.status)) {
       return page("Renewal closed", "Contact the People Team about the current contract.", 409)
+    }
+    if (isRenewalDecisionClosed(cycle, finalRenewalNoticesForManager(id, store.notifications, managerEmail, store.employees))) {
+      return page("Decision deadline passed", "Contact the People Team about this renewal.", 409)
     }
     name = employee.fullName
   }
@@ -120,7 +128,9 @@ async function handle(request: Request, context: Context) {
   if (employeeTest && !recordRenewalTestDecision(id, approved ? "renew" : "not_renew", actor, reason)) {
     return page("Test unavailable", "Check the latest test status in Contract Renewals.", 409)
   }
-  if (!preview) recordRenewalDecision(id, approved ? "renew" : "not_renew", actor, reason || undefined)
+  if (!preview && !recordRenewalDecision(id, approved ? "renew" : "not_renew", actor, reason || undefined, "manager")) {
+    return page("Decision deadline passed", "Contact the People Team about this renewal.", 409)
+  }
   const delivery = await notifyRenewalOutcome(id, name, actor, approved, reason || undefined)
   return decisionReceipt(name, approved, reason, actor, delivery, preview ? employeeTest ? "personal" : "sample" : "live")
 }

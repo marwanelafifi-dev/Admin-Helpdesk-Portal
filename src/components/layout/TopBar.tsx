@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react"
 import Image from "next/image"
 import { signOut, useSession } from "next-auth/react"
+import { clearRequestCache } from "@/services/engineService"
+import { clearCompanyDataCache } from "@/lib/companyDataStore"
 import { useRouter } from "next/navigation"
 import { Bell, LogOut, Menu, Settings, Sun, Moon, User } from "lucide-react"
 import { useMobileNav } from "./MobileNavContext"
@@ -22,6 +24,12 @@ import { useAnnouncementNotifications } from "@/hooks/useAnnouncementNotificatio
 import { useNotificationSound } from "@/hooks/useNotificationSound"
 import { markNotificationAsRead } from "@/lib/notificationStore"
 import { fmtDateTime } from "@/lib/utils"
+
+function signOutFromPortal() {
+  clearRequestCache()
+  clearCompanyDataCache()
+  void signOut({ callbackUrl: "/login" })
+}
 
 function getInitials(name?: string | null, email?: string | null) {
   const label = name || email || "User"
@@ -232,7 +240,7 @@ export function TopBar() {
             <DropdownMenuSeparator />
             <DropdownMenuItem
               className="text-destructive focus:text-destructive"
-              onClick={() => signOut({ callbackUrl: "/login" })}
+              onClick={signOutFromPortal}
             >
               <LogOut className="h-4 w-4 mr-2" />
               Log out
@@ -246,7 +254,7 @@ export function TopBar() {
           size="icon"
           title="Log out"
           className="text-muted-foreground hover:text-destructive hover:bg-red-50"
-          onClick={() => signOut({ callbackUrl: "/login" })}
+          onClick={signOutFromPortal}
         >
           <LogOut className="h-5 w-5" />
         </Button>

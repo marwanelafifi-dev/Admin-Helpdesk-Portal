@@ -4,6 +4,8 @@ import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
 import { loadSettingsServer } from "@/lib/settingsServer"
+import { canCreateHrTravelLetter } from "@/lib/hrTravelLetterPolicy"
+import { hasPermission } from "@/lib/access"
 
 export const runtime = "nodejs"
 
@@ -27,12 +29,19 @@ export async function POST(
   }
 
   const { id } = await params
-  const request = requestStore.getAll().find((r) => r.id === id)
+  const request = requestStore.get(id)
   if (!request) {
     return NextResponse.json({ error: "Request not found" }, { status: 404 })
   }
 
   if (!canAccessRequest(session.user, id)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  const isRequester = Boolean(session.user.email && session.user.email.toLowerCase() === request.requesterEmail?.toLowerCase())
+  if (!isRequester && session.user.role !== "Full Access" && !hasPermission(session.user.permissions, "update_status")) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
+  if (!canCreateHrTravelLetter(request)) {
+    return NextResponse.json({ error: "The travel request must be in processing before creating its HR letter." }, { status: 409 })
+  }
 
   const peopleTeam = loadSettingsServer().supportFunctionAvailability.people
   if (!peopleTeam.enabled) {
@@ -40,7 +49,7 @@ export async function POST(
   }
 
   try {
-    await autoCreateHrLetterFromTravel(request)
+    await autoCreateHrLetterFromTravel(request.id)
   } catch (err) {
     console.error("Failed to create HR Letter:", err)
     return NextResponse.json({ error: "Failed to create HR Letter" }, { status: 500 })

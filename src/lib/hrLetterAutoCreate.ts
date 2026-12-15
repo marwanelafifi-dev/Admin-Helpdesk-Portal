@@ -5,21 +5,26 @@ import type { EngineRequest } from "@/services/engineService"
 
 /**
  * Auto-creates an HR Travel Letter request from an approved Travel request
- * that had "I need an HR Letter for this business trip" checked. Called from
- * both the manager email-approval route and the client-side updateStatus()
- * path (an admin can also move a Travel request to in_progress manually from
- * the status dropdown, not just via the email link).
+ * that had "I need an HR Letter for this business trip" checked.
  *
  * Idempotent: if the Travel request already has a linkedHrLetterRequestId,
  * this is a no-op — a Travel request can only spawn one HR Letter.
  */
-export async function autoCreateHrLetterFromTravel(request: EngineRequest): Promise<void> {
+export async function autoCreateHrLetterFromTravel(travelId: string, legacyLetterId?: string) {
   if (!loadSettingsServer().supportFunctionAvailability.people.enabled) return
-  if (request.module !== "travel") return
-  const payload = request.payload as any
-  if (!payload?.needsHrLetter) return
-  if (payload?.linkedHrLetterRequestId) return
+  const result = requestStore.createHrTravelLetter(travelId, buildHrTravelLetter, legacyLetterId)
+  if (result?.created) {
+    try {
+      await notifyRequestSubmission(result.letter)
+    } catch (error) {
+      console.error("Failed to notify People Team about the linked HR letter", result.letter.id, error)
+    }
+  }
+  return result
+}
 
+export function buildHrTravelLetter(request: EngineRequest): EngineRequest {
+  const payload = request.payload
   const now = new Date().toISOString()
 
   const hrLetterPayload = {
@@ -45,7 +50,7 @@ export async function autoCreateHrLetterFromTravel(request: EngineRequest): Prom
     attachments: [],
   }
 
-  const hrLetter: EngineRequest = {
+  return {
     // requestStore.create() issues the shared HR-LTR-YYYY-MM-#### sequence.
     // This placeholder is never persisted.
     id: "PENDING-HRLTR",
@@ -65,24 +70,5 @@ export async function autoCreateHrLetterFromTravel(request: EngineRequest): Prom
     adminCc: [],
     createdAt: now,
     updatedAt: now,
-  } as EngineRequest
-
-  const savedHrLetter = requestStore.create(hrLetter)
-
-  // Link the HR Letter back onto the Travel request so this only ever fires once.
-  const updatedTravel: EngineRequest = {
-    ...request,
-    payload: {
-      ...payload,
-      linkedHrLetterRequestId: savedHrLetter.id,
-    },
-    updatedAt: now,
-  }
-  requestStore.upsert(updatedTravel)
-
-  try {
-    await notifyRequestSubmission(savedHrLetter)
-  } catch (error) {
-    console.error("Failed to notify People Team about the linked HR letter", savedHrLetter.id, error)
   }
 }

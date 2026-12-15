@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
-import { getRequests, type EngineRequest } from "@/services/engineService"
+import { useAuthorizedRequestEdit } from "@/hooks/useAuthorizedRequestEdit"
+import { RequestEditNotice } from "@/components/request/RequestEditNotice"
 import { EventForm } from "@/modules/event/EventForm"
 import { FirstRequestGuide } from "@/components/help/FirstRequestGuide"
 
@@ -10,17 +10,11 @@ export default function NewEventRequestPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const requestId = searchParams.get("id")
-  const [existingRequest, setExistingRequest] = useState<EngineRequest | null>(null)
-
-  useEffect(() => {
-    if (requestId) {
-      const requests = getRequests()
-      const request = requests.find(r => r.id === requestId)
-      if (request) setExistingRequest(request)
-    }
-  }, [requestId])
-
-  const isEditing = !!requestId
+  const edit = useAuthorizedRequestEdit(requestId, "event")
+  if (edit.status === "loading") return <RequestEditNotice />
+  if (edit.status === "error") return <RequestEditNotice message={edit.message} />
+  const existingRequest = edit.request
+  const isEditing = edit.status === "ready"
   const title = isEditing ? "Edit Event Request" : "New Event Request"
   const subtitle = isEditing ? "Update the event request details" : "Submit a new event request"
 
@@ -32,6 +26,7 @@ export default function NewEventRequestPage() {
       </div>
       <FirstRequestGuide moduleId="event" isEditing={isEditing} />
       <EventForm
+        key={existingRequest?.id ?? "new"}
         onCancel={() => router.push("/event")}
         isEditing={isEditing}
         editingRequest={existingRequest}

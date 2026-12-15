@@ -13,10 +13,14 @@ export interface ServerNotification {
   functionIds?: FunctionId[]
   createdAt: string
   read: boolean
+  browser?: true
 }
 
 const STORE_PATH = path.join(process.cwd(), "data", "notifications.json")
 const MAX_NOTIFICATIONS = 2000
+const MAX_BROWSER_NOTIFICATIONS_PER_USER = 100
+
+const notificationKey = (notification: ServerNotification) => JSON.stringify([notification.userId, notification.id])
 
 function ensureStore() {
   const dir = path.dirname(STORE_PATH)
@@ -56,19 +60,37 @@ class ServerNotificationStore {
   }
 
   add(notification: ServerNotification): void {
-    const all = readFromDisk()
-    if (all.some((n) => n.id === notification.id)) return
-    const updated = [notification, ...all].slice(0, MAX_NOTIFICATIONS)
-    writeToDisk(updated)
+    this.addMany([notification])
   }
 
   addMany(notifications: ServerNotification[]): void {
     const all = readFromDisk()
-    const existingIds = new Set(all.map((n) => n.id))
-    const fresh = notifications.filter((n) => !existingIds.has(n.id))
+    const server = all.filter(notification => !notification.browser)
+    const existing = new Set(server.map(notificationKey))
+    const fresh = notifications.filter(notification => {
+      const key = notificationKey(notification)
+      if (existing.has(key)) return false
+      existing.add(key)
+      return true
+    })
     if (fresh.length === 0) return
-    const updated = [...fresh, ...all].slice(0, MAX_NOTIFICATIONS)
-    writeToDisk(updated)
+    const browser = all.filter(notification => notification.browser && !existing.has(notificationKey(notification)))
+    writeToDisk([...fresh, ...server].slice(0, MAX_NOTIFICATIONS).concat(browser))
+  }
+
+  addFromBrowser(userId: string, notifications: ServerNotification[]): void {
+    const all = readFromDisk()
+    const existing = new Set(all.filter(notification => notification.userId === userId).map(notification => notification.id))
+    const fresh = []
+    for (const notification of notifications) {
+      if (notification.userId !== userId || existing.has(notification.id)) continue
+      existing.add(notification.id)
+      fresh.push({ ...notification, browser: true as const })
+    }
+    if (!fresh.length) return
+    let retained = 0
+    writeToDisk([...fresh, ...all].filter(notification =>
+      !notification.browser || notification.userId !== userId || ++retained <= MAX_BROWSER_NOTIFICATIONS_PER_USER))
   }
 
   getForUser(userId: string, since?: string, functionId?: FunctionId): ServerNotification[] {

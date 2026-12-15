@@ -1,26 +1,20 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import TravelReimbursementForm from "@/modules/finance/TravelReimbursementForm"
-import { getRequests, type EngineRequest } from "@/services/engineService"
+import { useAuthorizedRequestEdit } from "@/hooks/useAuthorizedRequestEdit"
+import { RequestEditNotice } from "@/components/request/RequestEditNotice"
 import { FirstRequestGuide } from "@/components/help/FirstRequestGuide"
 
 export default function NewTravelReimbursementRequestPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const requestId = searchParams.get("id")
-  const [existingRequest, setExistingRequest] = useState<EngineRequest | null>(null)
-
-  useEffect(() => {
-    if (requestId) {
-      const requests = getRequests()
-      const request = requests.find((r) => r.id === requestId)
-      if (request) setExistingRequest(request)
-    }
-  }, [requestId])
-
-  const isEditing = !!requestId
+  const edit = useAuthorizedRequestEdit(requestId, "finance_travel_reimbursement")
+  if (edit.status === "loading") return <RequestEditNotice />
+  if (edit.status === "error") return <RequestEditNotice message={edit.message} />
+  const existingRequest = edit.request
+  const isEditing = edit.status === "ready"
   const title = isEditing ? "Edit Travel Reimbursement Request" : "New Travel Reimbursement Request"
   const subtitle = isEditing ? "Update the travel reimbursement request details" : "Submit a travel expense for reimbursement, with Authorized Manager approval"
 
@@ -33,6 +27,7 @@ export default function NewTravelReimbursementRequestPage() {
       <FirstRequestGuide moduleId="finance_travel_reimbursement" isEditing={isEditing} />
 
       <TravelReimbursementForm
+        key={existingRequest?.id ?? "new"}
         onCancel={() => router.push("/departments/finance/travel-reimbursement")}
         editingRequest={existingRequest}
         isEditing={isEditing}

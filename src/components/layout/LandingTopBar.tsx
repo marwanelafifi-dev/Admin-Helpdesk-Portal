@@ -1,6 +1,8 @@
 "use client"
 
 import { signOut, useSession } from "next-auth/react"
+import { clearRequestCache } from "@/services/engineService"
+import { clearCompanyDataCache } from "@/lib/companyDataStore"
 import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { LogOut, Settings, Sun, Moon, User, MessageSquarePlus } from "lucide-react"
@@ -56,6 +58,8 @@ export function LandingTopBar() {
   }
 
   async function handleSignOut() {
+    clearRequestCache()
+    clearCompanyDataCache()
     await signOut({ redirect: false })
     window.location.assign("/login")
   }

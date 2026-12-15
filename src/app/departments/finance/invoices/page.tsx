@@ -1,5 +1,7 @@
 "use client"
 
+import { compareInvoiceTotals, invoiceCurrencyTotals } from "@/lib/invoiceCurrencyTotals"
+
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react"
 import { useSession } from "next-auth/react"
 import Link from "next/link"
@@ -72,9 +74,9 @@ const COLS: { key: SortKey; label: string; defaultW: number }[] = [
 ]
 
 function formatAmount(payload: Record<string, unknown>): string {
-  const amount = Number(payload.amount ?? 0)
-  const currency = String(payload.currency ?? "")
-  return `${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`.trim()
+  return invoiceCurrencyTotals(payload)
+    .map(([currency, amount]) => `${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`)
+    .join(" · ") || "—"
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
@@ -224,8 +226,8 @@ export default function InvoicePaymentRequestsPage() {
         return sortDir === "asc" ? diff : -diff
       }
       if (sortKey === "amount") {
-        const p = (r: EngineRequest) => Number((r.payload as Record<string, unknown>).amount ?? 0)
-        return sortDir === "asc" ? p(a) - p(b) : p(b) - p(a)
+        const order = compareInvoiceTotals(invoiceCurrencyTotals(a.payload), invoiceCurrencyTotals(b.payload))
+        return sortDir === "asc" ? order : -order
       }
       if (sortKey === "supplier") {
         return String((a.payload as Record<string, unknown>).supplier ?? "").localeCompare(String((b.payload as Record<string, unknown>).supplier ?? ""))

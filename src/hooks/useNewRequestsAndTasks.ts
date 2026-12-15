@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from "react"
 import { isModuleVisibleToFunction, type FunctionId } from "@/lib/functionRegistry"
+import { getRequests } from "@/services/engineService"
 
 /**
- * Reads from arp_requests / admin_tasks and exposes new-item counts for
+ * Reads requests and local tasks to expose new-item counts for
  * sidebar badges.
  *
  * Performance optimisations applied:
@@ -10,13 +11,11 @@ import { isModuleVisibleToFunction, type FunctionId } from "@/lib/functionRegist
  * - `arp:storage` (same-tab writes) fires immediately — no debounce needed.
  * - `focus` and cross-tab `storage` events are debounced 500ms so rapid
  *   tab-switching doesn't stack up recomputes.
- * - The heavy JSON.parse + filter runs only when the localStorage value
- *   actually changed (compare raw string before parsing).
+ * - Recompute request counts when the in-memory request list changes.
  */
 
 type Counts = Record<string, number>
 
-const REQUESTS_KEY = "arp_requests"
 const TASKS_KEY: Record<FunctionId, string> = {
   admin: "admin_tasks",
   hr: "people_team_tasks",
@@ -24,7 +23,7 @@ const TASKS_KEY: Record<FunctionId, string> = {
 }
 
 // Cached raw strings — skip recompute when nothing actually changed.
-let _cachedRequestsRaw = ""
+let _cachedRequests: ReturnType<typeof getRequests> | undefined
 const _cachedResults: Partial<Record<FunctionId, { total: number; byModule: Counts }>> = {}
 const _cachedTasksRaw: Partial<Record<FunctionId, string>> = {}
 const _cachedTasksCount: Partial<Record<FunctionId, number>> = {}
@@ -39,14 +38,13 @@ function functionForActivePortal(): FunctionId {
 
 function computeRequests(functionId: FunctionId): { total: number; byModule: Counts } {
   if (typeof window === "undefined") return { total: 0, byModule: {} }
-  const raw = localStorage.getItem(REQUESTS_KEY) ?? ""
-  if (raw === _cachedRequestsRaw && _cachedResults[functionId]) return _cachedResults[functionId]
-  if (raw !== _cachedRequestsRaw) {
-    _cachedRequestsRaw = raw
+  const requests = getRequests()
+  if (requests === _cachedRequests && _cachedResults[functionId]) return _cachedResults[functionId]
+  if (requests !== _cachedRequests) {
+    _cachedRequests = requests
     for (const key of Object.keys(_cachedResults) as FunctionId[]) delete _cachedResults[key]
   }
   try {
-    const requests: any[] = raw ? JSON.parse(raw) : []
     const byModule: Counts = {}
     let total = 0
     for (const r of requests) {

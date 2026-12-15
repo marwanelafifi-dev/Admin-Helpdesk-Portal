@@ -1,4 +1,5 @@
 "use client"
+import { useDuplicateRequest } from "@/hooks/useDuplicateRequest"
 
 import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
@@ -66,6 +67,7 @@ export function MaintenanceForm({ onCancel, editingRequest, isEditing }: { onCan
     resolver: zodResolver(MaintenancePayloadSchema),
     defaultValues: { attachments: [], ccEmails: [] },
   })
+  const duplicateTitle = useDuplicateRequest("maintenance", reset)?.title
 
   useEffect(() => {
     if (isEditing && editingRequest?.payload) {
@@ -87,6 +89,10 @@ export function MaintenanceForm({ onCancel, editingRequest, isEditing }: { onCan
   const handleCancel = onCancel ?? (() => router.push("/maintenance"))
 
   const onSubmit = async (data: MaintenanceForm) => {
+    if (duplicateTitle && data.requestTitle.trim().toLowerCase() === duplicateTitle.trim().toLowerCase()) {
+      window.alert("Please enter a different request title.")
+      return
+    }
     let redirectTo: string | null = null
     try {
       if (isEditing && editingRequest) {

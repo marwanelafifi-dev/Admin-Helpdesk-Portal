@@ -2003,8 +2003,12 @@ type ContractRenewalDetails = {
 
 function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string, managerEmail: string) {
   const logo = getLogoBuffer()
+  // A live link needs to remain usable for the full Cairo deadline day.
+  // The decision handler enforces the earlier Cairo cutoff before saving.
+  const linkLifetime = details.preview ? undefined :
+    Math.max(72 * 60 * 60, Math.ceil((Date.parse(details.decisionDeadline + "T23:59:59Z") - Date.now()) / 1000))
   const decisions = (["approve", "reject"] as const).map(action => {
-    const token = signApprovalToken(`contract-renewal:${cycleId}`, action, managerEmail)
+    const token = signApprovalToken(`contract-renewal:${cycleId}`, action, managerEmail, linkLifetime)
     return {
       label: action === "approve" ? "Approve renewal" : "Reject renewal",
       color: action === "approve" ? "#047857" : "#b91c1c",
@@ -2105,12 +2109,16 @@ export async function sendRenewalOutcomeEmail(params: {
 
 export async function sendRenewalHrReminderEmail(params: {
   to: string[]; cc: string[]; employeeName: string; employeeId?: string; manager: string; contractEnd: string;
-  kind: "escalation" | "hr_action_reminder"; decision?: "renew" | "not_renew"; reason?: string
+  kind: "escalation" | "hr_action_reminder"; decision?: "renew" | "not_renew"; reason?: string;
+  finalNoticeSent: boolean
 }) {
   const title = params.kind === "escalation" ? "Contract renewal needs HR attention"
     : params.decision === "renew" ? "Approved contract awaiting signing" : "Rejected contract awaiting closure"
+  const escalationMessage = params.finalNoticeSent
+    ? "The decision deadline has passed and the manager has not recorded a decision. Please follow up with the manager."
+    : "The contract has ended without delivery of the final renewal notice or a recorded manager decision. Please follow up with the manager and confirm the next HR action."
   const message = params.kind === "escalation"
-    ? "The third renewal reminder was sent and the manager has not recorded a decision. Please follow up with the manager."
+    ? escalationMessage
     : params.decision === "renew" ? "Please confirm the signed contract and update the renewal date before this contract ends."
     : "Please record the final HR action and effective date to close this rejected renewal."
   const url = `${getBaseUrl()}/departments/hr/contract-renewals?tab=${params.kind === "escalation" ? "notifications" : "decisions"}`

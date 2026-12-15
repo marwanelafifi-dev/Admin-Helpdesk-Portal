@@ -1,9 +1,11 @@
 import fs from "fs"
 import { randomUUID } from "crypto"
+import { isDeepStrictEqual } from "node:util"
 import type { DecisionEmail } from "./decisionEmailTypes"
 import path from "path"
 import type { EngineRequest } from "@/services/engineService"
-import { hasRecordedApproval } from "@/lib/approvalRules"
+import { managerApprovalDate } from "@/lib/approvalRules"
+import { canCreateHrTravelLetter } from "@/lib/hrTravelLetterPolicy"
 import { requestTombstoneStore } from "@/lib/requestTombstoneStore"
 
 /**
@@ -124,7 +126,7 @@ class RequestStore {
   }
 
   getAll(): EngineRequest[] {
-    const needsRepair = (r: EngineRequest) => r.status === "awaiting_approval" && hasRecordedApproval(r)
+    const needsRepair = (r: EngineRequest) => r.status === "awaiting_approval" && managerApprovalDate(r)
     if (this.read().some(needsRepair)) {
       this.change(rows => {
         const now = new Date().toISOString()
@@ -140,14 +142,17 @@ class RequestStore {
 
   get(id: string): EngineRequest | undefined {
     const record = this.read().find(r => r.id === id)
-    if (record?.status === "awaiting_approval" && hasRecordedApproval(record)) return this.getAll().find(r => r.id === id)
+    if (record?.status === "awaiting_approval" && managerApprovalDate(record)) return this.getAll().find(r => r.id === id)
     return record && publicRequest(record)
   }
 
-  upsert(input: EngineRequest): EngineRequest {
+  upsert(input: EngineRequest, expected?: EngineRequest | null): EngineRequest {
     const request = publicRequest(input)
     return this.change(rows => {
       const existing = rows.find(r => r.id === request.id)
+      if (expected !== undefined && !isDeepStrictEqual(existing ? publicRequest(existing) : null, expected)) {
+        throw new Error("REQUEST_CONFLICT")
+      }
       if (existing && existing.updatedAt > request.updatedAt) return publicRequest(existing)
       if (existing) rows[rows.indexOf(existing)] = { ...request, decisionEmailJobs: existing.decisionEmailJobs }
       else rows.push(request)
@@ -156,11 +161,13 @@ class RequestStore {
   }
 
   transitionIfStatus(id: string, expected: readonly string[], transform: (current: EngineRequest) => EngineRequest,
-    outcome?: (updated: EngineRequest) => DecisionEmail): EngineRequest | null {
+    outcome?: (updated: EngineRequest) => DecisionEmail, verify?: (current: EngineRequest) => boolean): EngineRequest | null {
     return this.change(rows => {
       const record = rows.find(r => r.id === id)
       if (!record || !expected.includes(record.status)) return null
-      const updated = publicRequest(transform(publicRequest(record)))
+      const current = publicRequest(record)
+      if (verify && !verify(current)) return null
+      const updated = publicRequest(transform(current))
       Object.assign(record, updated)
       if (outcome) record.decisionEmailJobs = [...(record.decisionEmailJobs ?? []), outcome(updated)]
       return updated
@@ -189,39 +196,66 @@ class RequestStore {
   }
 
   create(input: EngineRequest): EngineRequest {
-    const request = publicRequest(input)
+    return this.change(rows => this.insert(rows, publicRequest(input)))
+  }
+
+  createHrTravelLetter(travelId: string, build: (travel: EngineRequest) => EngineRequest, legacyLetterId?: string) {
     return this.change(rows => {
-      const existing = request.clientRequestId && rows.find(r => r.clientRequestId === request.clientRequestId)
-      if (existing) return publicRequest(existing)
-      const createdAt = new Date()
-      const year = createdAt.getFullYear()
-      const month = String(createdAt.getMonth() + 1).padStart(2, "0")
-      const prefix = requestIdPrefix(request)
-      const pattern = new RegExp(`^${prefix}-${year}-${month}-(\\d{4})$`)
-      const currentMax = [...rows.map((item) => item.id), ...requestTombstoneStore.ids()].reduce((max, id) => {
-        const match = id.match(pattern)
-        if (!match) return max
-        const value = Number(match[1])
-        return Number.isFinite(value) ? Math.max(max, value) : max
-      }, 0)
-      const nextSequence = currentMax + 1
-      if (nextSequence > 9999) {
-        throw new Error(`Request ID sequence exhausted for ${prefix}-${year}-${month}`)
+      const travel = rows.find(row => row.id === travelId)
+      if (!travel || !canCreateHrTravelLetter(travel)) return null
+      const matchesTravel = (row: EngineRequest) => row.module === "hr_travel_letter" &&
+        row.payload?.linkedTravelRequestId === travelId &&
+        row.requesterEmail?.trim().toLowerCase() === travel.requesterEmail?.trim().toLowerCase()
+      const legacy = legacyLetterId ? rows.find(row => row.id === legacyLetterId && matchesTravel(row)) : undefined
+      const canonical = (row: EngineRequest) => row !== legacy && matchesTravel(row)
+      const existing = rows.find(row => row.id === travel.payload.linkedHrLetterRequestId && canonical(row)) ?? rows.find(canonical)
+      if (!legacy && existing && travel.payload.linkedHrLetterRequestId === existing.id) {
+        return { letter: publicRequest(existing), created: false, changed: false }
       }
-      const id = `${prefix}-${year}-${month}-${String(nextSequence).padStart(4, "0")}`
-      const now = new Date().toISOString()
-      const saved = { ...request, id, updatedAt: now }
-      rows.push(saved)
-      return saved
-    })
+      const letter = existing ? publicRequest(existing) : this.insert(rows, build(publicRequest(travel)))
+      if (legacy) rows.splice(rows.indexOf(legacy), 1)
+      travel.payload = { ...travel.payload, linkedHrLetterRequestId: letter.id }
+      travel.updatedAt = new Date().toISOString()
+      return { letter, created: !existing, changed: true }
+    }, result => Boolean(result?.changed))
+  }
+
+  private insert(rows: StoredRequest[], request: EngineRequest): EngineRequest {
+    const existing = request.clientRequestId && rows.find(r => r.clientRequestId === request.clientRequestId)
+    if (existing) {
+      if (existing.module !== request.module || existing.requesterEmail.toLowerCase() !== request.requesterEmail.toLowerCase()) {
+        throw new Error("REQUEST_CREATION_CONFLICT")
+      }
+      return publicRequest(existing)
+    }
+    const createdAt = new Date()
+    const year = createdAt.getFullYear()
+    const month = String(createdAt.getMonth() + 1).padStart(2, "0")
+    const prefix = requestIdPrefix(request)
+    const pattern = new RegExp(`^${prefix}-${year}-${month}-(\\d{4})$`)
+    const currentMax = [...rows.map((item) => item.id), ...requestTombstoneStore.ids()].reduce((max, id) => {
+      const match = id.match(pattern)
+      if (!match) return max
+      const value = Number(match[1])
+      return Number.isFinite(value) ? Math.max(max, value) : max
+    }, 0)
+    const nextSequence = currentMax + 1
+    if (nextSequence > 9999) {
+      throw new Error(`Request ID sequence exhausted for ${prefix}-${year}-${month}`)
+    }
+    const id = `${prefix}-${year}-${month}-${String(nextSequence).padStart(4, "0")}`
+    const saved = { ...request, id, updatedAt: createdAt.toISOString() }
+    rows.push(saved)
+    return saved
   }
 
   importMany(requests: EngineRequest[]): EngineRequest[] {
     return this.change(rows => {
       const ids = new Set(rows.map(r => r.id))
+      const deletedIds = new Set(requestTombstoneStore.ids())
       const incoming = requests.map(publicRequest)
       for (const r of incoming) {
-        if (ids.has(r.id)) throw new Error(`Request ID ${r.id} already exists`)
+        if (ids.has(r.id) || deletedIds.has(r.id)) throw new Error(`Request ID ${r.id} already exists or was deleted`)
         ids.add(r.id)
       }
       rows.push(...incoming)
@@ -237,10 +271,23 @@ class RequestStore {
     })
   }
 
-  remove(id: string): boolean {
+  purgeMatching(matches: (request: EngineRequest) => boolean): number {
+    return this.change(rows => {
+      const ids = new Set(rows.filter(matches).map(request => request.id))
+      if (!ids.size) return 0
+      requestTombstoneStore.record([...ids])
+      const remaining = rows.filter(request => !ids.has(request.id))
+      rows.splice(0, rows.length)
+      for (const request of remaining) rows.push(request)
+      return ids.size
+    }, Boolean)
+  }
+
+  remove(id: string, beforeRemove?: (request: EngineRequest) => boolean): boolean {
     return this.change(rows => {
       const index = rows.findIndex(r => r.id === id)
       if (index < 0) return false
+      if (beforeRemove && !beforeRemove(publicRequest(rows[index]))) return false
       rows.splice(index, 1)
       return true
     }, Boolean)

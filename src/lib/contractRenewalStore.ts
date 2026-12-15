@@ -1,17 +1,28 @@
 import fs from "fs"
 import path from "path"
 import { renewalTestRecipient } from "./contractRenewalTest"
-import { addDays, cycleDates, isTestEmailLog } from "./contractRenewals"
+import { addDays, cycleDates, finalRenewalNoticesForManager, isInterruptedRenewalDelivery, isRenewalDecisionClosed, isTestEmailLog, resolveRenewalManager } from "./contractRenewals"
 import { z } from "zod"
 import type { RenewalAudit, RenewalCycle, RenewalEmployee, RenewalNotification, RenewalStore, RenewalSyncStatus } from "./contractRenewals"
 
 const file = path.join(process.cwd(), "data", "contract-renewals.json")
 const empty = (): RenewalStore => ({ inclusiveContractEnds: true, manualEmployees: [], tests: [], pausedEmployees: [], employees: [], cycles: [], notifications: [], audit: [], sync: { activeRequiredCount: 0, syncedCount: 0 } })
 export function readRenewalStore(): RenewalStore {
+  let contents: string
   try {
-    if (!fs.existsSync(file)) return empty()
-    const saved = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<RenewalStore>
+    contents = fs.readFileSync(file, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty()
+    throw new Error("Contract renewal data could not be read.", { cause: error })
+  }
+  try {
+    const saved = JSON.parse(contents) as Partial<RenewalStore>
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Invalid renewal data")
     const data = { ...empty(), ...saved }
+    const lists = [data.manualEmployees, data.tests, data.pausedEmployees, data.employees, data.cycles, data.notifications, data.audit]
+    if (lists.some(list => !Array.isArray(list)) || !data.sync || typeof data.sync !== "object" || Array.isArray(data.sync)) {
+      throw new Error("Invalid renewal data")
+    }
     if (!saved.inclusiveContractEnds) {
       // Older stores kept the anniversary as the exclusive boundary for each cycle.
       for (const cycle of data.cycles) {
@@ -22,7 +33,23 @@ export function readRenewalStore(): RenewalStore {
       data.inclusiveContractEnds = true
     }
     return data
-  } catch { return empty() }
+  } catch (error) {
+    throw new Error("Contract renewal data is invalid. Restore a verified copy before updating it.", { cause: error })
+  }
+}
+
+export function recoverInterruptedRenewalDeliveries(isSending: (notice: RenewalNotification) => boolean) {
+  const data = readRenewalStore()
+  const now = Date.now()
+  let changed = false
+  for (const notice of data.notifications) {
+    if (!isInterruptedRenewalDelivery(notice, now) || isSending(notice)) continue
+    notice.status = "failed"
+    notice.error = "Delivery was interrupted before the mail server response was recorded."
+    delete notice.nextRetryAt
+    changed = true
+  }
+  if (changed) write(data)
 }
 export function claimRenewalSlot(slot: string) {
   const data = readRenewalStore()
@@ -53,15 +80,36 @@ function write(data: RenewalStore) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   const tmp = file + "." + process.pid + ".tmp"
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 })
-  fs.renameSync(tmp, file)
+  // Windows can briefly prevent replacement while another process scans the file.
+  const retryDelay = new Int32Array(new SharedArrayBuffer(4))
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, file)
+      return
+    } catch (error) {
+      const transient = ["EPERM", "EBUSY", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+      if (process.platform !== "win32" || !transient || attempt >= 5) {
+        try { fs.unlinkSync(tmp) } catch {}
+        throw error
+      }
+      Atomics.wait(retryDelay, 0, 0, 5 * 2 ** attempt)
+    }
+  }
 }
 
-export function recordRenewalDecision(cycleId: string, decision: "renew" | "not_renew", actor: string, comment?: string) {
+export function recordRenewalDecision(cycleId: string, decision: "renew" | "not_renew", actor: string, comment?: string, source: "hr" | "manager" = "hr") {
   const data = readRenewalStore()
   const cycle = data.cycles.find(item => item.id === cycleId)
   if (!cycle) throw new Error("Renewal cycle not found.")
   if (cycle.decision || ["closed_renewed", "closed_not_renewed", "pending_google_update", "missed_before_portal"].includes(cycle.status)) {
     throw new Error("This renewal is no longer awaiting a decision.")
+  }
+  if (source === "manager") {
+    const employee = data.employees.find(item => item.email === cycle.employeeEmail)
+    const managerEmail = resolveRenewalManager(employee?.managerEmail, data.employees)
+    if (!employee?.isActive || !employee.renewalRequired || managerEmail !== actor ||
+        cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) ||
+        isRenewalDecisionClosed(cycle, finalRenewalNoticesForManager(cycle.id, data.notifications, managerEmail, data.employees))) return null
   }
   const at = new Date().toISOString()
   cycle.decision = decision
@@ -261,5 +309,12 @@ export function replaceEmployees(employees: RenewalEmployee[], sync: Partial<Ren
   return data
 }
 export function saveCycle(cycle: RenewalCycle) { const data = readRenewalStore(); const index = data.cycles.findIndex((item) => item.id === cycle.id); if (index < 0) data.cycles.push(cycle); else data.cycles[index] = cycle; write(data); return cycle }
-export function saveNotification(notification: RenewalNotification) { const data = readRenewalStore(); const index = data.notifications.findIndex((item) => item.cycleId === notification.cycleId && item.stage === notification.stage && item.channel === notification.channel); if (index < 0) data.notifications.push(notification); else data.notifications[index] = notification; write(data); return notification }
+export function saveNotification(notification: RenewalNotification) {
+  const data = readRenewalStore()
+  const index = data.notifications.findIndex(item => item.id === notification.id)
+  if (index < 0) data.notifications.push(notification)
+  else data.notifications[index] = notification
+  write(data)
+  return notification
+}
 export function addRenewalAudit(entry: RenewalAudit) { const data = readRenewalStore(); data.audit.unshift(entry); data.audit = data.audit.slice(0, 5000); write(data) }

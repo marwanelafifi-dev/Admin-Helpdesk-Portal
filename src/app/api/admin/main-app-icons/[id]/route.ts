@@ -1,7 +1,7 @@
 import fs from "fs"
 import path from "path"
 import { NextRequest, NextResponse } from "next/server"
-import { getToken } from "@auth/core/jwt"
+import { auth } from "@/auth"
 
 export const runtime = "nodejs"
 
@@ -11,19 +11,16 @@ function isValidId(id: string) {
   return /^main-app-[1-9]$/.test(id)
 }
 
-async function isSettingsAdmin(req: NextRequest) {
-  const token = await getToken({
-    req,
-    secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
-    secureCookie: req.nextUrl.protocol === "https:",
-  })
+async function isSettingsAdmin() {
+  const token = (await auth())?.user
   const permissions = (token?.permissions as string[]) ?? []
   return Boolean(token) && (token?.role === "Full Access" || permissions.includes("settings") || permissions.includes("*"))
 }
 
-export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
-  if (!isValidId(params.id)) return NextResponse.json({ error: "Invalid Main App." }, { status: 400 })
-  if (!await isSettingsAdmin(req)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!isValidId(id)) return NextResponse.json({ error: "Invalid Main App." }, { status: 400 })
+  if (!await isSettingsAdmin()) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
 
   try {
     const formData = await req.formData()
@@ -33,22 +30,23 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
     fs.mkdirSync(ICON_DIRECTORY, { recursive: true })
     for (const extension of ["png", "jpg"]) {
-      const existing = path.join(ICON_DIRECTORY, `${params.id}.${extension}`)
+      const existing = path.join(ICON_DIRECTORY, `${id}.${extension}`)
       if (fs.existsSync(existing)) fs.unlinkSync(existing)
     }
     const extension = file.type === "image/png" ? "png" : "jpg"
-    fs.writeFileSync(path.join(ICON_DIRECTORY, `${params.id}.${extension}`), Buffer.from(await file.arrayBuffer()))
-    return NextResponse.json({ url: `/api/admin/main-app-icons/${params.id}?v=${Date.now()}` })
+    fs.writeFileSync(path.join(ICON_DIRECTORY, `${id}.${extension}`), Buffer.from(await file.arrayBuffer()))
+    return NextResponse.json({ url: `/api/admin/main-app-icons/${id}?v=${Date.now()}` })
   } catch {
     return NextResponse.json({ error: "Unable to upload this icon." }, { status: 500 })
   }
 }
 
-export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
-  if (!isValidId(params.id)) return NextResponse.json({ error: "Invalid Main App." }, { status: 400 })
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  if (!isValidId(id)) return NextResponse.json({ error: "Invalid Main App." }, { status: 400 })
 
   for (const [extension, contentType] of [["png", "image/png"], ["jpg", "image/jpeg"]] as const) {
-    const filePath = path.join(ICON_DIRECTORY, `${params.id}.${extension}`)
+    const filePath = path.join(ICON_DIRECTORY, `${id}.${extension}`)
     if (fs.existsSync(filePath)) {
       return new NextResponse(fs.readFileSync(filePath), { headers: { "Content-Type": contentType, "Cache-Control": "private, max-age=31536000, immutable" } })
     }

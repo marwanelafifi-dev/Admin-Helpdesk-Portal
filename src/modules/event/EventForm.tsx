@@ -1,4 +1,5 @@
 "use client"
+import { useDuplicateRequest } from "@/hooks/useDuplicateRequest"
 
 import { FileDropArea } from "@/components/ui/FileDropArea"
 import { useState, useEffect } from "react"
@@ -64,6 +65,7 @@ export function EventForm({ onCancel, editingRequest, isEditing }: { onCancel?: 
     resolver: zodResolver(EventPayloadSchema) as any,
     defaultValues: { attachments: [], ccEmails: [] },
   })
+  const duplicateTitle = useDuplicateRequest("event", reset)?.title
 
   const eventLocationType = useWatch({ control, name: "eventLocationType" })
 
@@ -90,6 +92,10 @@ export function EventForm({ onCancel, editingRequest, isEditing }: { onCancel?: 
   const handleCancel = onCancel ?? (() => router.push("/event"))
 
   const onSubmit = async (data: EventForm) => {
+    if (duplicateTitle && data.requestTitle.trim().toLowerCase() === duplicateTitle.trim().toLowerCase()) {
+      window.alert("Please enter a different request title.")
+      return
+    }
     let redirectTo: string | null = null
     try {
       if (isEditing && editingRequest) {

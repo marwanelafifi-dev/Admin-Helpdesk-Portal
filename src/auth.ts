@@ -7,6 +7,7 @@ import { upsertGoogleUser, findUserByEmail } from "@/lib/userStore"
 import { findRoleByName } from "@/lib/rolesStore"
 import { logServerAudit } from "@/lib/serverAuditLog"
 import { configuredPublicBaseUrl } from "@/lib/publicBaseUrl"
+import { isSessionRevoked } from "@/lib/sessionRevocation"
 import { z } from "zod"
 
 const credentialsSchema = z.object({
@@ -70,37 +71,18 @@ type LookupUser = {
   role: string
   active: boolean
   passwordHash?: string | null
+  mustChangePassword?: boolean
+  sessionsRevokedAt?: Date | number | null
 } | null
 
-const USER_LOOKUP_CACHE_MS = 5_000
-const userLookupCache = new Map<string, { expiresAt: number; user: LookupUser }>()
-const userLookupInFlight = new Map<string, Promise<LookupUser>>()
-
 async function lookupUser(email: string): Promise<LookupUser> {
-  const normalizedEmail = email.toLowerCase()
-  const cached = userLookupCache.get(normalizedEmail)
-  if (cached && cached.expiresAt > Date.now()) return cached.user
-
-  const pending = userLookupInFlight.get(normalizedEmail)
-  if (pending) return pending
-
-  const lookup = lookupUserFromStorage(normalizedEmail)
-  userLookupInFlight.set(normalizedEmail, lookup)
-  try {
-    const user = await lookup
-    userLookupCache.set(normalizedEmail, { expiresAt: Date.now() + USER_LOOKUP_CACHE_MS, user })
-    return user
-  } finally {
-    userLookupInFlight.delete(normalizedEmail)
-  }
-}
-
-async function lookupUserFromStorage(email: string): Promise<LookupUser> {
+  email = email.toLowerCase()
   try {
     const { prisma } = await import("@/lib/prisma")
     const user = await prisma.user.findUnique({
       where: { email },
-      select: { id: true, email: true, name: true, image: true, role: true, active: true, passwordHash: true },
+      select: { id: true, email: true, name: true, image: true, role: true, active: true, passwordHash: true,
+        mustChangePassword: true, sessionsRevokedAt: true },
     })
     if (user) return user
   } catch {
@@ -109,7 +91,7 @@ async function lookupUserFromStorage(email: string): Promise<LookupUser> {
   return findUserByEmail(email) ?? null
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+export const { handlers, auth: authForPasswordChange, signIn, signOut } = NextAuth({
   // Trust forwarded Host headers only when a trusted reverse proxy is in use.
   trustHost: process.env.AUTH_TRUST_HOST === "true",
   session: {
@@ -148,6 +130,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (!parsed.success) return null
 
         const email = parsed.data.email.toLowerCase()
+        const credentialCheckedAtSec = Date.now() / 1000
         if (!canAttemptLogin(email)) {
           logServerAudit({
             actor: email, actorEmail: email, action: "login_rate_limited", targetId: "", targetTitle: "Portal sign-in",
@@ -183,7 +166,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           targetTitle: "Portal sign-in", details: "Credential sign-in succeeded", category: "authentication", outcome: "success",
         })
 
-        return { id: user.id, email: user.email, name: user.name, image: user.image, role: user.role }
+        return { id: user.id, email: user.email, name: user.name, image: user.image, role: user.role,
+          credentialCheckedAtSec, mustChangePassword: user.mustChangePassword }
       },
     }),
   ],
@@ -246,11 +230,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.name = stored.name
         // image deliberately omitted — see note in refresh branch below
         token.permissions = await getPermissionsForRole(stored.role)
-        ;(token as any).mustChangePassword = false
+        token.loginProvider = "google"
+        token.mustChangePassword = false
         // Stamp issue time explicitly so the force-signout check has a
         // reliable comparison value. NextAuth sets `iat` internally but
         // mixing that with our refresh path was unreliable.
-        ;(token as any).issuedAtSec = Math.floor(Date.now() / 1000)
+        token.issuedAtSec = Date.now() / 1000
         return token
       }
 
@@ -262,65 +247,38 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         token.role = role
         token.name = user.name
         token.permissions = await getPermissionsForRole(role)
+        token.loginProvider = "credentials"
         const stored = user.email ? findUserByEmail(user.email) : undefined
-        ;(token as any).mustChangePassword = stored?.provider === "credentials" && stored.mustChangePassword === true
-        ;(token as any).issuedAtSec = Math.floor(Date.now() / 1000)
+        token.mustChangePassword = user.mustChangePassword === true ||
+          (stored?.provider === "credentials" && stored.mustChangePassword === true)
+        token.issuedAtSec = user.credentialCheckedAtSec ?? Date.now() / 1000
         return token
       }
 
-      // Refresh role + permissions + name on every session refresh.
-      // NOTE: We deliberately do NOT put the avatar data URL on the JWT —
-      // a 2 MB data URL would blow past the 4 KB cookie size limit and the
-      // browser would drop the session. The image is read from the user
-      // store in the session callback below instead.
-      if (token.email) {
-        // Use the same database-first lookup as credentials authorization.
-        // A user that exists in PostgreSQL but not in the legacy JSON store
-        // must not be mistaken for a deleted account and forced to sign out.
-        const stored = await lookupUser(token.email as string)
-        if (stored) {
-          // If the user was deactivated since their last sign-in, mark the
-          // token stale so middleware redirects them through signout on the
-          // next request. Without this, an already-logged-in user keeps
-          // browsing until their JWT expires (default: 30 days).
-          if (stored.active === false) {
-            ;(token as any).stale = true
-            ;(token as any).inactive = true
-            return token
-          }
-          token.role = stored.role
-          token.name = stored.name
-          const legacyStored = findUserByEmail(token.email as string)
-          ;(token as any).mustChangePassword = legacyStored?.provider === "credentials" && legacyStored.mustChangePassword === true
-          const { getPermissionsForRole } = await import("@/lib/userRoles")
-          token.permissions = await getPermissionsForRole(stored.role)
-        } else {
-          // The user record disappeared (deleted) — also treat as stale.
-          ;(token as any).stale = true
-          ;(token as any).inactive = true
-          return token
-        }
-      }
+      // Returning null stops Auth.js from issuing a session to API handlers.
+      if (!token.email || !token.userId || token.inactive === true || token.stale === true) return null
+      const { readMaintenanceState } = await import("@/lib/maintenanceMode")
+      const state = readMaintenanceState({ strict: true })
+      const issuedAt = token.issuedAtSec ?? token.iat
+      if (isSessionRevoked(issuedAt, state.sessionMinVersion)) return null
+      token.issuedAtSec = issuedAt
+      token.maintenance = state.maintenance
 
-      // Force-signout + maintenance flag — read the shared state file and
-      // stamp the result onto the token. Middleware reads these claims and
-      // redirects to /api/auth/signout (which clears the cookie) when the
-      // token was issued before the admin's force-signout cutoff.
-      try {
-        const { readMaintenanceState } = await import("@/lib/maintenanceMode")
-        const state = readMaintenanceState()
-        const issuedAt = typeof (token as any).issuedAtSec === "number"
-          ? (token as any).issuedAtSec
-          : (typeof token.iat === "number" ? token.iat : Math.floor(Date.now() / 1000))
-        // Only mark stale when sessionMinVersion is set (> 0) AND strictly
-        // newer than this token's issue time. Brand-new tokens issued
-        // moments after the bump will still be valid because their
-        // issuedAtSec is set in the user-branches above.
-        ;(token as any).stale = state.sessionMinVersion > 0 && state.sessionMinVersion > issuedAt
-        ;(token as any).maintenance = state.maintenance === true
-      } catch {
-        // best-effort — leave token alone on any error.
-      }
+      const stored = await lookupUser(token.email)
+      const legacyStored = findUserByEmail(token.email)
+      const revocation = stored?.sessionsRevokedAt
+      const storedCutoff = revocation instanceof Date ? revocation.getTime() / 1000 : revocation ?? 0
+      if (!stored || stored.active === false || legacyStored?.active === false ||
+          isSessionRevoked(issuedAt, storedCutoff) ||
+          isSessionRevoked(issuedAt, legacyStored?.sessionsRevokedAt ?? 0) ||
+          (token.userId !== stored.id && token.userId !== legacyStored?.id)) return null
+
+      const current = legacyStored ?? stored
+      token.role = current.role
+      token.name = current.name
+      token.mustChangePassword = token.loginProvider !== "google" && (stored.mustChangePassword === true ||
+        (legacyStored?.provider === "credentials" && legacyStored.mustChangePassword === true))
+      token.permissions = await getPermissionsForRole(current.role)
 
       return token
     },
@@ -337,13 +295,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           session.user.image = stored?.image ?? null
         }
         session.user.permissions = await getPermissionsForRole(session.user.role)
-        ;(session.user as any).mustChangePassword = (token as any).mustChangePassword === true
+        session.user.mustChangePassword = token.mustChangePassword === true
+        session.issuedAtSec = typeof token.issuedAtSec === "number" ? token.issuedAtSec : undefined
 
         // Load module access control from role
         const role = findRoleByName(session.user.role)
         if (role) {
-          ;(session.user as any).readModules = role.readModules || []
-          ;(session.user as any).readAllModules = role.readAllModules || []
+          session.user.readModules = role.readModules || []
+          session.user.readAllModules = role.readAllModules || []
         }
       }
       return session
@@ -360,3 +319,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     },
   },
 })
+
+/** Sessions backed by a temporary password are only authorized for setup. */
+export async function auth() {
+  const session = await authForPasswordChange()
+  return session?.user?.mustChangePassword ? null : session
+}

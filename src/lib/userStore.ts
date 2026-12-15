@@ -1,5 +1,6 @@
 import fs from "fs"
 import path from "path"
+import { randomUUID } from "node:crypto"
 import { getCompanyFromEmail, getDefaultRequesterRoleForEmail, type CompanyId } from "@/lib/userCompany"
 import { roleToFunctionId, type FunctionId } from "@/lib/functionRegistry"
 
@@ -16,6 +17,7 @@ export type StoredUser = {
   companyName?: "Si-Ware Systems" | "BUCHI"
   department?: string
   passwordHash?: string
+  sessionsRevokedAt?: number
   /**
    * If true, new requests owned by this user's function are auto-assigned to
    * this user. Each function can have one default assignee; the user's team
@@ -32,13 +34,23 @@ export type StoredUser = {
   companyPortalFirstRequestGuideVersion?: number
 }
 
+export function publicUser({ passwordHash: _passwordHash, sessionsRevokedAt: _sessionsRevokedAt, ...user }: StoredUser): Omit<StoredUser, "passwordHash" | "sessionsRevokedAt"> {
+  return user
+}
+
 const STORE_PATH = path.join(process.cwd(), "data", "users.json")
 let cachedUsers: { modifiedAt: number; users: StoredUser[] } | null = null
 
 function ensureStore() {
   const dir = path.dirname(STORE_PATH)
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  if (!fs.existsSync(STORE_PATH)) fs.writeFileSync(STORE_PATH, JSON.stringify([]), "utf-8")
+  if (!fs.existsSync(STORE_PATH)) {
+    try {
+      fs.writeFileSync(STORE_PATH, "[]\n", { flag: "wx", mode: 0o600 })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    }
+  }
 }
 
 export function readUsers(): StoredUser[] {
@@ -74,7 +86,16 @@ export function readUsers(): StoredUser[] {
 
 function writeUsers(users: StoredUser[]) {
   ensureStore()
-  fs.writeFileSync(STORE_PATH, JSON.stringify(users, null, 2), "utf-8")
+  const staged = `${STORE_PATH}.${randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(staged, JSON.stringify(users, null, 2), { flag: "wx", mode: 0o600 })
+    fs.renameSync(staged, STORE_PATH)
+  } catch (error) {
+    cachedUsers = null
+    throw error
+  } finally {
+    fs.rmSync(staged, { force: true })
+  }
   try {
     cachedUsers = { modifiedAt: fs.statSync(STORE_PATH).mtimeMs, users }
   } catch {
@@ -129,9 +150,14 @@ export function updateUser(id: string, data: Partial<Omit<StoredUser, "id" | "cr
   if (idx === -1) return null
   const roleChanged = data.role !== undefined && data.role !== users[idx].role
   const becomesInactive = data.active === false
+  const revokeSessions = becomesInactive || roleChanged ||
+    (data.email !== undefined && data.email !== users[idx].email) ||
+    (data.passwordHash !== undefined && data.passwordHash !== users[idx].passwordHash) ||
+    (data.mustChangePassword === true && users[idx].mustChangePassword !== true)
   users[idx] = {
     ...users[idx],
     ...data,
+    ...(revokeSessions && { sessionsRevokedAt: Math.max(data.sessionsRevokedAt ?? Date.now() / 1000, users[idx].sessionsRevokedAt ?? 0) }),
     ...((roleChanged || becomesInactive) && { defaultAssignee: false }),
   }
   writeUsers(users)
@@ -173,15 +199,21 @@ export function deleteUser(id: string): boolean {
 }
 
 export function createUser(data: Omit<StoredUser, "id" | "createdAt">): StoredUser {
+  return createUsers([data])[0]
+}
+
+export function createUsers(entries: Array<Omit<StoredUser, "id" | "createdAt">>): StoredUser[] {
   const users = readUsers()
-  const company = getCompanyFromEmail(data.email)
-  const newUser: StoredUser = {
-    ...data,
-    id: `USR-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    createdAt: new Date().toISOString(),
-    ...(company && { companyId: company.id, companyName: company.name }),
-  }
-  users.push(newUser)
-  writeUsers(users)
-  return newUser
+  const createdAt = new Date().toISOString()
+  const created = entries.map(data => {
+    const company = getCompanyFromEmail(data.email)
+    return {
+      ...data,
+      id: `USR-${randomUUID()}`,
+      createdAt,
+      ...(company && { companyId: company.id, companyName: company.name }),
+    }
+  })
+  writeUsers([...users, ...created])
+  return created
 }

@@ -62,16 +62,15 @@ class DeletedRequestStore {
 
   /** Permanently purge one entry from the recycle bin. Returns true if found. */
   remove(id: string): boolean {
-    const store = readFromDisk()
-    const next = store.filter((d) => d.request.id !== id)
-    if (next.length === store.length) return false
-    writeToDisk(next)
-    return true
+    return this.removeMany(new Set([id])) > 0
   }
 
-  /** Purge everything from the recycle bin. */
-  clear(): void {
-    writeToDisk([])
+  removeMany(ids: ReadonlySet<string>): number {
+    const store = readFromDisk()
+    const next = store.filter(entry => !ids.has(entry.request.id))
+    const removed = store.length - next.length
+    if (removed) writeToDisk(next)
+    return removed
   }
 }
 

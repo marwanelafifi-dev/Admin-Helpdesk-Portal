@@ -7,7 +7,6 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import type { Readable } from 'stream'
 
 export interface StoredFile {
   filePath: string
@@ -16,6 +15,15 @@ export interface StoredFile {
 }
 
 const ATTACHMENTS_DIR = path.join(process.cwd(), 'data', 'attachments')
+
+function attachmentPath(relativePath: string): string {
+  const resolved = path.resolve(ATTACHMENTS_DIR, relativePath)
+  const relative = path.relative(ATTACHMENTS_DIR, resolved)
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+    throw new Error('Invalid file path')
+  }
+  return resolved
+}
 
 function ensureDir(dirPath: string) {
   if (!fs.existsSync(dirPath)) {
@@ -42,15 +50,14 @@ export async function uploadFile(
   ensureDir(ATTACHMENTS_DIR)
 
   const dateFolder = getDateFolder()
-  const requestFolder = path.join(ATTACHMENTS_DIR, dateFolder, requestId)
+  const requestFolder = attachmentPath(path.join(dateFolder, requestId))
   ensureDir(requestFolder)
 
-  // Sanitize filename to prevent path traversal
-  const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_')
-  const filePath = path.join(requestFolder, sanitizedName)
+  const sanitizedName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-160)
+  const filePath = path.join(requestFolder, crypto.randomUUID() + '-' + sanitizedName)
 
   // Write file to disk
-  fs.writeFileSync(filePath, buffer)
+  fs.writeFileSync(filePath, buffer, { flag: 'wx', mode: 0o600 })
 
   // Calculate checksum
   const checksum = calculateChecksum(buffer)
@@ -63,13 +70,7 @@ export async function uploadFile(
 }
 
 export function downloadFile(relativePath: string): Buffer {
-  const fullPath = path.join(ATTACHMENTS_DIR, relativePath)
-
-  // Ensure the path is within the attachments directory (prevent path traversal)
-  const resolved = path.resolve(fullPath)
-  if (!resolved.startsWith(path.resolve(ATTACHMENTS_DIR))) {
-    throw new Error('Invalid file path')
-  }
+  const fullPath = attachmentPath(relativePath)
 
   if (!fs.existsSync(fullPath)) {
     throw new Error('File not found')
@@ -79,13 +80,7 @@ export function downloadFile(relativePath: string): Buffer {
 }
 
 export function deleteFile(relativePath: string): void {
-  const fullPath = path.join(ATTACHMENTS_DIR, relativePath)
-
-  // Ensure the path is within the attachments directory
-  const resolved = path.resolve(fullPath)
-  if (!resolved.startsWith(path.resolve(ATTACHMENTS_DIR))) {
-    throw new Error('Invalid file path')
-  }
+  const fullPath = attachmentPath(relativePath)
 
   if (fs.existsSync(fullPath)) {
     fs.unlinkSync(fullPath)
@@ -111,12 +106,7 @@ export function verifyChecksum(relativePath: string, expectedChecksum: string): 
 }
 
 export function getFileSize(relativePath: string): number {
-  const fullPath = path.join(ATTACHMENTS_DIR, relativePath)
-  const resolved = path.resolve(fullPath)
-
-  if (!resolved.startsWith(path.resolve(ATTACHMENTS_DIR))) {
-    throw new Error('Invalid file path')
-  }
+  const fullPath = attachmentPath(relativePath)
 
   const stats = fs.statSync(fullPath)
   return stats.size

@@ -28,6 +28,7 @@ import { CcEmailsField } from "@/components/ui/CcEmailsField"
 import { SearchableSelect } from "@/components/ui/SearchableSelect"
 import { getList, getManagerEmail } from "@/lib/companyDataStore"
 import { filesToAttachments } from "@/lib/attachments"
+import { useDuplicateRequest } from "@/hooks/useDuplicateRequest"
 
 const BRAND = "#22c55e" // green-500
 
@@ -73,6 +74,7 @@ export function PurchaseForm({ onCancel, editingRequest, isEditing }: { onCancel
     resolver: zodResolver(PurchasePayloadSchema),
     defaultValues: { attachments: [], ccEmails: [] },
   })
+  const duplicateTitle = useDuplicateRequest("purchase", reset)?.title
 
   useEffect(() => {
     if (isEditing && editingRequest?.payload) {
@@ -103,6 +105,10 @@ export function PurchaseForm({ onCancel, editingRequest, isEditing }: { onCancel
   const handleCancel = onCancel ?? (() => router.push("/purchase"))
 
   const onSubmit = async (data: PurchaseForm) => {
+    if (duplicateTitle && data.requestTitle.trim().toLowerCase() === duplicateTitle.trim().toLowerCase()) {
+      window.alert("Please enter a different request title.")
+      return
+    }
     // Auto-CC the Direct Manager. Resolves the manager name to an email via
     // Company Data and appends it to ccEmails (case-insensitive dedupe).
     const managerEmail = data.directManager ? getManagerEmail(data.directManager) : undefined

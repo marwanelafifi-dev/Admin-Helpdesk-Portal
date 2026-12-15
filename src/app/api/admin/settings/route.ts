@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getToken } from "@auth/core/jwt"
+import { auth } from "@/auth"
 import { loadSettingsServer, writeSettingsServer } from "@/lib/settingsServer"
 import { DEFAULT_MAIN_APPS, DEFAULT_PLATFORM_SETTINGS, type FeedbackFunctionId, type MainAppIcon, type SupportFunctionId } from "@/lib/platformSettings"
 
@@ -11,11 +11,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const token = await getToken({
-    req,
-    secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
-    secureCookie: req.nextUrl.protocol === "https:",
-  })
+  const token = (await auth())?.user
   if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   const permissions = (token.permissions as string[]) ?? []

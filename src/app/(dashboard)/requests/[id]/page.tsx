@@ -10,12 +10,13 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { commentsAPI } from "@/lib/apiClient"
 import { buildFinanceExpensePrintTable, canPrintFinanceSignatures, escapePrintHtml, financePrintAttachments, isPrintAttachmentField } from "@/lib/financeRequestPrint"
-import { getRequests, updateStatus, updateAdminCc, getAllCcEmails, initializeMockData, recordCommentActivity, assignRequest, type EngineRequest } from "@/services/engineService"
+import { fetchAuthorizedRequest, updateStatus, updateAdminCc, getAllCcEmails, recordCommentActivity, assignRequest, type EngineRequest } from "@/services/engineService"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
 import { cn, fmtDate, fmtDateTime } from "@/lib/utils"
 import { hasPermission } from "@/lib/access"
 import { requiresManagerApproval, requestApproverLabel, roleToFunctionId, functionForModule } from "@/lib/functionRegistry"
+import { hasStartedApproval } from "@/lib/approvalRules"
 import { createRequestUpdateNotifications, createAssignmentNotifications } from "@/lib/notificationStore"
 import { DecisionEmailStatus } from "@/components/request/DecisionEmailStatus"
 import { CommentsTab } from "@/components/request/CommentsTab"
@@ -71,6 +72,7 @@ interface RequestDetail {
   description?: string
   module: string
   status: string
+  approvalStarted?: boolean
   payload: Record<string, any>
   requesterId: string
   requesterEmail?: string
@@ -348,6 +350,7 @@ export default function RequestDetailPage() {
   }
 
   const financeRequest = request && functionForModule(request.module) === "finance"
+  const financeApprovalLocked = financeRequest && (request.approvalStarted || request.status === "awaiting_approval")
   const canPrintSignatures = request && canPrintFinanceSignatures(request.module, session?.user?.role)
   const hasReimbursementTable = request?.module === "finance_reimbursement"
     && Array.isArray(request.payload.expenseRows) && request.payload.expenseRows.length > 0
@@ -573,37 +576,23 @@ export default function RequestDetailPage() {
 
   const STATUSES = request ? getStatusesByModule(request) : ['new', 'in_progress', 'completed', 'cancelled']
 
+  const requestViewer = session?.user?.id
+  const viewerPermissions = session?.user?.permissions?.join(",")
   useEffect(() => {
+    if (!id || sessionStatus === "loading") return
+    const controller = new AbortController()
+    setRequest(null)
+    setError(null)
+    if (sessionStatus !== "authenticated") {
+      setError("Access restricted")
+      setLoading(false)
+      return
+    }
+
     const fetchRequest = async () => {
       try {
         setLoading(true)
-        initializeMockData()
-
-        // Always load the full request from the server first. The browser
-        // cache may intentionally omit base64 attachment data when
-        // localStorage reaches its quota, so it is not authoritative for
-        // request details or the Attachments tab.
-        let engineRequest: EngineRequest | undefined
-        try {
-          const response = await fetch(`/api/requests?id=${encodeURIComponent(id)}`, {
-            cache: "no-store",
-          })
-          if (response.ok) {
-            const json = await response.json()
-            engineRequest = json?.request as EngineRequest | undefined
-          }
-        } catch {
-          // Fall back to local data below for offline/pending requests.
-        }
-
-        if (!engineRequest) {
-          engineRequest = getRequests().find((req) => req.id === id)
-        }
-
-        if (!engineRequest) {
-          setError("Request not found")
-          return
-        }
+        const engineRequest = await fetchAuthorizedRequest(id, controller.signal)
 
         // Resolve user IDs in the activity log (changedBy) to actual names
         // + emails via the user directory. Without this, the timeline just
@@ -687,6 +676,7 @@ export default function RequestDetailPage() {
           description: (engineRequest.payload?.description as string | undefined) || undefined,
           module: engineRequest.module,
           status: engineRequest.status,
+          approvalStarted: hasStartedApproval(engineRequest),
           payload: engineRequest.payload || {},
           requesterId: engineRequest.requesterId,
           requesterEmail: engineRequest.requesterEmail,
@@ -759,6 +749,7 @@ export default function RequestDetailPage() {
           // Comments are optional, continue without them
         }
 
+        if (controller.signal.aborted) return
         setRequest(foundRequest)
 
         // Restore feedback state if already submitted for this request
@@ -767,7 +758,7 @@ export default function RequestDetailPage() {
           if (res.ok) {
             const data = await res.json()
             const existing = (data.responses ?? []).find((r: any) => r.requestId === foundRequest.id)
-            if (existing) {
+            if (existing && !controller.signal.aborted) {
               setSurveySubmitted(true)
               setSurveyRating(existing.rating ?? 0)
               setSurveyComment(existing.comment ?? "")
@@ -775,17 +766,15 @@ export default function RequestDetailPage() {
           }
         } catch { /* feedback state restore is best-effort */ }
       } catch (err) {
-        console.error("Failed to fetch request:", err)
-        setError(err instanceof Error ? err.message : "Failed to fetch request")
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Failed to fetch request")
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
 
-    if (id) {
-      fetchRequest()
-    }
-  }, [id])
+    void fetchRequest()
+    return () => controller.abort()
+  }, [id, requestViewer, session?.user?.role, sessionStatus, viewerPermissions])
 
   // Mark comments as viewed
   useEffect(() => {
@@ -905,7 +894,7 @@ export default function RequestDetailPage() {
                       <Printer className="h-4 w-4" /> Print with Attachments
                     </Button>}
                     {printError && <p role="alert" className="text-sm text-destructive">{printError}</p>}
-                    {canEditRequest && (
+                    {canEditRequest && !financeApprovalLocked && (
                       <Button
                         variant="outline"
                         onClick={() => window.open(`/${request.module}/new?id=${request.id}`, '_blank')}
@@ -917,6 +906,9 @@ export default function RequestDetailPage() {
                 </div>
                 <h1 className="text-3xl font-bold tracking-tight">{request.title}</h1>
                 <p className="text-sm text-muted-foreground mt-1">Request ID: {request.id}</p>
+                {canEditRequest && financeApprovalLocked && (
+                  <p className="mt-1 text-sm text-muted-foreground">Request details and files are locked because approval has started.</p>
+                )}
               </div>
             </div>
 
@@ -1257,7 +1249,7 @@ export default function RequestDetailPage() {
               }}
               onDeleteComment={async (commentId) => {
                 try {
-                  await commentsAPI.delete(commentId)
+                  await commentsAPI.delete(request.id, commentId)
                   // Refetch comments without reloading
                   await fetchComments(request.id)
                 } catch (error) {

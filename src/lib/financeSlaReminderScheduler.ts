@@ -1,5 +1,6 @@
 import { addWorkingDays, cairoDate, dateKey, isWorkingDay, type LocalDate } from "./requestSlaCalendar"
-import { functionForModule, requestDetailPathForModule, roleToFunctionId } from "@/lib/functionRegistry"
+import { functionForModule, requestDetailPathForModule, requiresManagerApproval, roleToFunctionId } from "@/lib/functionRegistry"
+import { managerApprovalDate } from "@/lib/approvalRules"
 import { slaReminderStores, type SlaPortal } from "@/lib/financeSlaReminderStore"
 import { FUNCTION_EMAILS } from "@/lib/emailConfig"
 import { canAccessRequest } from "@/lib/requestAccess"
@@ -23,31 +24,10 @@ type SlaStart = { at: string; basis: "submission" | "approval" }
 let started = false
 const sendingReminderEmails = new Set<string>()
 
-function approvalReceivedAt(request: EngineRequest): string | null {
-  const history = [...(request.statusHistory ?? [])].sort((a, b) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
-  for (let index = 0; index < history.length; index += 1) {
-    const entry = history[index]
-    if (String(entry.status) !== "in_progress") continue
-    const previousWasAwaiting = history.slice(0, index).some((item) => item.status === "awaiting_approval")
-    if (previousWasAwaiting || entry.comment?.toLowerCase().includes("approved")) return entry.changedAt
-  }
-  return null
-}
-
-function requestRequiresApproval(request: EngineRequest): boolean {
-  const payload = request.payload as Record<string, unknown>
-  if (request.module === "finance_travel_reimbursement") return true
-  if (request.module === "finance_reimbursement") return payload.poOption === "no_po"
-  if (request.module === "finance_invoice_payment") {
-    return Boolean(String(payload.approverEmail ?? "").trim() || String(payload.directManagerEmail ?? "").trim() || request.statusHistory?.some((item) => item.status === "awaiting_approval"))
-  }
-  return false
-}
-
 function resolveSlaStart(request: EngineRequest): SlaStart | null {
-  const approvedAt = approvalReceivedAt(request)
+  const approvedAt = managerApprovalDate(request)
   if (approvedAt) return { at: approvedAt, basis: "approval" }
-  if (requestRequiresApproval(request) || request.status === "awaiting_approval") return null
+  if (requiresManagerApproval(request) || request.status === "awaiting_approval") return null
   return { at: request.createdAt, basis: "submission" }
 }
 

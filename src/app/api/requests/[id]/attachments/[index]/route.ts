@@ -3,11 +3,22 @@ import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { commentsStore } from "@/lib/commentsStore"
 import { attachmentStore } from "@/lib/attachmentStore"
+import { attachmentResponseHeaders } from "@/lib/attachmentResponse"
 import { downloadFile } from "@/lib/fileStorage"
 import { deleteFile } from "@/lib/fileStorage"
-import { canAccessRequest } from "@/lib/requestAccess"
+import { canAccessRequest, canModifyRequestAttachments } from "@/lib/requestAccess"
 
 export const runtime = "nodejs"
+
+function serveStoredAttachment(attachment: NonNullable<ReturnType<typeof attachmentStore.getById>>) {
+  try {
+    return new NextResponse(new Uint8Array(downloadFile(attachment.filePath)), {
+      headers: attachmentResponseHeaders(attachment.fileName, attachment.mimeType),
+    })
+  } catch {
+    return NextResponse.json({ error: "File not found on disk" }, { status: 404 })
+  }
+}
 
 /**
  * GET /api/requests/:id/attachments/:index
@@ -37,24 +48,7 @@ export async function GET(
 
   // ── 1. Try server-stored attachment first (new system) ──────────────────────
   const serverAtt = attachmentStore.getById(index)
-  if (serverAtt && serverAtt.requestId === id) {
-    try {
-      const buffer = downloadFile(serverAtt.filePath)
-      const mime = serverAtt.mimeType || "application/octet-stream"
-      const viewableTypes = ["image/", "application/pdf", "text/"]
-      const isViewable = viewableTypes.some((t) => mime.startsWith(t))
-      return new NextResponse(new Uint8Array(buffer), {
-        status: 200,
-        headers: {
-          "Content-Type": mime,
-          "Content-Disposition": `${isViewable ? "inline" : "attachment"}; filename="${encodeURIComponent(serverAtt.fileName)}"`,
-          "Cache-Control": "private, max-age=3600",
-        },
-      })
-    } catch {
-      return NextResponse.json({ error: "File not found on disk" }, { status: 404 })
-    }
-  }
+  if (serverAtt?.requestId === id) return serveStoredAttachment(serverAtt)
 
   // ── 2. Fall back to base64 data: URL in request payload (legacy) ────────────
   const request = requestStore.getAll().find((r) => r.id === id)
@@ -87,40 +81,30 @@ export async function GET(
     return NextResponse.json({ error: "Invalid attachment" }, { status: 400 })
   }
 
-  // Server URL stored as /api/... path — redirect to download route
-  if (att.url.startsWith("/api/")) {
-    return NextResponse.redirect(new URL(att.url, process.env.NEXTAUTH_URL || "http://localhost:3003"))
-  }
-
+  // Older payloads can reference a managed upload by URL instead of by its ID.
   if (!att.url.startsWith("data:")) {
-    return NextResponse.redirect(att.url)
+    const storedUrl = /^\/api\/requests\/([^/]+)\/attachments\/([\w-]+)\/download$/.exec(att.url)
+    const stored = storedUrl?.[1] === id ? attachmentStore.getById(storedUrl[2]) : undefined
+    if (stored?.requestId === id) return serveStoredAttachment(stored)
+    return NextResponse.json({ error: "Attachment is unavailable" }, { status: 404 })
   }
 
-  const match = att.url.match(/^data:([^;,]+)?(?:;base64)?,(.*)$/)
+  const match = att.url.match(/^data:([^;,]+)?(;base64)?,(.*)$/)
   if (!match) {
     return NextResponse.json({ error: "Malformed data URL" }, { status: 400 })
   }
-  const mime = att.mimeType || match[1] || "application/octet-stream"
-  const isBase64 = att.url.includes(";base64,")
-  const data = match[2] || ""
+  const mime = match[1] || att.mimeType
+  const data = match[3] || ""
 
   let buffer: Buffer
   try {
-    buffer = isBase64 ? Buffer.from(data, "base64") : Buffer.from(decodeURIComponent(data), "utf-8")
+    buffer = match[2] ? Buffer.from(data, "base64") : Buffer.from(decodeURIComponent(data), "utf-8")
   } catch {
     return NextResponse.json({ error: "Failed to decode attachment" }, { status: 500 })
   }
 
-  const viewableTypes = ["image/", "application/pdf", "text/"]
-  const isViewable = viewableTypes.some((t) => mime.startsWith(t))
-
   return new NextResponse(new Uint8Array(buffer), {
-    status: 200,
-    headers: {
-      "Content-Type": mime,
-      "Content-Disposition": `${isViewable ? "inline" : "attachment"}; filename="${encodeURIComponent(att.name || "attachment")}"`,
-      "Cache-Control": "private, max-age=300",
-    },
+    headers: attachmentResponseHeaders(att.name || "attachment", mime),
   })
 }
 
@@ -140,12 +124,21 @@ export async function DELETE(
 
     const { id, index } = await params
 
+    if (!canAccessRequest(session.user, id)) {
+      return NextResponse.json({ error: "Access restricted" }, { status: 403 })
+    }
     const attachment = attachmentStore.getById(index)
     if (!attachment || attachment.requestId !== id) {
       return NextResponse.json({ error: "Attachment not found" }, { status: 404 })
     }
 
-    deleteFile(attachment.filePath)
+    if (!canModifyRequestAttachments(session.user, id, attachment.uploadedBy)) {
+      return NextResponse.json({ error: "Attachment changes are not permitted." }, { status: 403 })
+    }
+    // Older uploads could share a disk path. Keep the file for surviving references.
+    if (!attachmentStore.getAll().some(other => other.id !== index && other.filePath === attachment.filePath)) {
+      deleteFile(attachment.filePath)
+    }
     attachmentStore.delete(index)
 
     return NextResponse.json({ success: true })

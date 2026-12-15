@@ -1,7 +1,9 @@
 "use client"
 
+import { invoiceCurrencyTotals } from "@/lib/invoiceCurrencyTotals"
+
 import { FileDropArea } from "@/components/ui/FileDropArea"
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
 import { useForm, Controller, useFieldArray, useWatch } from "react-hook-form"
@@ -12,7 +14,7 @@ import {
   PAYMENT_METHODS,
   InvoicePaymentPayloadSchema,
 } from "./invoicePayment.schema"
-import { submitRequest, updateRequest, updateStatus, pushToServer, type EngineRequest } from "@/services/engineService"
+import { submitRequestWithDocuments, updateRequest, updateStatus, pushToServer, type DocumentSubmissionAttempt, type EngineRequest } from "@/services/engineService"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -34,6 +36,7 @@ const BRAND = "#d97706" // amber-600 — Finance brand color
 const CURRENCY_OPTIONS: string[] = [...INVOICE_PAYMENT_CURRENCIES]
 
 type InvoicePaymentFormValues = z.infer<typeof InvoicePaymentPayloadSchema>
+type InvoicePaymentFormInput = z.input<typeof InvoicePaymentPayloadSchema>
 
 const EMPTY_INVOICE_ROW = { supplier: "", supplierName: "", poNumber: "", otherDescription: "", amount: 0, currency: "USD" as const, paymentMethod: "Wire Transfer" as const }
 
@@ -72,6 +75,7 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
   const [invoiceFileError, setInvoiceFileError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState("")
   const [savedRequestId, setSavedRequestId] = useState("")
+  const submission = useRef<DocumentSubmissionAttempt>({})
   const [suppliers, setSuppliers] = useState<string[]>([])
   const [managers, setManagers] = useState<string[]>([])
   useEffect(() => {
@@ -79,18 +83,14 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
     setManagers(getList("managers"))
   }, [])
 
-  const { register, control, handleSubmit, watch, setValue, setError, formState: { errors, isSubmitting }, reset } = useForm<InvoicePaymentFormValues>({
+  const { register, control, handleSubmit, watch, setValue, setError, formState: { errors, isSubmitting }, reset } = useForm<InvoicePaymentFormInput, unknown, InvoicePaymentFormValues>({
     resolver: zodResolver(InvoicePaymentPayloadSchema),
     defaultValues: { priority: "Normal", poOrContract: "po", poNumbers: [], invoiceRows: [{ ...EMPTY_INVOICE_ROW }], directManager: "", approverEmail: "", approverName: "", additionalNotes: "", ccEmails: [] },
   })
 
   const { fields: invoiceFields, append: appendInvoice, remove: removeInvoice } = useFieldArray({ control, name: "invoiceRows" })
   const invoiceRows = useWatch({ control, name: "invoiceRows" }) ?? []
-  const invoiceTotalsByCurrency = invoiceRows.reduce<Record<string, number>>((totals, row) => {
-    const currency = row.currency || "USD"
-    totals[currency] = (totals[currency] ?? 0) + (Number.isFinite(Number(row.amount)) ? Number(row.amount) : 0)
-    return totals
-  }, {})
+  const invoiceTotalsByCurrency = Object.fromEntries(invoiceCurrencyTotals({ invoiceRows }))
   const poOrContract = watch("poOrContract")
   const requiresManagerApproval = poOrContract !== "po"
   const poApproverEmail = watch("approverEmail") ?? ""
@@ -176,7 +176,16 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
     const primaryRow = resolvedInvoiceRows[0]
     const approverEmail = data.poOrContract === "po" && (canSelectPoApprover || isEditing) ? data.approverEmail?.trim().toLowerCase() || "" : ""
     const approverName = approverEmail ? data.approverName?.trim() || approverEmail : ""
-    const payload = { ...data, approverEmail, approverName, invoiceRows: resolvedInvoiceRows, supplier: primaryRow.supplier, poNumbers: resolvedInvoiceRows.map((row) => row.poNumber).filter(Boolean), amount: resolvedInvoiceRows.reduce((sum, row) => sum + Number(row.amount || 0), 0), currency: primaryRow.currency, paymentMethod: primaryRow.paymentMethod, directManagerEmail, directManager }
+    const totals = invoiceCurrencyTotals({ invoiceRows: resolvedInvoiceRows })
+    const payload = {
+      ...data, approverEmail, approverName, invoiceRows: resolvedInvoiceRows,
+      supplier: primaryRow.supplier,
+      poNumbers: resolvedInvoiceRows.map(row => row.poNumber).filter(Boolean),
+      amount: totals.length === 1 ? totals[0][1] : undefined,
+      currency: totals.length === 1 ? primaryRow.currency : undefined,
+      invoiceTotalsByCurrency: Object.fromEntries(totals),
+      paymentMethod: primaryRow.paymentMethod, directManagerEmail, directManager,
+    }
     let redirectTo: string | null = null
     try {
       if (isEditing && editingRequest) {
@@ -198,33 +207,23 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
           await updateStatus(editingRequest.id, "awaiting_approval", session?.user?.id || "USR-001")
         }
       } else {
-        // 1. Create request first (server-assigns the ID)
-        const newReq = await submitRequest("finance_invoice_payment", payload as any, {
+        const newReq = await submitRequestWithDocuments("finance_invoice_payment", {
           title: data.requestTitle,
           requesterId: session?.user?.id || "USR-001",
           requesterName: session?.user?.name || session?.user?.email || "Current User",
           requesterEmail: session?.user?.email || "user@si-ware.com",
-        })
-        setSavedRequestId(newReq.id)
-
-        // 2. Upload every selected invoice plus any additional files, then
-        // retain both the legacy primary invoice and the full invoice set.
-        const filesToUpload = [...invoiceFiles, ...additionalFiles]
-        if (filesToUpload.length > 0) {
-          const attachments = await filesToAttachments(filesToUpload, newReq.id)
+        }, submission.current, async (draftId) => {
+          const attachments = await filesToAttachments([...invoiceFiles, ...additionalFiles], draftId)
           const invoiceAttachments = attachments.slice(0, invoiceFiles.length)
-          const additionalAttachments = attachments.slice(invoiceFiles.length)
-          const updated = updateRequest(newReq.id, {
+          return {
             ...payload,
             invoiceFile: invoiceAttachments[0],
             invoiceAttachments,
-            additionalAttachments,
-          } as any, { title: data.requestTitle }, false)
-          if (!updated || !await pushToServer(updated)) throw new Error("Could not save the invoice attachment.")
-        }
-
-
-        if (data.poOrContract === "po" && approverEmail) {
+            additionalAttachments: attachments.slice(invoiceFiles.length),
+          }
+        })
+        setSavedRequestId(newReq.id)
+        if (newReq.status === "new" && newReq.payload.poOrContract === "po" && newReq.payload.approverEmail) {
           await updateStatus(newReq.id, "awaiting_approval", session?.user?.id || "USR-001")
         }
       }

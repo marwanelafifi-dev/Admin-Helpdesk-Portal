@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { commentsStore } from "@/lib/commentsStore"
 import { canAccessRequest } from "@/lib/requestAccess"
+import { attachmentResponseHeaders } from "@/lib/attachmentResponse"
 
 export const runtime = "nodejs"
 
@@ -30,10 +31,6 @@ export async function GET(
   const fileName = attachment.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 160) || "comment-attachment"
   const bytes = Buffer.from(match[2].replace(/\s/g, ""), "base64")
   return new NextResponse(new Uint8Array(bytes), {
-    headers: {
-      "Content-Type": match[1] || "application/octet-stream",
-      "Content-Disposition": `inline; filename="${encodeURIComponent(fileName)}"`,
-      "Cache-Control": "private, max-age=300",
-    },
+    headers: attachmentResponseHeaders(fileName, match[1]),
   })
 }

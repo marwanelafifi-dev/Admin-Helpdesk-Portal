@@ -63,7 +63,7 @@ const TripCostsSchema = z.object({
 
 const PaymentMethodSchema = z.object({
   paymentMethod: z.enum(PAYMENT_METHODS, {
-    errorMap: () => ({ message: "Payment method is required" })
+    error: "Payment method is required"
   }),
   paymentCurrency: z.enum(CURRENCIES),
   paymentAmount: z.number().min(0).default(0),
@@ -146,7 +146,7 @@ export const VisaApplicationFormSchema = z
     othersAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
     currency: z.enum(CURRENCIES),
     estimatedTotalCosts: z.union([z.string(), z.number()]).transform(v => Number(v) || 0),
-    paymentMethod: z.enum(PAYMENT_METHODS, { errorMap: () => ({ message: "Payment method is required" }) }),
+    paymentMethod: z.enum(PAYMENT_METHODS, { error: "Payment method is required" }),
     paymentAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
     cashAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
     creditCardAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
@@ -185,7 +185,7 @@ export const HotelFlightReservationFormSchema = z
     othersAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
     currency: z.enum(CURRENCIES),
     estimatedTotalCosts: z.union([z.string(), z.number()]).transform(v => Number(v) || 0),
-    paymentMethod: z.enum(PAYMENT_METHODS, { errorMap: () => ({ message: "Payment method is required" }) }),
+    paymentMethod: z.enum(PAYMENT_METHODS, { error: "Payment method is required" }),
     paymentAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
     cashAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
     creditCardAmount: z.union([z.string(), z.number()]).default(0).transform(v => Number(v) || 0),
@@ -214,3 +214,4 @@ export type TravelPayload = z.infer<typeof TravelPayloadSchema>
 export type VisaApplicationForm = z.infer<typeof VisaApplicationFormSchema>
 export type HotelFlightReservationForm = z.infer<typeof HotelFlightReservationFormSchema>
 export type TravelForm = z.infer<typeof TravelFormSchema>
+export type TravelFormInput = z.input<typeof TravelFormSchema>

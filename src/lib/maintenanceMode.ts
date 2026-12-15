@@ -1,5 +1,6 @@
 import fs from "fs"
 import path from "path"
+import { randomUUID } from "crypto"
 
 /**
  * Maintenance mode + force-signout state, persisted server-side so it
@@ -57,44 +58,46 @@ const DEFAULTS: MaintenanceState = {
 
 const STORE_PATH = path.join(process.cwd(), "data", "maintenance.json")
 
-function ensureStore() {
-  const dir = path.dirname(STORE_PATH)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  if (!fs.existsSync(STORE_PATH)) {
-    fs.writeFileSync(STORE_PATH, JSON.stringify(DEFAULTS, null, 2), "utf-8")
-  }
-}
-
-export function readMaintenanceState(): MaintenanceState {
+export function readMaintenanceState({ strict = false } = {}): MaintenanceState {
   try {
-    ensureStore()
     const raw = fs.readFileSync(STORE_PATH, "utf-8")
     const parsed = JSON.parse(raw) as Partial<MaintenanceState>
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+        (parsed.sessionMinVersion !== undefined && (!Number.isFinite(parsed.sessionMinVersion) || parsed.sessionMinVersion < 0))) {
+      throw new Error("Invalid maintenance state")
+    }
     return {
       maintenance: typeof parsed.maintenance === "boolean" ? parsed.maintenance : DEFAULTS.maintenance,
       maintenanceMessage: typeof parsed.maintenanceMessage === "string" ? parsed.maintenanceMessage : DEFAULTS.maintenanceMessage,
       sessionMinVersion: typeof parsed.sessionMinVersion === "number" ? parsed.sessionMinVersion : DEFAULTS.sessionMinVersion,
       scheduledMaintenance: parsed.scheduledMaintenance ?? DEFAULTS.scheduledMaintenance,
     }
-  } catch {
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     return { ...DEFAULTS }
   }
 }
 
 export function writeMaintenanceState(next: Partial<MaintenanceState>): MaintenanceState {
-  const current = readMaintenanceState()
+  const current = readMaintenanceState({ strict: true })
   const merged: MaintenanceState = {
     maintenance: typeof next.maintenance === "boolean" ? next.maintenance : current.maintenance,
     maintenanceMessage: typeof next.maintenanceMessage === "string" ? next.maintenanceMessage : current.maintenanceMessage,
     sessionMinVersion: typeof next.sessionMinVersion === "number" ? next.sessionMinVersion : current.sessionMinVersion,
     scheduledMaintenance: next.scheduledMaintenance ?? current.scheduledMaintenance,
   }
-  ensureStore()
-  fs.writeFileSync(STORE_PATH, JSON.stringify(merged, null, 2), "utf-8")
+  fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true })
+  const tmp = STORE_PATH + "." + randomUUID() + ".tmp"
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), { encoding: "utf-8", mode: 0o600 })
+    fs.renameSync(tmp, STORE_PATH)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
   return merged
 }
 
 /** Bump the session min-version to now → every existing JWT becomes stale. */
 export function bumpSessionMinVersion(): MaintenanceState {
-  return writeMaintenanceState({ sessionMinVersion: Math.floor(Date.now() / 1000) })
+  return writeMaintenanceState({ sessionMinVersion: Date.now() / 1000 })
 }

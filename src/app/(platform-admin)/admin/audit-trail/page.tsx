@@ -73,16 +73,6 @@ async function buildUserMap(): Promise<Record<string, string>> {
     }
   } catch {}
 
-  // Secondary: requests in localStorage (requester name by ID)
-  try {
-    const raw = localStorage.getItem("arp_requests")
-    const requests: any[] = raw ? JSON.parse(raw) : []
-    requests.forEach((req: any) => {
-      if (req.requesterId && req.requesterName) map[req.requesterId] = req.requesterName
-      if (req.requesterEmail && req.requesterName) map[req.requesterEmail] = req.requesterName
-    })
-  } catch {}
-
   // Tertiary: tasks
   try {
     const raw = localStorage.getItem("admin_tasks")
@@ -158,7 +148,7 @@ async function buildAuditLog(): Promise<AuditEntry[]> {
   const entries: AuditEntry[] = []
   const userMap = await buildUserMap()
 
-  // Fetch requests from server (authoritative) and fall back to localStorage
+  // Fetch requests with the current account's scope.
   let requests: any[] = []
   try {
     const res = await fetch("/api/requests", { cache: "no-store" })
@@ -167,12 +157,6 @@ async function buildAuditLog(): Promise<AuditEntry[]> {
       requests = Array.isArray(json?.data) ? json.data : []
     }
   } catch {}
-  if (requests.length === 0) {
-    try {
-      const raw = localStorage.getItem("arp_requests")
-      requests = raw ? JSON.parse(raw) : []
-    } catch {}
-  }
 
   // --- Requests ---
   try {

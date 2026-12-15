@@ -118,16 +118,16 @@ export const commentsAPI = {
     return result.data || result
   },
 
-  delete: (commentId: string) =>
-    fetch(`${API_BASE}/requests/comments/${commentId}`, {
+  delete: (requestId: string, commentId: string) =>
+    fetch(`${API_BASE}/requests/comments/${encodeURIComponent(commentId)}?requestId=${encodeURIComponent(requestId)}`, {
       method: 'DELETE',
     }).then(r => {
       if (!r.ok) throw new Error(`API Error: ${r.status}`)
       return r.json()
     }),
 
-  update: (commentId: string, content: string) =>
-    fetch(`${API_BASE}/requests/comments/${commentId}`, {
+  update: (requestId: string, commentId: string, content: string) =>
+    fetch(`${API_BASE}/requests/comments/${encodeURIComponent(commentId)}?requestId=${encodeURIComponent(requestId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content }),

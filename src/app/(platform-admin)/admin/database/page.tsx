@@ -24,7 +24,7 @@ import {
 import { fmtDateTime } from "@/lib/utils"
 import type { DeletedRequest } from "@/lib/deletedRequestStore"
 import { logAuditEvent } from "@/lib/auditLog"
-import type { EngineRequest } from "@/services/engineService"
+import { clearRequestCache, getRequests, syncFromServer, type EngineRequest } from "@/services/engineService"
 import { getRequestCompany } from "@/lib/userCompany"
 import { FUNCTION_TEAM_ROLE, functionForModule, functionsForLegacyRequestId } from "@/lib/functionRegistry"
 
@@ -266,6 +266,9 @@ const SERVER_FILE_STORES = [
 const SERVER_CLEAR_FILE_BY_KEY: Record<string, string> = {
   "server:comments": "comments.json",
   "server:announcements": "announcements.json",
+  "server:company-data": "company-data.json",
+  "server:company-data-buchi": "company-data-buchi.json",
+  "server:user-feedback": "user-feedback.json",
   "server:notices": "notices.json",
   "server:notifications": "notifications.json",
   "server:attachments": "attachments.json",
@@ -277,14 +280,6 @@ const SERVER_CLEAR_FILE_BY_KEY: Record<string, string> = {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-function getRequests(): Array<Pick<EngineRequest, "module" | "payload">> {
-  if (typeof window === "undefined") return []
-  try {
-    const raw = localStorage.getItem("arp_requests")
-    return raw ? JSON.parse(raw) : []
-  } catch { return [] }
-}
 
 function matchesRequestModule(request: Pick<EngineRequest, "module" | "payload">, definition: ClearModuleDefinition): boolean {
   if (request.module !== definition.storageModule) return false
@@ -298,13 +293,6 @@ function matchesRequestModule(request: Pick<EngineRequest, "module" | "payload">
 
 function getRequestModuleDefinition(request: Pick<EngineRequest, "module" | "payload">): ClearModuleDefinition | undefined {
   return REQUEST_MODULES.find((definition) => matchesRequestModule(request, definition))
-}
-
-function clearModuleRequests(definition: ClearModuleDefinition): number {
-  const all = getRequests()
-  const filtered = all.filter((request) => !matchesRequestModule(request, definition))
-  localStorage.setItem("arp_requests", JSON.stringify(filtered))
-  return all.length - filtered.length
 }
 
 function clearFeedbackCacheForFunction(functionId: "admin" | "hr" | "finance") {
@@ -338,6 +326,7 @@ async function collectBackup(): Promise<BackupManifest> {
   // Discover all owned keys at runtime (registry + any present arp_*/admin_*/feedback_* keys)
   // so newly-added stores are captured even if the developer forgot to register them.
   discoverAllOwnedKeys().forEach((key) => {
+    if (key === "arp_requests" || key === "arp_pending_push") return
     const raw = localStorage.getItem(key)
     if (raw) { try { data[key] = JSON.parse(raw) } catch { data[key] = raw } }
   })
@@ -383,15 +372,17 @@ async function restoreBackup(manifest: BackupManifest) {
   // key — fine, we just skip it and the user keeps whatever the server has.
   // Restore the server first: if its integrity validation or safety restore
   // fails, browser data is left untouched instead of creating a split state.
-  if (manifest.serverData && Object.keys(manifest.serverData).length > 0) {
+  const hasServerData = Boolean(manifest.serverData && Object.keys(manifest.serverData).length > 0)
+  const legacyRequests = manifest.data?.arp_requests
+  if (hasServerData || Array.isArray(legacyRequests)) {
     try {
       const res = await fetch("/api/admin/server-data", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          data: manifest.serverData,
+          data: hasServerData ? manifest.serverData : { "requests.json": legacyRequests },
           attachmentFiles: manifest.attachmentFiles,
-          manifest,
+          manifest: hasServerData ? manifest : undefined,
         }),
       })
       const json = await res.json().catch(() => ({}))
@@ -411,9 +402,12 @@ async function restoreBackup(manifest: BackupManifest) {
   // Apply browser data only after the server has accepted and completed its
   // portion of the restore.
   Object.entries(manifest.data ?? {}).forEach(([key, value]) => {
+    if (key === "arp_requests" || key === "arp_pending_push") return
     try { localStorage.setItem(key, JSON.stringify(value)); restored.push(key) }
     catch { skipped.push(key) }
   })
+  clearRequestCache()
+  await syncFromServer()
 
   return { restored, skipped }
 }
@@ -912,6 +906,10 @@ export default function DatabasePage() {
 
   // ── Recycle Bin: Purge one ────────────────────────────────────────────────
   async function handlePurgeOne(id: string) {
+    await beginProtectedDatabaseAction("purge", () => performPurgeOne(id))
+  }
+
+  async function performPurgeOne(id: string) {
     setDeletedStatus({ type: "idle", message: "" })
     setConfirmPurgeId(null)
     try {
@@ -926,6 +924,10 @@ export default function DatabasePage() {
 
   // ── Recycle Bin: Purge all ────────────────────────────────────────────────
   async function handlePurgeAll() {
+    await beginProtectedDatabaseAction("purge", performPurgeAll)
+  }
+
+  async function performPurgeAll() {
     setDeletedStatus({ type: "idle", message: "" })
     setShowPurgeAllConfirm(false)
     setPurgeAllConfirmText("")
@@ -933,7 +935,7 @@ export default function DatabasePage() {
       const res = await fetch("/api/requests/deleted", { method: "DELETE" })
       if (!res.ok) throw new Error(await res.text())
       setDeletedRequests([])
-      setDeletedStatus({ type: "success", message: "Recycle bin emptied — all deleted requests permanently purged." })
+      setDeletedStatus({ type: "success", message: "The deleted requests visible to you were permanently purged." })
     } catch (e: any) {
       setDeletedStatus({ type: "error", message: `Purge all failed: ${e?.message ?? "Unknown error"}` })
     }
@@ -1027,7 +1029,11 @@ export default function DatabasePage() {
   async function handleImportRequests(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
+    e.target.value = ""
+    await beginProtectedDatabaseAction("restore", () => performImportRequests(file, importModule))
+  }
 
+  async function performImportRequests(file: File, selectedModule: string) {
     setImportingRequests(true)
     setImportStatus({ type: "idle", message: "" })
 
@@ -1038,7 +1044,7 @@ export default function DatabasePage() {
         throw new Error("The JSON file does not contain any requests.")
       }
 
-      const importDefinition = REQUEST_MODULES.find((definition) => definition.id === importModule)
+      const importDefinition = REQUEST_MODULES.find((definition) => definition.id === selectedModule)
       if (!importDefinition) throw new Error("Select a valid module before importing.")
       const mismatched = requests.find((request) =>
         request?.module !== importDefinition.storageModule || !matchesRequestModule(request as EngineRequest, importDefinition)
@@ -1057,14 +1063,7 @@ export default function DatabasePage() {
       const json = await res.json()
       if (!res.ok) throw new Error(json.error ?? "Import failed")
 
-      const syncRes = await fetch("/api/requests", { cache: "no-store" })
-      if (syncRes.ok) {
-        const syncJson = await syncRes.json()
-        if (Array.isArray(syncJson?.data)) {
-          localStorage.setItem("arp_requests", JSON.stringify(syncJson.data))
-          window.dispatchEvent(new Event("arp:storage"))
-        }
-      }
+      await syncFromServer()
 
       const moduleLabel = importDefinition.label
       const importedCount = Number(json.imported) || requests.length
@@ -1099,18 +1098,21 @@ export default function DatabasePage() {
   }
 
   async function performClearAll() {
-    const cleared = clearAllOwnedKeys()
     // Wipe every clearable server-side file: requests.json, comments.json,
     // feedback.json, company-data.json. users.json / roles.json are
     // intentionally `clearable: false` so admins can't lock themselves out.
     let serverCleared = 0
     try {
       const res = await fetch("/api/admin/server-data", { method: "DELETE" })
-      if (res.ok) {
-        const json = await res.json()
-        serverCleared = Array.isArray(json.cleared) ? json.cleared.length : 0
-      }
-    } catch { /* best-effort */ }
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? "Could not clear portal data.")
+      serverCleared = Array.isArray(json.cleared) ? json.cleared.length : 0
+    } catch (error) {
+      setClearAllStatus({ type: "error", message: error instanceof Error ? error.message : "Could not clear portal data." })
+      return
+    }
+    const cleared = clearAllOwnedKeys()
+    clearRequestCache()
     // Tell every open tab to forget its localStorage cache (engine + company
     // data sync hooks listen for this and refetch from the now-empty server).
     try {
@@ -1137,28 +1139,28 @@ export default function DatabasePage() {
   }
 
   async function performClearModule(moduleId: string) {
-    // Wipe both browser cache AND the server-side store so the next
-    // sync doesn't immediately repopulate the cleared rows.
     const definition = REQUEST_MODULES.find((module) => module.id === moduleId)
     if (!definition) return
-    const removedLocal = clearModuleRequests(definition)
     let serverRemoved = 0
     try {
       const params = new URLSearchParams({ module: definition.storageModule })
       if (definition.subtype) params.set("requestType", definition.subtype)
       const res = await fetch(`/api/requests?${params}`, { method: "DELETE" })
-      if (res.ok) {
-        const json = await res.json()
-        serverRemoved = typeof json.removed === "number" ? json.removed : 0
-      }
-    } catch { /* best-effort */ }
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error ?? "Could not clear module data.")
+      serverRemoved = typeof json.removed === "number" ? json.removed : 0
+    } catch (error) {
+      setModuleStatus({ type: "error", message: error instanceof Error ? error.message : "Could not clear module data." })
+      return
+    }
+    await syncFromServer()
     // Tell every open tab to invalidate its cache and pull fresh.
     try {
       window.dispatchEvent(new Event("arp:storage"))
       localStorage.setItem("arp_global_clear_broadcast", String(Date.now()))
     } catch {}
     const label = definition.label
-    const removed = Math.max(removedLocal, serverRemoved)
+    const removed = serverRemoved
     setModuleCounts((previous) => ({ ...previous, [moduleId]: 0 }))
     logAuditEvent({ actor: actorName, actorEmail, action: "database_clear", targetId: moduleId, targetTitle: `Clear Module: ${label}`, module: "database", details: `${removed} ${label} request${removed !== 1 ? "s" : ""} permanently deleted` })
     setConfirmModule(null)
@@ -1186,20 +1188,16 @@ export default function DatabasePage() {
         if (!response.ok) throw new Error(await response.text())
         clearNotificationCacheForFunction(notificationFunction)
       } else if (key === "arp_requests") {
-        await fetch("/api/requests", { method: "DELETE" })
+        const response = await fetch("/api/requests", { method: "DELETE" })
+        if (!response.ok) throw new Error(await response.text())
+        clearRequestCache()
       } else if (key === "feedback_surveys" || key === "feedback_responses") {
-        await fetch("/api/feedback/responses", { method: "DELETE" })
+        const response = await fetch("/api/feedback/responses", { method: "DELETE" })
+        if (!response.ok) throw new Error(await response.text())
       } else if (key === "arp_company_data" || key === "arp_company_data_buchi") {
-        // Reset to the canonical empty shape so dropdowns just show empty.
-        const company = key.endsWith("_buchi") ? "buchi" : "siware"
-        await fetch(`/api/company-data?company=${company}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            suppliers: [], cost_centers: [], managers: [], authorized_managers: [], travel_expense_descriptions: [],
-            carriers: [], departments: [], sectors: [],
-          }),
-        })
+        const file = key.endsWith("_buchi") ? "company-data-buchi.json" : "company-data.json"
+        const response = await fetch(`/api/admin/server-data?file=${file}`, { method: "DELETE" })
+        if (!response.ok) throw new Error(await response.text())
       }
     } catch {
       setStoreStatus({ type: "error", message: "Failed to clear server-side data." })
@@ -1237,60 +1235,21 @@ export default function DatabasePage() {
     const label = store?.label ?? key
     try {
       if (key === "server:requests") {
-        await fetch("/api/requests", { method: "DELETE" })
-        try { localStorage.removeItem("arp_requests") } catch {}
+        const response = await fetch("/api/requests", { method: "DELETE" })
+        if (!response.ok) throw new Error(await response.text())
+        clearRequestCache()
         setModuleCounts(Object.fromEntries(REQUEST_MODULES.map(({ id }) => [id, 0])))
-      } else if (key === "server:comments") {
-        await fetch("/api/admin/server-data", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ data: { "comments.json": {} } }),
-        })
       } else if (key === "server:feedback") {
-        await fetch("/api/feedback/responses", { method: "DELETE" })
+        const response = await fetch("/api/feedback/responses", { method: "DELETE" })
+        if (!response.ok) throw new Error(await response.text())
         try { localStorage.removeItem("feedback_surveys"); localStorage.removeItem("feedback_responses") } catch {}
-      } else if (key === "server:announcements") {
-        await fetch("/api/admin/server-data", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ data: { "announcements.json": { sent: [], drafts: [], templates: [] } } }),
-        })
-      } else if (key === "server:company-data") {
-        const empty = { suppliers: [], cost_centers: [], managers: [], authorized_managers: [], travel_expense_descriptions: [], carriers: [], departments: [], sectors: [] }
-        await fetch("/api/company-data?company=siware", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(empty),
-        })
-        try { localStorage.removeItem("arp_company_data") } catch {}
-      } else if (key === "server:company-data-buchi") {
-        const empty = { suppliers: [], cost_centers: [], managers: [], authorized_managers: [], travel_expense_descriptions: [], carriers: [], departments: [], sectors: [] }
-        await fetch("/api/company-data?company=buchi", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(empty),
-        })
-        try { localStorage.removeItem("arp_company_data_buchi") } catch {}
-      } else if (key === "server:platform-settings") {
-        await fetch("/api/admin/settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        })
-        try { localStorage.removeItem("arp_platform_settings") } catch {}
-      } else if (key === "server:email-config") {
-        await fetch("/api/admin/server-data", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ data: { "email-config.json": {} } }),
-        })
-      } else if (key === "server:user-feedback") {
-        await fetch("/api/feedback/user-feedback", { method: "DELETE" })
       } else if (SERVER_CLEAR_FILE_BY_KEY[key]) {
         const response = await fetch(`/api/admin/server-data?file=${encodeURIComponent(SERVER_CLEAR_FILE_BY_KEY[key])}`, {
           method: "DELETE",
         })
         if (!response.ok) throw new Error(await response.text())
+      } else {
+        throw new Error("This server store cannot be purged.")
       }
       try {
         window.dispatchEvent(new Event("arp:storage"))
@@ -1798,7 +1757,7 @@ export default function DatabasePage() {
                       <p className="text-xs text-gray-400 mt-0.5">{description}</p>
                     </div>
                     <div className="shrink-0">
-                      {!isConfirming ? (
+                      {(SERVER_CLEAR_FILE_BY_KEY[key] || key === "server:requests" || key === "server:feedback") && (!isConfirming ? (
                         <button
                           onClick={() => { setConfirmServerStore(key); setServerStoreStatus({ type: "idle", message: "" }) }}
                           className="flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-800 border border-red-200 hover:border-red-400 rounded-lg px-3 py-1.5 bg-white hover:bg-red-50 transition-colors whitespace-nowrap"
@@ -1815,7 +1774,7 @@ export default function DatabasePage() {
                             Yes, Clear
                           </button>
                         </div>
-                      )}
+                      ))}
                     </div>
                   </div>
                 )

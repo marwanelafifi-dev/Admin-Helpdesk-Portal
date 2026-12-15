@@ -55,9 +55,13 @@ export async function PUT(req: Request) {
   if (!isAuthorized(perms, session?.user?.role)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
-  let body: { maintenance?: boolean; maintenanceMessage?: string } = {}
-  try { body = await req.json() } catch {}
-  const updated = writeMaintenanceState(body)
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "Invalid maintenance settings." }, { status: 400 })
+  const updated = writeMaintenanceState({
+    maintenance: body.maintenance,
+    maintenanceMessage: body.maintenanceMessage,
+    scheduledMaintenance: body.scheduledMaintenance,
+  })
   return NextResponse.json(updated)
 }
 

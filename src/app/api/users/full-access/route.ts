@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { auth } from "@/auth"
 import { readUsers } from "@/lib/userStore"
 
 export const runtime = "nodejs"
@@ -7,6 +8,9 @@ export const runtime = "nodejs"
 // These users are excluded from email queues (not a working queue)
 // but should receive all in-app notifications.
 export async function GET() {
+  const session = await auth()
+  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
   try {
     const users = readUsers()
       .filter((u) => u.active && u.role === "Full Access")

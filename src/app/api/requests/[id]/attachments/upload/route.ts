@@ -7,17 +7,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { uploadFile } from '@/lib/fileStorage'
 import { attachmentStore } from '@/lib/attachmentStore'
-import { requestStore } from '@/lib/requestStore'
+import { canModifyRequestAttachments } from '@/lib/requestAccess'
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024 // 100 MB
 
-// Accept any file type — validation is on size only.
-// Restricting MIME types caused silent failures for .docx, .xlsx, .png, etc.
-const ALLOWED_TYPES = null
-
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const session = await auth()
@@ -25,19 +21,18 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const requestId = params.id
-
-    // Allow upload even if the request is still being persisted (race condition
-    // between submitRequest() and the server write). We verify the requester is
-    // authenticated — that is sufficient for attachment security.
-    if (!requestId || requestId === 'undefined') {
+    const { id: requestId } = await params
+    if (!requestId || !/^[a-z0-9][a-z0-9._-]*$/i.test(requestId)) {
       return NextResponse.json({ error: 'Invalid request ID' }, { status: 400 })
+    }
+    if (!canModifyRequestAttachments(session.user, requestId)) {
+      return NextResponse.json({ error: 'Attachment changes are not permitted.' }, { status: 403 })
     }
 
     const formData = await request.formData()
-    const file = formData.get('file') as File
+    const file = formData.get('file')
 
-    if (!file) {
+    if (!(file instanceof File)) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
 
@@ -49,6 +44,10 @@ export async function POST(
     }
 
     const buffer = await file.arrayBuffer()
+    // Approval or access may have changed while receiving the upload.
+    if (!canModifyRequestAttachments(session.user, requestId)) {
+      return NextResponse.json({ error: 'Attachment changes are not permitted.' }, { status: 403 })
+    }
     const stored = await uploadFile(requestId, file.name, Buffer.from(buffer))
 
     const metadata = attachmentStore.add({

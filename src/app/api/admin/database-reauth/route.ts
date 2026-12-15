@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
 import bcrypt from "bcryptjs"
-import { getToken } from "@auth/core/jwt"
 import { auth } from "@/auth"
 import { findUserByEmail, findUserById } from "@/lib/userStore"
 import { DATABASE_REAUTH_COOKIE, issueDatabaseReauth, verifyDatabaseReauth } from "@/lib/databaseReauth"
@@ -14,7 +13,7 @@ function cookieOptions(maxAge: number, secure: boolean) {
     httpOnly: true,
     sameSite: "strict" as const,
     secure,
-    path: "/api/admin",
+    path: "/api",
     maxAge,
   }
 }
@@ -61,13 +60,8 @@ export async function POST(request: NextRequest) {
       audit("denied", "Database reauthentication denied: recent corporate SSO sign-in is required.")
       return NextResponse.json({ error: "Sign out and sign in with your corporate account, then verify the recent sign-in here." }, { status: 400 })
     }
-    const token = await getToken({
-      req: request,
-      secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
-      secureCookie: request.nextUrl.protocol === "https:",
-    })
-    const issuedAt = Number((token as any)?.issuedAtSec ?? token?.iat ?? 0)
-    if (!issuedAt || Math.floor(Date.now() / 1000) - issuedAt > 5 * 60) {
+    const issuedAt = session.issuedAtSec
+    if (!issuedAt || Date.now() / 1000 - issuedAt > 5 * 60) {
       audit("denied", "Database reauthentication denied: corporate SSO sign-in was not recent.")
       return NextResponse.json({ error: "Your corporate sign-in is not recent enough. Sign out and sign in again, then retry within five minutes." }, { status: 401 })
     }

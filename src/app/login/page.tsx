@@ -2,7 +2,7 @@
 
 import { Suspense, useState, useEffect } from "react"
 import Image from "next/image"
-import { signIn, signOut } from "next-auth/react"
+import { signIn, signOut, useSession } from "next-auth/react"
 import { useSearchParams } from "next/navigation"
 
 export const dynamic = "force-dynamic"
@@ -31,9 +31,11 @@ interface LoginFormProps {
   callbackUrl: string
   oauthError?: string | null
   forceFreshSession?: boolean
+  passwordChanged?: boolean
 }
 
-function LoginFormContent({ callbackUrl, oauthError, forceFreshSession = false }: LoginFormProps) {
+function LoginFormContent({ callbackUrl, oauthError, forceFreshSession = false, passwordChanged }: LoginFormProps) {
+  const { status } = useSession()
   const [showPassword, setShowPassword] = useState(false)
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
@@ -56,6 +58,10 @@ function LoginFormContent({ callbackUrl, oauthError, forceFreshSession = false }
     if (!forceFreshSession) return
     void signOut({ redirect: false }).finally(() => setResettingSession(false))
   }, [forceFreshSession])
+
+  useEffect(() => {
+    if (status === "authenticated" && !forceFreshSession && !oauthError) window.location.replace("/landing")
+  }, [status, forceFreshSession, oauthError])
 
   if (resettingSession) {
     return <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-950 text-slate-600 dark:text-slate-300">Preparing secure sign-in…</div>
@@ -213,6 +219,7 @@ function LoginFormContent({ callbackUrl, oauthError, forceFreshSession = false }
               </div>
 
               {error && <p className="text-sm text-destructive">{error}</p>}
+              {passwordChanged && !error && <p role="status" className="text-sm text-muted-foreground">Password changed. Sign in with your new password.</p>}
 
               <Button
                 type="submit"
@@ -254,7 +261,7 @@ function LoginFormWrapper() {
     : null
   const callbackUrl = approvalCallback ?? "/landing"
   const errorParam = searchParams.get("error")
-  return <LoginFormContent callbackUrl={callbackUrl} oauthError={errorParam} forceFreshSession={forceFreshSession} />
+  return <LoginFormContent callbackUrl={callbackUrl} oauthError={errorParam} forceFreshSession={forceFreshSession} passwordChanged={searchParams.get("passwordChanged") === "1"} />
 }
 
 export default function LoginPage() {

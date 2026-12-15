@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { attachmentStore } from "@/lib/attachmentStore"
+import { attachmentResponseHeaders } from "@/lib/attachmentResponse"
 import { downloadFile } from "@/lib/fileStorage"
 import { canAccessRequest } from "@/lib/requestAccess"
 
@@ -35,12 +36,7 @@ export async function GET(
   try {
     const buffer = downloadFile(serverAtt.filePath)
     return new NextResponse(new Uint8Array(buffer), {
-      status: 200,
-      headers: {
-        "Content-Type": serverAtt.mimeType || "application/octet-stream",
-        "Content-Disposition": `attachment; filename="${encodeURIComponent(serverAtt.fileName)}"`,
-        "Cache-Control": "private, max-age=3600",
-      },
+      headers: attachmentResponseHeaders(serverAtt.fileName, serverAtt.mimeType, true),
     })
   } catch {
     return NextResponse.json({ error: "File not found on disk" }, { status: 404 })

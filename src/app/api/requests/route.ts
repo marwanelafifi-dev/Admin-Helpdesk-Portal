@@ -1,19 +1,29 @@
-import { NextResponse } from "next/server"
-import { canAccessRequest } from "@/lib/requestAccess"
+import { type NextRequest, NextResponse } from "next/server"
+import { canAccessRequest, companyScopedRequests, visibleRequests } from "@/lib/requestAccess"
 import { notifySavedRequest } from "@/lib/requestEventEmail"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { deletedRequestStore } from "@/lib/deletedRequestStore"
 import { requestTombstoneStore } from "@/lib/requestTombstoneStore"
+import { authorizeDatabaseMaintenance } from "@/lib/databasePurge"
+import { canManageUsers } from "@/lib/access"
+import { isPlatformOwner } from "@/lib/accountManagement"
 import { getDefaultAssignee, readUsers } from "@/lib/userStore"
 import type { EngineRequest } from "@/services/engineService"
-import { getCompanyFromEmail, getRequestCompany } from "@/lib/userCompany"
-import { scopeRequestsByModuleAccess, type UserWithModuleAccess } from "@/lib/access"
-import { functionForModule, isRequestVisibleToViewer, requiresManagerApproval, MODULE_REGISTRY, roleToFunctionId } from "@/lib/functionRegistry"
+import { getRequestCompany } from "@/lib/userCompany"
+import { functionForModule, requiresManagerApproval, MODULE_REGISTRY, roleToFunctionId } from "@/lib/functionRegistry"
 import { logServerAudit } from "@/lib/serverAuditLog"
-import { hasRecordedApproval } from "@/lib/approvalRules"
+import { hasRecordedApproval, hasStartedApproval, isProcessingStatus, isSameApprovalMailbox, managerApprovalDate } from "@/lib/approvalRules"
+import { resolveRequestManagerEmail } from "@/lib/requestManager"
 import { deliverFeedbackSurveyForRequest } from "@/lib/feedbackSurveyDelivery"
+import { isDeepStrictEqual } from "node:util"
+import { attachmentStore } from "@/lib/attachmentStore"
+import { getFileSize } from "@/lib/fileStorage"
+import { canModifyRequestDetails, isDocumentDraft, missingSubmissionDocuments, requiresSubmissionDocuments, validInitialRequestStatus } from "@/lib/requestWritePolicy"
+import { canCreateHrTravelLetter } from "@/lib/hrTravelLetterPolicy"
+import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
+import { loadSettingsServer } from "@/lib/settingsServer"
 
 export const runtime = "nodejs"
 
@@ -23,15 +33,6 @@ const REQUEST_STATUSES = new Set(["draft", "new", "in_progress", "on_hold", "in_
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
-}
-
-function withCompanyClassification(request: EngineRequest): EngineRequest {
-  const company = getRequestCompany(request.module, request.requesterEmail)
-  return {
-    ...request,
-    companyId: company?.id,
-    companyName: company?.name,
-  }
 }
 
 function normalizeImportedRequest(value: unknown, moduleId: string): EngineRequest {
@@ -82,13 +83,6 @@ function normalizeImportedRequest(value: unknown, moduleId: string): EngineReque
   } as EngineRequest
 }
 
-/**
- * GET /api/requests
- * Returns every request in the shared server store. Used by every list page
- * (My Requests, All Requests, module pages) so users see each others' work.
- * Auth-gated: any signed-in user can read. Client-side filters control what
- * actually renders (e.g. My Requests still filters to current user).
- */
 export async function GET(req: Request) {
   const session = await auth()
   if (!session?.user) {
@@ -96,44 +90,9 @@ export async function GET(req: Request) {
   }
 
   const id = new URL(req.url).searchParams.get("id")
-  // Classify legacy records at read time as well as new writes. This keeps old
-  // requests usable without a destructive data migration.
-  const records = id ? [requestStore.get(id)].filter((record): record is EngineRequest => Boolean(record)) : requestStore.getAll()
-  const classifiedRequests = records.map(withCompanyClassification)
-  const userWithModules: UserWithModuleAccess = {
-    id: session.user.id,
-    email: session.user.email ?? undefined,
-    role: session.user.role,
-    readModules: (session.user as any).readModules,
-    readAllModules: (session.user as any).readAllModules,
-  }
-  const isBuchiSession = session.user.role?.toLowerCase().includes("buchi")
-    || getCompanyFromEmail(session.user.email)?.id === "buchi"
-  const companyScoped = isBuchiSession
-    ? scopeRequestsByModuleAccess(classifiedRequests, userWithModules, session.user)
-    : classifiedRequests
-
-  // Function-confidentiality scoping: modules exclusive to another function
-  // (e.g. hr_general, hr_letter, finance_reimbursement) are hidden from
-  // everyone except Full Access, that function's own team, the request's
-  // requester, or a CC'd recipient. Admin-visible modules stay open to any
-  // signed-in user, matching the existing platform convention.
-  const viewerEmail = session.user.email ?? undefined
-  const viewerRole = session.user.role
-  const isVisible = (r: EngineRequest) =>
-    isRequestVisibleToViewer({
-      moduleId: r.module,
-      role: viewerRole,
-      permissions: session.user.permissions ?? [],
-      readAllModules: (session.user as any).readAllModules ?? [],
-      viewerEmail,
-      requesterEmail: r.requesterEmail,
-      ccEmails: [
-        ...((Array.isArray((r.payload as any)?.ccEmails) ? (r.payload as any).ccEmails : [])),
-        ...(Array.isArray(r.adminCc) ? r.adminCc : []),
-      ],
-    })
-  const requests = companyScoped.filter(isVisible)
+  const record = id ? requestStore.get(id) : undefined
+  const records = id ? (record ? [record] : []) : requestStore.getAll()
+  const requests = visibleRequests(session.user, records, Boolean(id))
 
   if (id) {
     const request = requests.find((item) => item.id === id)
@@ -141,7 +100,7 @@ export async function GET(req: Request) {
       // Return an explicit access result when the record exists but is outside
       // the caller's scope. The client uses this to show a clear restricted
       // screen instead of falling back to browser-cached confidential data.
-      const existsButRestricted = companyScoped.some((item) => item.id === id)
+      const existsButRestricted = record && companyScopedRequests(session.user, [record]).length > 0
       if (existsButRestricted) {
         return NextResponse.json(
           { error: "Access restricted", code: "REQUEST_ACCESS_DENIED" },
@@ -162,7 +121,7 @@ export async function GET(req: Request) {
  * request. New clients send operation=create so concurrent submissions can
  * never overwrite each other.
  */
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
   const session = await auth()
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -177,15 +136,11 @@ export async function POST(req: Request) {
   }
 
   if (body.operation === "import") {
-    const perms = (session.user.permissions as string[] | undefined) ?? []
-    const role = session.user.role
-    const isAdmin = role === "Full Access"
-      || perms.includes("*")
-      || perms.includes("manage_users")
-      || perms.includes("page:admin-database")
-    if (!isAdmin) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    if (!isPlatformOwner(session.user.role)) {
+      return NextResponse.json({ error: "Full Access is required to import historical requests." }, { status: 403 })
     }
+    const denied = authorizeDatabaseMaintenance(req, session.user, "request-import", "restore")
+    if (denied) return denied
 
     const requests = body.requests
     const moduleId = body.module
@@ -242,6 +197,9 @@ export async function POST(req: Request) {
     assignedToEmail: incoming.assignedToEmail ?? null,
   }
   const existing = requestStore.get(incoming.id)
+  const permissions = session.user.permissions ?? []
+  const has = (permission: string) => session.user.role === "Full Access" || permissions.includes("*") || permissions.includes(permission)
+  const isRequester = Boolean(existing && session.user.email && existing.requesterEmail?.trim().toLowerCase() === session.user.email.trim().toLowerCase())
   if ((!existing || incoming.status !== existing.status) && !REQUEST_STATUSES.has(incoming.status)) {
     return NextResponse.json({ error: "Invalid request status" }, { status: 400 })
   }
@@ -250,6 +208,87 @@ export async function POST(req: Request) {
   }
   if (existing && existing.module !== incoming.module) {
     return NextResponse.json({ error: "A saved request must stay in its original portal module." }, { status: 409 })
+  }
+  const isLegacyTravelLetter = incoming.module === "hr_travel_letter" && /^HRLTR-\d{10,}-[a-z0-9]+$/i.test(incoming.id)
+  if (isLegacyTravelLetter) {
+    if (body.operation === "create" && existing) {
+      return NextResponse.json({ error: "A request with this ID already exists." }, { status: 409 })
+    }
+    const sourceId = existing?.payload.linkedTravelRequestId ?? incoming.payload?.linkedTravelRequestId
+    if (typeof sourceId !== "string" || !canAccessRequest(session.user, sourceId)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    }
+    const source = requestStore.get(sourceId)
+    if (!source || !canCreateHrTravelLetter(source)) {
+      return NextResponse.json({ error: "The travel request must be in processing before creating its HR letter." }, { status: 409 })
+    }
+    const ownsTravel = Boolean(session.user.email && source.requesterEmail?.toLowerCase() === session.user.email.toLowerCase())
+    if (!ownsTravel && !has("update_status")) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    }
+    const peopleTeam = loadSettingsServer().supportFunctionAvailability.people
+    if (!peopleTeam.enabled) {
+      return NextResponse.json({ error: peopleTeam.unavailableMessage || "People Team is currently unavailable." }, { status: 409 })
+    }
+    const result = await autoCreateHrLetterFromTravel(sourceId, incoming.id)
+    if (!result) return NextResponse.json({ error: "The linked travel request is no longer eligible." }, { status: 409 })
+    if (result.created) {
+      logServerAudit({
+        actor: session.user.name ?? session.user.email ?? "Portal user", actorEmail: session.user.email ?? "",
+        action: "request_created", targetId: result.letter.id, targetTitle: result.letter.title,
+        details: "HR Travel Letter created from linked Travel request", category: "request", outcome: "success",
+      })
+    }
+    if (!canAccessRequest(session.user, result.letter.id)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    return NextResponse.json({ request: result.letter })
+  }
+  if (!existing && !validInitialRequestStatus(incoming.status)) {
+    return NextResponse.json({ error: "New requests must start as new or draft." }, { status: 400 })
+  }
+  if (!existing && requiresSubmissionDocuments(incoming.module) && incoming.status !== "draft") {
+    return NextResponse.json({ error: "Upload the required documents to a draft before submitting." }, { status: 400 })
+  }
+  if (incoming.module === "shipping" && (!existing || isDocumentDraft(existing))) {
+    const direction = incoming.payload?.direction
+    if (direction !== "sending" && direction !== "receiving") {
+      return NextResponse.json({ error: "Select a shipping direction." }, { status: 400 })
+    }
+    if (existing?.payload?.direction && existing.payload.direction !== direction) {
+      return NextResponse.json({ error: "This draft must keep its original shipping direction." }, { status: 409 })
+    }
+  }
+  const submitsDocumentDraft = Boolean(existing && isDocumentDraft(existing) && incoming.status !== "draft")
+  if (submitsDocumentDraft) {
+    const email = session.user.email
+    if (!isRequester || !email || incoming.status !== "new") {
+      return NextResponse.json({ error: "Only the requester can submit this draft as a new request." }, { status: 403 })
+    }
+    const missing = missingSubmissionDocuments(incoming, email, id => {
+      const stored = attachmentStore.getById(id)
+      if (!stored || stored.requestId !== incoming.id || stored.sizeBytes <= 0) return undefined
+      try {
+        return getFileSize(stored.filePath) === stored.sizeBytes ? stored : undefined
+      } catch {
+        return undefined
+      }
+    })
+    if (missing.length) {
+      return NextResponse.json({ error: `Upload the required documents: ${missing.join(", ")}.` }, { status: 400 })
+    }
+  }
+  if (existing) {
+    if (functionForModule(existing.module) === "finance" && hasStartedApproval(existing) &&
+        (existing.title !== incoming.title || !isDeepStrictEqual(existing.payload, incoming.payload))) {
+      return NextResponse.json({ error: "Finance request details are locked after approval starts. Submit a new request for any changes." }, { status: 409 })
+    }
+    if (!canModifyRequestDetails(existing, incoming, { canEdit: has("edit_request"), isRequester, email: session.user.email }, id => attachmentStore.getById(id))) {
+      return NextResponse.json({ error: "Editing request details is not permitted." }, { status: 403 })
+    }
+    if (!isDeepStrictEqual(incoming.adminCc ?? [], existing.adminCc ?? []) && !has("manage_cc")) {
+      return NextResponse.json({ error: "Managing CC recipients is not permitted." }, { status: 403 })
+    }
+  } else if (assignee.assignedToId && !has("assign_requests")) {
+    return NextResponse.json({ error: "Assignment is not permitted." }, { status: 403 })
   }
   if (body.operation === "create" && incoming.clientRequestId) {
     const prior = requestStore.getAll().find(r => r.clientRequestId === incoming.clientRequestId)
@@ -306,6 +345,9 @@ export async function POST(req: Request) {
     if (approverEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(approverEmail)) {
       return NextResponse.json({ error: "Enter a valid approver email address." }, { status: 400 })
     }
+    if (approverEmail && approverChanged && isSameApprovalMailbox(approverEmail, existing?.requesterEmail ?? session.user.email)) {
+      return NextResponse.json({ error: "The requester cannot be their own approver." }, { status: 400 })
+    }
     if (approverName && !approverEmail) {
       return NextResponse.json({ error: "An approver email address is required." }, { status: 400 })
     }
@@ -322,7 +364,7 @@ export async function POST(req: Request) {
     body.operation !== "create" &&
     existing &&
     incoming.status === "awaiting_approval" &&
-    hasRecordedApproval(existing)
+    managerApprovalDate(existing)
   ) {
     return NextResponse.json(
       { error: "This request has already been approved and cannot return to Awaiting Approval." },
@@ -379,15 +421,19 @@ export async function POST(req: Request) {
   if (replayedAutoAssignment && existing) {
     assignee = { assignedToId: existing.assignedToId ?? null, assignedToName: existing.assignedToName ?? null, assignedToEmail: existing.assignedToEmail ?? null }
   }
-  const permissions = session.user.permissions ?? []
-  const has = (permission: string) => session.user.role === "Full Access" || permissions.includes("*") || permissions.includes(permission)
   if (existing && existing.status !== incoming.status) {
-    const isRequester = existing.requesterId === session.user.id
+    const needsApproval = requiresManagerApproval(incoming)
     const submitsForApproval = existing.status === "new" && incoming.status === "awaiting_approval"
-      && requiresManagerApproval(incoming) && (isRequester || (isFinanceRequest && roleToFunctionId(session.user.role) === "finance"))
+      && needsApproval && (isRequester || (isFinanceRequest && roleToFunctionId(session.user.role) === "finance"))
     const submitsDraft = existing.status === "draft" && incoming.status === "new" && isRequester
     if (!has("update_status") && !submitsForApproval && !submitsDraft) {
       return NextResponse.json({ error: "Status change is not permitted." }, { status: 403 })
+    }
+    if (incoming.status === "awaiting_approval" && (!needsApproval || !resolveRequestManagerEmail({ ...incoming, requesterEmail: existing.requesterEmail }))) {
+      return NextResponse.json({ error: "Select an eligible approver before requesting approval." }, { status: 400 })
+    }
+    if (isProcessingStatus(incoming.status) && (needsApproval || requiresManagerApproval(existing)) && !managerApprovalDate(existing)) {
+      return NextResponse.json({ error: "Manager approval is required before processing this request." }, { status: 409 })
     }
   }
   if (existing && assignee.assignedToId !== (existing.assignedToId ?? null) && !autoAssignment && !has("assign_requests")) {
@@ -398,8 +444,9 @@ export async function POST(req: Request) {
     ? (session.user.email ?? incoming.requesterEmail)
     : (existing?.requesterEmail ?? incoming.requesterEmail)
   const company = getRequestCompany(incoming.module, requesterEmail)
-  const isLegacyTravelLetter = incoming.module === "hr_travel_letter"
-    && /^HRLTR-\d{10,}-[a-z0-9]+$/i.test(incoming.id)
+  if (!existing && incoming.module === "hr_travel_letter") {
+    return NextResponse.json({ error: "HR travel letters are created from the linked travel request." }, { status: 403 })
+  }
   const actor = session.user.name || session.user.email || "Portal user"
   const currentHistory = existing?.statusHistory ?? []
   const at = new Date().toISOString()
@@ -407,26 +454,51 @@ export async function POST(req: Request) {
   const note = entry?.status === incoming.status && typeof entry.comment === "string" && !hasRecordedApproval({ statusHistory: [entry] })
     ? entry.comment : undefined
   let statusHistory = currentHistory
-  if (isLegacyTravelLetter) {
-    statusHistory = incoming.statusHistory
-  } else if (!existing || existing.status !== incoming.status) {
-    const comment = !existing && incoming.status !== "draft" ? "Submitted" : note
+  if (!existing || existing.status !== incoming.status) {
+    const comment = submitsDocumentDraft || (!existing && incoming.status !== "draft") ? "Submitted" : note
     statusHistory = [...currentHistory, { status: incoming.status, changedBy: actor, changedAt: at, comment }]
   }
   const lastAssignment = (existing?.assignedToId ?? null) !== assignee.assignedToId
     ? { actorId: session.user.id || "", actorName: actor, at, assigneeId: assignee.assignedToId, autoAssignedAtRevision: autoAssignment ? incoming.updatedAt : undefined }
     : existing?.lastAssignment
+  const previousComments = existing?.commentHistory ?? []
+  const proposedComments = incoming.commentHistory ?? []
+  const lastComment = proposedComments.at(-1)
+  const commentHistory = existing && proposedComments.length === previousComments.length + 1 &&
+    isDeepStrictEqual(proposedComments.slice(0, -1), previousComments) &&
+    lastComment?.action === "comment_added" && lastComment.changedBy === session.user.id
+    ? [...previousComments, { ...lastComment, changedBy: session.user.id, changedAt: at }]
+    : previousComments
+  const autoCc = existing?.module === "travel" && existing.status !== "in_progress" && incoming.status === "in_progress"
+  const adminCc = existing ? [...(has("manage_cc") ? incoming.adminCc ?? [] : existing.adminCc ?? [])] : []
+  if (autoCc && !adminCc.some(email => email.trim().toLowerCase() === "ap@si-ware.com")) adminCc.push("ap@si-ware.com")
+  const payload = { ...incoming.payload }
+  if (incoming.module === "travel") {
+    delete payload.linkedHrLetterRequestId
+    if (existing?.payload.linkedHrLetterRequestId) payload.linkedHrLetterRequestId = existing.payload.linkedHrLetterRequestId
+  }
+  if (existing && incoming.module === "hr_travel_letter") payload.linkedTravelRequestId = existing.payload.linkedTravelRequestId
   const requestToSave = {
-    ...incoming,
+    ...(existing ?? {}),
+    id: incoming.id,
+    module: incoming.module,
+    title: incoming.title,
+    payload,
+    clientRequestId: existing?.clientRequestId ?? incoming.clientRequestId,
+    createdAt: existing?.createdAt ?? at,
     ...assignee,
     statusHistory,
+    status: existing ? incoming.status : incoming.status === "draft" ? "draft" as const : "new" as const,
+    adminCc,
+    commentCcRecipients: existing ? (has("manage_cc") ? incoming.commentCcRecipients : existing.commentCcRecipients) : [],
+    commentHistory,
     lastAssignment,
     requesterName: existing?.requesterName ?? session.user.name ?? session.user.email ?? "Portal user",
     requesterId: existing?.requesterId ?? session.user.id ?? incoming.requesterId,
     requesterEmail,
     companyId: company?.id,
     companyName: company?.name,
-    updatedAt: incoming.updatedAt || new Date().toISOString(),
+    updatedAt: at,
   }
 
   if (
@@ -440,50 +512,20 @@ export async function POST(req: Request) {
     )
   }
 
-  // Convert old browser-only Travel letters (HRLTR-<timestamp>-<random>) the
-  // first time they reach the shared store. This gives them the current
-  // HR-LTR-YYYY-MM-#### format and repairs the linked Travel request at the
-  // same time. clientRequestId makes repeated syncs
-  // idempotent.
-  if (isLegacyTravelLetter) {
-    const linkedTravelRequestId = (incoming.payload as any)?.linkedTravelRequestId
-    if (!linkedTravelRequestId || !canAccessRequest(session.user, linkedTravelRequestId)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  let saved: EngineRequest
+  try {
+    saved = body.operation === "create"
+      ? requestStore.create(requestToSave)
+      : requestStore.upsert(requestToSave, existing ?? null)
+  } catch (error) {
+    if (error instanceof Error && error.message === "REQUEST_CREATION_CONFLICT") {
+      return NextResponse.json({ error: "Request creation conflict" }, { status: 409 })
     }
-    const alreadyMigrated = requestStore.getAll().find((item) =>
-      item.module === "hr_travel_letter"
-      && (item.payload as any)?.linkedTravelRequestId === linkedTravelRequestId
-    )
-    if (alreadyMigrated && !canAccessRequest(session.user, alreadyMigrated.id)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    if (error instanceof Error && error.message === "REQUEST_CONFLICT") {
+      return NextResponse.json({ error: "The request changed. Refresh and try again." }, { status: 409 })
     }
-    const saved = alreadyMigrated ?? requestStore.create({
-      ...requestToSave,
-      clientRequestId: requestToSave.clientRequestId ?? incoming.id,
-    })
-
-    if (linkedTravelRequestId) {
-      const travel = requestStore.get(linkedTravelRequestId)
-      if (travel && (travel.payload as any)?.linkedHrLetterRequestId !== saved.id) {
-        requestStore.upsert({
-          ...travel,
-          payload: { ...(travel.payload as any), linkedHrLetterRequestId: saved.id },
-          updatedAt: new Date().toISOString(),
-        })
-      }
-    }
-    // The sequential record is the canonical replacement. Remove the old
-    // timestamp-style record so the People HR Letter queue never shows the
-    // same Travel letter twice.
-    if (saved.id !== incoming.id) {
-      requestStore.remove(incoming.id)
-    }
-    return NextResponse.json({ request: saved })
+    throw error
   }
-
-  const saved = body.operation === "create"
-    ? requestStore.create(requestToSave)
-    : requestStore.upsert(requestToSave)
 
   if (existing || body.operation === "create") {
     await notifySavedRequest(existing, saved, session.user, publicBaseUrl(req).origin)
@@ -504,14 +546,15 @@ export async function POST(req: Request) {
   // Normal background synchronisation also uses this endpoint. Only audit a
   // creation or an explicitly identified user action; otherwise sync retries
   // would falsely appear as edits to unrelated requests.
-  if (isNew || body.audit?.action === "cc_recipients_updated") {
+  const createdRequest = submitsDocumentDraft || (isNew && !isDocumentDraft(saved))
+  if (createdRequest || body.audit?.action === "cc_recipients_updated") {
     logServerAudit({
       actor: session.user.name ?? session.user.email ?? "System",
       actorEmail: session.user.email ?? "",
-      action: isNew ? "request_created" : "cc_recipients_updated",
+      action: createdRequest ? "request_created" : "cc_recipients_updated",
       targetId: saved.id,
       targetTitle: saved.title,
-      details: isNew ? `${saved.module} request created` : String(body.audit?.details ?? ""),
+      details: createdRequest ? `${saved.module} request created` : String(body.audit?.details ?? ""),
       category: "request",
       outcome: "success",
     })
@@ -539,31 +582,35 @@ export async function POST(req: Request) {
  * Removes a single request. Currently unused by the UI but exposed for the
  * Database admin page's Clear flow.
  */
-export async function DELETE(req: Request) {
+export async function DELETE(req: NextRequest) {
   const session = await auth()
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
-
-  // Permanent-delete is admin-only. Requires Full Access OR manage_users
-  // OR the `*` wildcard — same gate as the rest of the user-management API.
-  const perms = (session.user.permissions as string[] | undefined) ?? []
-  const role = session.user.role
-  const isAdmin = role === "Full Access" || perms.includes("*") || perms.includes("manage_users")
-  if (!isAdmin) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
-  }
+  const actor = session.user
 
   const url = new URL(req.url)
   const id = url.searchParams.get("id")
   const moduleId = url.searchParams.get("module")
   const requestType = url.searchParams.get("requestType")
+  if (id === "" || moduleId === "" || (id !== null && (moduleId !== null || requestType !== null)) ||
+      (moduleId === null && requestType !== null)) {
+    return NextResponse.json({ error: "Invalid deletion scope" }, { status: 400 })
+  }
+  if (id === null) {
+    const denied = authorizeDatabaseMaintenance(req, session.user, moduleId ?? "requests")
+    if (denied) return denied
+  } else if (!canManageUsers(session.user.role, session.user.permissions) || !canAccessRequest(session.user, id)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
 
   // ?module=foo — wipe every request in that module (used by the per-module
   // Clear buttons on Admin → Database).
   if (moduleId) {
-    const all = requestStore.getAll()
-    const matchesRequestedType = (request: typeof all[number]) => {
+    if (!REQUEST_MODULES.has(moduleId)) {
+      return NextResponse.json({ error: "Invalid request module" }, { status: 400 })
+    }
+    const matchesRequestedType = (request: EngineRequest) => {
       if (request.module !== moduleId) return false
       const payload = (request.payload ?? {}) as Record<string, unknown>
       if (requestType === "shipping_import") return payload.direction !== "sending"
@@ -572,38 +619,32 @@ export async function DELETE(req: Request) {
       if (requestType === "hr_offboarding") return payload.hrType === "offboarding"
       return requestType === null
     }
-    if (requestType && !["shipping_import", "shipping_export", "hr_onboarding", "hr_offboarding"].includes(requestType)) {
+    if (requestType !== null && !(moduleId === "shipping" && ["shipping_import", "shipping_export"].includes(requestType))
+      && !(moduleId === "hr" && ["hr_onboarding", "hr_offboarding"].includes(requestType))) {
       return NextResponse.json({ error: "Invalid request type" }, { status: 400 })
     }
-    const remaining = all.filter((request) => !matchesRequestedType(request))
-    requestTombstoneStore.record(all.filter(matchesRequestedType).map((request) => request.id))
-    requestStore.bulkReplace(remaining)
+    const removed = requestStore.purgeMatching(matchesRequestedType)
     const label = requestType ?? moduleId
-    logServerAudit({ actor: session.user.name ?? session.user.email ?? "System", actorEmail: session.user.email ?? "", action: "request_deleted", targetId: moduleId, targetTitle: "Module requests deleted", details: `${all.length - remaining.length} ${label} request(s) deleted`, category: "request", outcome: "success" })
-    return NextResponse.json({ success: true, removed: all.length - remaining.length })
+    logServerAudit({ actor: session.user.name ?? session.user.email ?? "System", actorEmail: session.user.email ?? "", action: "request_deleted", targetId: moduleId, targetTitle: "Module requests deleted", details: `${removed} ${label} request(s) deleted`, category: "request", outcome: "success" })
+    return NextResponse.json({ success: true, removed })
   }
 
   // No id and no module — wipe everything.
   if (!id) {
-    requestTombstoneStore.record(requestStore.getAll().map((request) => request.id))
-    requestStore.clear()
+    requestStore.purgeMatching(() => true)
     logServerAudit({ actor: session.user.name ?? session.user.email ?? "System", actorEmail: session.user.email ?? "", action: "request_deleted", targetId: "", targetTitle: "All requests deleted", details: "All requests permanently deleted", category: "request", outcome: "success" })
     return NextResponse.json({ success: true, cleared: "all" })
   }
 
-  // Single-id permanent delete — save a snapshot to the recycle bin first
-  // so the admin can restore it if deleted by mistake.
-  const allRequests = requestStore.getAll()
-  const toDelete = allRequests.find((r) => r.id === id)
-  if (toDelete) {
+  const toDelete = requestStore.get(id)
+  const removed = toDelete && requestStore.remove(id, record => {
+    if (!visibleRequests(actor, [record], true).length) return false
     requestTombstoneStore.record([id])
-    const actor = session.user.name ?? session.user.email ?? "Admin"
-    deletedRequestStore.save(toDelete, actor)
-  }
-
-  const removed = requestStore.remove(id)
+    deletedRequestStore.save(record, actor.name ?? actor.email ?? "Admin")
+    return true
+  })
   if (removed && toDelete) {
     logServerAudit({ actor: session.user.name ?? session.user.email ?? "System", actorEmail: session.user.email ?? "", action: "request_deleted", targetId: id, targetTitle: toDelete.title, details: `${toDelete.module} request permanently deleted`, category: "request", outcome: "success" })
   }
-  return NextResponse.json({ success: removed })
+  return NextResponse.json({ success: Boolean(removed) })
 }

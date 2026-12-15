@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getToken } from "@auth/core/jwt"
+import { auth } from "@/auth"
 import { getBackupHealth, readSchedule, writeSchedule, listBackupFiles } from "@/lib/backupScheduleStore"
 import { canManageDatabase, requestMetadata } from "@/lib/databaseAccess"
 import { logServerAudit } from "@/lib/serverAuditLog"
@@ -7,11 +7,7 @@ import { logServerAudit } from "@/lib/serverAuditLog"
 export const runtime = "nodejs"
 
 export async function GET(req: NextRequest) {
-  const token = await getToken({
-    req,
-    secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
-    secureCookie: req.nextUrl.protocol === "https:",
-  })
+  const token = (await auth())?.user
   if (!token || !canManageDatabase({ role: token.role as string | undefined, permissions: token.permissions as string[] | undefined }, "view")) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
 
   const schedule = readSchedule()
@@ -20,11 +16,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const token = await getToken({
-    req,
-    secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
-    secureCookie: req.nextUrl.protocol === "https:",
-  })
+  const token = (await auth())?.user
   if (!token || !canManageDatabase({ role: token.role as string | undefined, permissions: token.permissions as string[] | undefined }, "backup")) {
     if (token) logServerAudit({ actor: String(token.name ?? token.email ?? "Unknown"), actorEmail: String(token.email ?? ""), action: "access_denied", targetId: "backup-schedule", targetTitle: "Update backup schedule", details: "Denied: backup permission required.", category: "access", outcome: "denied", ...requestMetadata(req) })
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })

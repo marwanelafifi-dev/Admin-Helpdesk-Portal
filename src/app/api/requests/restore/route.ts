@@ -3,6 +3,7 @@ import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
 import { deletedRequestStore } from "@/lib/deletedRequestStore"
 import { requestTombstoneStore } from "@/lib/requestTombstoneStore"
+import { visibleRequests } from "@/lib/requestAccess"
 
 export const runtime = "nodejs"
 
@@ -33,7 +34,7 @@ export async function POST(req: Request) {
   const all = deletedRequestStore.getAll()
   const entry = all.find((d) => d.request.id === body.id)
 
-  if (!entry) {
+  if (!entry || !visibleRequests(session.user, [entry.request]).length) {
     return NextResponse.json({ error: "Deleted request not found" }, { status: 404 })
   }
 

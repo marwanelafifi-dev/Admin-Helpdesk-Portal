@@ -1,14 +1,15 @@
 "use client"
+import { useDuplicateRequest } from "@/hooks/useDuplicateRequest"
 
 import { FileDropArea } from "@/components/ui/FileDropArea"
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
 import { useForm, Controller } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { TravelFormSchema, type TravelForm as TravelFormType, CURRENCIES, PAYMENT_METHODS, TRIP_SERVICES } from "./travel.schema"
-import { submitRequest, updateRequest, pushToServer } from "@/services/engineService"
-import { filesToAttachments } from "@/lib/attachments"
+import { TravelFormSchema, VisaApplicationFormSchema, HotelFlightReservationFormSchema, type TravelFormInput, type TravelForm as TravelFormType, CURRENCIES, PAYMENT_METHODS, TRIP_SERVICES } from "./travel.schema"
+import { pushToServer, submitRequestWithDocuments, updateRequest, type DocumentSubmissionAttempt, type EngineRequest } from "@/services/engineService"
+import { filesToAttachments, uploadAttachment } from "@/lib/attachments"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -50,7 +51,7 @@ function SectionHeader({ icon: Icon, title, subtitle }: { icon: React.ElementTyp
   )
 }
 
-function AttachmentUploadZone({ label, required = false, onChange, value }: { label: string; required?: boolean; onChange: (file: File | null) => void; value?: File }) {
+function AttachmentUploadZone({ label, required = false, onChange, value, storedName }: { label: string; required?: boolean; onChange: (file: File | null) => void; value?: File; storedName?: string }) {
   return (
     <div className="space-y-2">
       <Label className="text-sm font-medium">
@@ -74,10 +75,10 @@ function AttachmentUploadZone({ label, required = false, onChange, value }: { la
         >
           <Upload className="h-5 w-5 group-hover:scale-110 transition-transform" style={{ color: BRAND }} />
           <span className="text-sm font-medium text-gray-700">
-            {value ? value.name : "Drop a file here or browse"}
+            {value?.name || storedName || "Drop a file here or browse"}
           </span>
           <span className="text-xs text-muted-foreground">
-            {value ? `${(value.size / 1024 / 1024).toFixed(2)} MB` : "Select a file"}
+            {value ? `${(value.size / 1024 / 1024).toFixed(2)} MB` : storedName ? "Drop a file or browse to replace it" : "Select a file"}
           </span>
         </button>
       </FileDropArea>
@@ -85,14 +86,22 @@ function AttachmentUploadZone({ label, required = false, onChange, value }: { la
   )
 }
 
-export function TravelForm({ onCancel }: { onCancel?: () => void }) {
+export function TravelForm({ onCancel, editingRequest }: { onCancel?: () => void; editingRequest?: EngineRequest | null }) {
   const router = useRouter()
   const { data: session } = useSession()
+  const storedPayload = editingRequest?.payload
+  const storedFormSchema = storedPayload?.travelType === "hotel_flight_reservation" ? HotelFlightReservationFormSchema : VisaApplicationFormSchema
+  const storedFormValues = Object.fromEntries(Object.entries(storedPayload ?? {}).filter(([key]) => Object.hasOwn(storedFormSchema.shape, key)))
+  const storedAttachmentName = (key: string) => {
+    const attachment = storedPayload?.[key]
+    return attachment && typeof attachment === "object" && "name" in attachment && typeof attachment.name === "string"
+      ? attachment.name : undefined
+  }
   const [authorizedManagers, setAuthorizedManagers] = useState<Array<{ name: string; email: string }>>([])
   const [divisions, setDivisions] = useState<string[]>([])
   const [costCenters, setCostCenters] = useState<string[]>([])
-  const [travelType, setTravelType] = useState<"visa_application" | "hotel_flight_reservation">("visa_application")
   const [attachmentError, setAttachmentError] = useState<string>("")
+  const submission = useRef<DocumentSubmissionAttempt>({})
 
   // File states
   const [amanStickerFile, setAmanStickerFile] = useState<File | null>(null)
@@ -111,11 +120,10 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
     watch,
     setValue,
     reset,
-  } = useForm<FormData>({
+  } = useForm<TravelFormInput, unknown, FormData>({
     resolver: zodResolver(TravelFormSchema),
     defaultValues: {
       travelType: "visa_application",
-      requestTitle: "",
       authorizedManager: "",
       costCenter: "",
       division: "",
@@ -141,8 +149,12 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
       paymentCurrency: "USD",
       ccEmails: [],
       notes: "",
+      ...storedFormValues,
+      requestTitle: editingRequest?.title ?? "",
     },
   })
+  const duplicateTitle = useDuplicateRequest(editingRequest ? "" : "travel", reset)?.title
+  const travelType = watch("travelType")
 
   useEffect(() => {
     fetch("/api/admin/settings")
@@ -153,13 +165,13 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
         const enabled = people.enabled !== false
         setPeopleTeamAvailable(enabled)
         setPeopleTeamMessage(people.unavailableMessage || "People Team will be available soon.")
-        if (!enabled) {
+        if (!enabled && !editingRequest) {
           setValue("needsHrLetter", false)
           setInvitationLetterFile(null)
         }
       })
       .catch(() => {})
-  }, [setValue])
+  }, [setValue, editingRequest])
 
   // Load company data (client-only to avoid hydration mismatch)
   useEffect(() => {
@@ -175,11 +187,11 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
   const flightSelected = tripServices.includes("Flight")
 
   // Watch cost fields and auto-calculate total
-  const tripAllowance = watch("tripAllowance") || 0
-  const airTicket = watch("airTicket") || 0
-  const hotel = watch("hotel") || 0
-  const transportationCarRental = watch("transportationCarRental") || 0
-  const othersAmount = watch("othersAmount") || 0
+  const tripAllowance = Number(watch("tripAllowance")) || 0
+  const airTicket = Number(watch("airTicket")) || 0
+  const hotel = Number(watch("hotel")) || 0
+  const transportationCarRental = Number(watch("transportationCarRental")) || 0
+  const othersAmount = Number(watch("othersAmount")) || 0
   const othersText = watch("others") || ""
   const paymentMethod = watch("paymentMethod")
   const needsHrLetter = watch("needsHrLetter")
@@ -194,15 +206,15 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
   // These uploads are local files rather than registered form values. Validate
   // them during both successful and failed React Hook Form submissions.
   const validateRequiredAttachments = () => {
-    if (travelType === "visa_application" && !amanStickerFile) {
+    if (travelType === "visa_application" && !amanStickerFile && !storedAttachmentName("amanSticker")) {
       setAttachmentError("Aman Sticker is required")
       return false
     }
-    if (!passportFile) {
+    if (!passportFile && !storedAttachmentName("passport")) {
       setAttachmentError("Passport is required")
       return false
     }
-    if (needsHrLetter && !invitationLetterFile) {
+    if (needsHrLetter && !invitationLetterFile && !storedAttachmentName("invitationLetter")) {
       setAttachmentError("Invitation Letter is required when requesting an HR Letter")
       return false
     }
@@ -211,59 +223,45 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
   }
 
   const onSubmit = async (data: FormData) => {
+    if (duplicateTitle && data.requestTitle.trim().toLowerCase() === duplicateTitle.trim().toLowerCase()) {
+      window.alert("Please enter a different request title.")
+      return
+    }
     if (!validateRequiredAttachments()) return
 
     try {
-      // Step 1: create the request first to get a real ID
-      const newReq = await submitRequest(
-        "travel",
-        { ...data, amanSticker: null, passport: null, invitationLetter: null, additionalAttachments: [] },
-        {
+      const buildPayload = async (id: string) => {
+        const uploadDocument = (field: string, file: File | null) =>
+          file ? uploadAttachment(id, file) : Promise.resolve(storedPayload?.[field] ?? null)
+        const [amanSticker, passport, hotelPhoto, flightPhoto, invitationLetter, newAttachments] = await Promise.all([
+          data.travelType === "visa_application" ? uploadDocument("amanSticker", amanStickerFile) : Promise.resolve(null),
+          uploadDocument("passport", passportFile),
+          uploadDocument("hotelPhoto", hotelPhotoFile),
+          uploadDocument("flightPhoto", flightPhotoFile),
+          data.needsHrLetter ? uploadDocument("invitationLetter", invitationLetterFile) : Promise.resolve(null),
+          filesToAttachments(additionalFiles, id),
+        ])
+        const storedAttachments = Array.isArray(storedPayload?.additionalAttachments) ? storedPayload.additionalAttachments : []
+        return {
+          ...storedPayload, ...data, amanSticker, passport, hotelPhoto, flightPhoto, invitationLetter,
+          additionalAttachments: [...storedAttachments, ...newAttachments],
+        }
+      }
+      if (editingRequest) {
+        const payload = await buildPayload(editingRequest.id)
+        const updated = updateRequest(editingRequest.id, payload, { title: data.requestTitle }, false)
+        if (!updated || !await pushToServer(updated)) throw new Error("Could not save the travel request changes.")
+      } else {
+        await submitRequestWithDocuments("travel", {
           title: data.requestTitle,
           requesterId: session?.user?.id || "USR-001",
           requesterName: session?.user?.name || session?.user?.email || "Current User",
           requesterEmail: session?.user?.email || "",
-        }
-      )
-
-      // Step 2: upload all attachments using the real request ID
-      // Order: amanSticker, passport, hotelPhoto (optional), flightPhoto (optional), invitationLetter (optional), additional...
-      const uploadFiles = [
-        travelType === "visa_application" ? amanStickerFile : null,
-        passportFile,
-        hotelPhotoFile,
-        flightPhotoFile,
-        invitationLetterFile,
-        ...additionalFiles,
-      ].filter(Boolean) as File[]
-      const attachments = await filesToAttachments(uploadFiles, newReq.id)
-
-      // Map back to named fields
-      let idx = 0
-      const amanStickerAtt = attachments[idx++] ?? null
-      const passportAtt = attachments[idx++] ?? null
-      const hotelPhotoAtt = hotelPhotoFile ? (attachments[idx++] ?? null) : null
-      const flightPhotoAtt = flightPhotoFile ? (attachments[idx++] ?? null) : null
-      const invitationLetterAtt = invitationLetterFile ? (attachments[idx++] ?? null) : null
-      const additionalAtts = attachments.slice(idx)
-
-      // Step 3: update payload with attachment metadata
-      const updatedPayload = {
-        ...data,
-        amanSticker: amanStickerAtt,
-        passport: passportAtt,
-        hotelPhoto: hotelPhotoAtt,
-        flightPhoto: flightPhotoAtt,
-        invitationLetter: invitationLetterAtt,
-        additionalAttachments: additionalAtts,
+        }, submission.current, buildPayload)
       }
-      const updated = updateRequest(newReq.id, updatedPayload, { title: data.requestTitle })
-      if (updated) void pushToServer(updated)
-
-
       router.push("/travel")
     } catch (err) {
-      setAttachmentError("Failed to submit request. Please try again.")
+      setAttachmentError(err instanceof Error ? err.message : "Failed to submit request. Please try again.")
       console.error(err)
     }
   }
@@ -279,10 +277,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
           <div className="flex gap-4">
             <button
               type="button"
-              onClick={() => {
-                setTravelType("visa_application")
-                setValue("travelType", "visa_application")
-              }}
+              onClick={() => setValue("travelType", "visa_application")}
               className={cn(
                 "flex-1 px-4 py-3 rounded-lg border-2 font-medium transition-all",
                 travelType === "visa_application"
@@ -294,10 +289,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setTravelType("hotel_flight_reservation")
-                setValue("travelType", "hotel_flight_reservation")
-              }}
+              onClick={() => setValue("travelType", "hotel_flight_reservation")}
               className={cn(
                 "flex-1 px-4 py-3 rounded-lg border-2 font-medium transition-all",
                 travelType === "hotel_flight_reservation"
@@ -778,7 +770,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
           <div className="pt-4 border-t">
             <Label className="text-sm font-medium font-semibold">Estimated Total Costs</Label>
             <div className="mt-2 px-3 py-2 border rounded-lg bg-blue-50 text-blue-900 font-semibold dark:bg-blue-950/30 dark:text-blue-200 w-full sm:w-1/2">
-              {watch("estimatedTotalCosts").toFixed(2)} {watch("currency")}
+              {(Number(watch("estimatedTotalCosts")) || 0).toFixed(2)} {watch("currency")}
             </div>
           </div>
         </CardContent>
@@ -952,6 +944,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
               label="Aman Sticker"
               required
               value={amanStickerFile || undefined}
+              storedName={storedAttachmentName("amanSticker")}
               onChange={setAmanStickerFile}
             />
           )}
@@ -959,6 +952,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
             label="Passport"
             required
             value={passportFile || undefined}
+            storedName={storedAttachmentName("passport")}
             onChange={setPassportFile}
           />
 
@@ -1063,6 +1057,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
                 label="Invitation Letter"
                 required
                 value={invitationLetterFile ?? undefined}
+                storedName={storedAttachmentName("invitationLetter")}
                 onChange={setInvitationLetterFile}
               />
               <p className="text-xs text-gray-500 mt-2">
@@ -1094,7 +1089,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
         <Button
           type="button"
           variant="outline"
-          onClick={() => router.push("/travel")}
+          onClick={onCancel ?? (() => router.push("/travel"))}
         >
           Cancel
         </Button>
@@ -1104,7 +1099,7 @@ export function TravelForm({ onCancel }: { onCancel?: () => void }) {
           style={{ backgroundColor: BRAND }}
           className="text-white"
         >
-          {isSubmitting ? "Submitting..." : "Submit Request"}
+          {editingRequest ? (isSubmitting ? "Saving..." : "Save Changes") : (isSubmitting ? "Submitting..." : "Submit Request")}
         </Button>
       </div>
     </form>

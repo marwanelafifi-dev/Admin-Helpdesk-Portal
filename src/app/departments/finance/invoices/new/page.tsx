@@ -1,26 +1,20 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import InvoicePaymentForm from "@/modules/finance/InvoicePaymentForm"
-import { getRequests, type EngineRequest } from "@/services/engineService"
+import { useAuthorizedRequestEdit } from "@/hooks/useAuthorizedRequestEdit"
+import { RequestEditNotice } from "@/components/request/RequestEditNotice"
 import { FirstRequestGuide } from "@/components/help/FirstRequestGuide"
 
 export default function NewInvoicePaymentRequestPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const requestId = searchParams.get("id")
-  const [existingRequest, setExistingRequest] = useState<EngineRequest | null>(null)
-
-  useEffect(() => {
-    if (requestId) {
-      const requests = getRequests()
-      const request = requests.find((r) => r.id === requestId)
-      if (request) setExistingRequest(request)
-    }
-  }, [requestId])
-
-  const isEditing = !!requestId
+  const edit = useAuthorizedRequestEdit(requestId, "finance_invoice_payment")
+  if (edit.status === "loading") return <RequestEditNotice />
+  if (edit.status === "error") return <RequestEditNotice message={edit.message} />
+  const existingRequest = edit.request
+  const isEditing = edit.status === "ready"
   const title = isEditing ? "Edit Pre Paid Invoice Request" : "New Pre Paid Invoice Request"
   const subtitle = isEditing ? "Update the pre paid invoice request details" : "Submit a pre paid vendor invoice"
 
@@ -33,6 +27,7 @@ export default function NewInvoicePaymentRequestPage() {
       <FirstRequestGuide moduleId="finance_invoice_payment" isEditing={isEditing} />
 
       <InvoicePaymentForm
+        key={existingRequest?.id ?? "new"}
         onCancel={() => router.push("/departments/finance/invoices")}
         editingRequest={existingRequest}
         isEditing={isEditing}

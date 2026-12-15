@@ -2,6 +2,7 @@ import fs from "fs"
 import path from "path"
 import crypto from "crypto"
 import { functionForModule, type FunctionId } from "@/lib/functionRegistry"
+import { fileRevision } from "@/lib/fileRevision"
 
 export interface StoredFeedbackSurvey {
   id: string
@@ -58,7 +59,19 @@ function writeToDisk(data: FeedbackData) {
 }
 
 class FeedbackStoreManager {
-  private data: FeedbackData
+  private snapshot: FeedbackData = { surveys: [], responses: [] }
+  private revision: string | undefined
+
+  private get data(): FeedbackData {
+    const revision = fileRevision(STORE_PATH)
+    if (revision !== this.revision) this.data = readFromDisk()
+    return this.snapshot
+  }
+
+  private set data(data: FeedbackData) {
+    this.snapshot = data
+    this.revision = fileRevision(STORE_PATH)
+  }
 
   constructor() {
     this.data = readFromDisk()

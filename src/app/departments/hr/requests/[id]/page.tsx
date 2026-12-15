@@ -7,7 +7,7 @@ import { MapPin, AlertCircle, CheckCircle2, Download, Eye, Clock, MessageCircle,
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { getRequests, updateStatus, updateAdminCc, type EngineRequest, type RequestStatus } from '@/services/engineService';
+import { fetchAuthorizedRequest, updateStatus, updateAdminCc, type EngineRequest, type RequestStatus } from '@/services/engineService';
 import { HrTravelLetter } from '@/modules/hr/hrTravelLetter.schema';
 import { fmtDate, fmtDateTime } from '@/lib/utils';
 import { commentsAPI } from '@/lib/apiClient';
@@ -38,24 +38,33 @@ const HR_LETTER_STATUS_DOTS: Record<string, string> = {
 export default function HrRequestDetailRouter() {
   const params = useParams();
   const id = params?.id as string;
-  const { data: session } = useSession();
-  const [checkedModule, setCheckedModule] = useState<string | null>(null);
+  const { data: session, status } = useSession();
+  const viewer = session?.user?.id;
+  const permissionKey = session?.user?.permissions?.join(',');
+  const [result, setResult] = useState<{ id: string; viewer?: string; request: EngineRequest | null } | null>(null);
 
   useEffect(() => {
-    const found = getRequests().find((r) => r.id === id);
-    setCheckedModule(found?.module ?? "");
-  }, [id]);
+    if (!id || status !== 'authenticated') return;
+    const controller = new AbortController();
+    setResult(null);
+    void fetchAuthorizedRequest(id, controller.signal)
+      .then(request => {
+        if (!controller.signal.aborted) setResult({ id, viewer, request });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setResult({ id, viewer, request: null });
+      });
+    return () => controller.abort();
+  }, [id, viewer, status, session?.user?.role, permissionKey]);
 
-  if (checkedModule === null) return <div className="text-center py-8">Loading...</div>;
-  // The Administration Team can see that a Travel request handed work off to
-  // People Team, but it must not be able to open the letter itself. The
-  // shared detail page otherwise renders this as the misleading "not found".
-  if (id.startsWith("HRLTR-") && (checkedModule === "" || session?.user?.role === "Administration Team")) {
+  if (status === 'unauthenticated') return <RequestDetailPage />;
+  if (!result || result.id !== id || result.viewer !== viewer) return <div className="text-center py-8">Loading...</div>;
+  if (!result.request && /^(HRLTR-|HR-LTR-)/.test(id)) {
     return <HrTravelLetterAccessRestricted />;
   }
-  if (checkedModule !== "hr_travel_letter") return <RequestDetailPage />;
+  if (result.request?.module !== 'hr_travel_letter') return <RequestDetailPage />;
 
-  return <HrTravelLetterDetail id={id} />;
+  return <HrTravelLetterDetail key={id} initialRequest={result.request} />;
 }
 
 function HrTravelLetterAccessRestricted() {
@@ -78,15 +87,15 @@ function HrTravelLetterAccessRestricted() {
   );
 }
 
-// Passport / Invitation Letter / Visa Document are uploaded and registered on
-// disk under the *original Travel request's* ID (they're copied by reference
-// into the HR Letter's payload, not re-uploaded) — so we link using the
-// attachment's own stored `url`, which already encodes the correct owning
-// request ID, rather than the HR Letter's own id.
-function AttachmentLink({ attachment }: { attachment: { name: string; url: string } }) {
+function AttachmentLink({ attachment, letterId, document }: {
+  attachment: { name: string; url: string }
+  letterId?: string
+  document?: "passport" | "invitation"
+}) {
+  const letterDocumentUrl = letterId && document ? "/api/requests/" + encodeURIComponent(letterId) + "/hr-letter-documents/" + document : undefined
   const isDownloadUrl = attachment.url.endsWith("/download")
-  const previewUrl = isDownloadUrl ? attachment.url.slice(0, -"/download".length) : attachment.url
-  const downloadUrl = attachment.url
+  const previewUrl = letterDocumentUrl ?? (isDownloadUrl ? attachment.url.slice(0, -"/download".length) : attachment.url)
+  const downloadUrl = letterDocumentUrl ? letterDocumentUrl + "?download=1" : attachment.url
   return (
     <div className="mt-3 w-full sm:mt-0 sm:w-auto sm:text-right">
       <Badge className="mb-2 bg-green-600">Uploaded</Badge>
@@ -112,10 +121,11 @@ function AttachmentLink({ attachment }: { attachment: { name: string; url: strin
   );
 }
 
-function HrTravelLetterDetail({ id }: { id: string }) {
-  const [request, setRequest] = useState<EngineRequest | null>(null);
+function HrTravelLetterDetail({ initialRequest }: { initialRequest: EngineRequest }) {
+  const id = initialRequest.id;
+  const linkedTravelId = (initialRequest.payload as HrTravelLetter).linkedTravelRequestId;
+  const [request, setRequest] = useState(initialRequest);
   const [travelRequest, setTravelRequest] = useState<EngineRequest | null>(null);
-  const [loading, setLoading] = useState(true);
   const [completing, setCompleting] = useState(false);
   const [activeTab, setActiveTab] = useState<'details' | 'activity' | 'comments' | 'attachments'>('details');
   const [comments, setComments] = useState<Comment[]>([]);
@@ -127,22 +137,13 @@ function HrTravelLetterDetail({ id }: { id: string }) {
   const { data: session } = useSession();
 
   useEffect(() => {
-    const allRequests = getRequests();
-    const currentRequest = allRequests.find(r => r.id === id);
-
-    if (currentRequest && currentRequest.module === 'hr_travel_letter') {
-      setRequest(currentRequest);
-
-      // Find linked travel request
-      const payload = currentRequest.payload as HrTravelLetter;
-      if (payload.linkedTravelRequestId) {
-        const travel = allRequests.find(r => r.id === payload.linkedTravelRequestId);
-        setTravelRequest(travel || null);
-      }
-    }
-
-    setLoading(false);
-  }, [id]);
+    if (!linkedTravelId) return;
+    const controller = new AbortController();
+    void fetchAuthorizedRequest(linkedTravelId, controller.signal).then(travel => {
+      if (!controller.signal.aborted) setTravelRequest(travel);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [linkedTravelId]);
 
   useEffect(() => {
     setCommentsLoading(true);
@@ -151,9 +152,6 @@ function HrTravelLetterDetail({ id }: { id: string }) {
       .catch(() => setComments([]))
       .finally(() => setCommentsLoading(false));
   }, [id]);
-
-  if (loading) return <div className="text-center py-8">Loading...</div>;
-  if (!request) return <div className="text-center py-8 text-red-600">HR Letter request not found</div>;
 
   const payload = request.payload as HrTravelLetter;
   const missingDocs = !payload.passportAttachment || !payload.invitationLetterAttachment;
@@ -293,7 +291,7 @@ function HrTravelLetterDetail({ id }: { id: string }) {
 
       {activeTab === 'attachments' && (
         <Card><CardContent className="space-y-3 py-6">
-          {attachments.length ? attachments.map((attachment) => <div key={attachment.url} className="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-4"><span className="flex min-w-0 items-start gap-2 text-sm font-medium"><Paperclip className="mt-0.5 h-4 w-4 shrink-0" /><span className="break-all">{attachment.name}</span></span><AttachmentLink attachment={attachment} /></div>) : <p className="py-8 text-center text-sm text-slate-500">No attachments available.</p>}
+          {attachments.length ? attachments.map((attachment) => <div key={attachment.url} className="flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-4"><span className="flex min-w-0 items-start gap-2 text-sm font-medium"><Paperclip className="mt-0.5 h-4 w-4 shrink-0" /><span className="break-all">{attachment.name}</span></span><AttachmentLink attachment={attachment} letterId={id} document={attachment === payload.passportAttachment ? "passport" : attachment === payload.invitationLetterAttachment ? "invitation" : undefined} /></div>) : <p className="py-8 text-center text-sm text-slate-500">No attachments available.</p>}
         </CardContent></Card>
       )}
 
@@ -399,7 +397,7 @@ function HrTravelLetterDetail({ id }: { id: string }) {
               <p className="text-xs text-gray-600 mt-1">Copy or scan of passport biographical page</p>
             </div>
             {payload.passportAttachment ? (
-              <AttachmentLink attachment={payload.passportAttachment} />
+              <AttachmentLink attachment={payload.passportAttachment} letterId={id} document="passport" />
             ) : (
               <Badge variant="outline" className="self-start bg-red-100 text-red-800 border-red-300 sm:self-auto">
                 Missing
@@ -420,7 +418,7 @@ function HrTravelLetterDetail({ id }: { id: string }) {
               <p className="text-xs text-gray-600 mt-1">Official invitation from host organization</p>
             </div>
             {payload.invitationLetterAttachment ? (
-              <AttachmentLink attachment={payload.invitationLetterAttachment} />
+              <AttachmentLink attachment={payload.invitationLetterAttachment} letterId={id} document="invitation" />
             ) : (
               <Badge variant="outline" className="self-start bg-red-100 text-red-800 border-red-300 sm:self-auto">
                 Missing

@@ -1,66 +1,79 @@
 import type { EngineRequest } from "@/services/engineService"
-import { readCompanyData } from "@/lib/companyDataServerStore"
+import { readCompanyData, type CompanyDataManagerEntry } from "@/lib/companyDataServerStore"
 import { companyFromEmail } from "@/lib/company"
 import { readUsers } from "@/lib/userStore"
+import { approvalMailbox, isSameApprovalMailbox } from "@/lib/approvalRules"
+import { MANAGER_APPROVAL_MODULES } from "@/lib/functionRegistry"
 
-/** Find the Direct Manager email for a Purchase / HR / Shipping request. */
-export function resolveRequestManagerEmail(request: EngineRequest): string | undefined {
-  const payload = (request.payload ?? {}) as Record<string, any>
+type Manager = { email: string; name: string }
 
-  if (request.module === "finance_invoice_payment" && payload.poOrContract === "po") {
-    const approverEmail = typeof payload.approverEmail === "string" ? payload.approverEmail.trim().toLowerCase() : ""
-    return approverEmail || undefined
-  }
-
-  // Shipping uses approvers.directManager.{name,email}
-  const shippingMgrEmail = request.module === "shipping" && payload?.approvers?.directManager?.email
-  if (typeof shippingMgrEmail === "string" && shippingMgrEmail.trim()) {
-    return shippingMgrEmail.trim().toLowerCase()
-  }
-
-  const storedManagerEmail = payload.directManagerEmail
-  if (typeof storedManagerEmail === "string" && storedManagerEmail.trim()) {
-    return storedManagerEmail.trim().toLowerCase()
-  }
-
-  // Travel uses authorizedManager; Purchase/HR use directManager
-  const name = (
-    typeof payload.authorizedManager === "string" ? payload.authorizedManager.trim() :
-    typeof payload.directManager === "string" ? payload.directManager.trim() :
-    typeof payload.directManagerName === "string" ? payload.directManagerName.trim() : ""
-  )
-  if (!name) return undefined
-  // Prefer a persisted address. A legacy display name must identify one mailbox.
-  const cd = readCompanyData(companyFromEmail(request.requesterEmail))
-  const key = name.toLowerCase()
-  if (key.includes("@")) return key
-  const listed = [...(cd.authorized_managers ?? []), ...(cd.managers ?? [])].flatMap(entry =>
-    entry && typeof entry !== "string" && entry.name?.trim().toLowerCase() === key && entry.email ? [entry.email] : [])
-  const matches = listed.length ? listed : readUsers().filter(user => user.active &&
-    user.name.trim().toLowerCase() === key && companyFromEmail(user.email) === companyFromEmail(request.requesterEmail))
-    .map(user => user.email)
-  const addresses = [...new Set(matches.map(email => email.trim().toLowerCase()).filter(Boolean))]
-  return addresses.length === 1 ? addresses[0] : undefined
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
 }
 
-/** Find the Direct Manager display name for a request. */
-export function resolveRequestManagerName(request: EngineRequest): string | undefined {
-  const payload = (request.payload ?? {}) as Record<string, any>
+function personalManager(manager: Manager, requesterEmail: string): Manager | undefined {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(manager.email) &&
+    !isSameApprovalMailbox(manager.email, requesterEmail) ? manager : undefined
+}
 
+function rosterManager(entries: Array<string | CompanyDataManagerEntry>, selection: string, company: ReturnType<typeof companyFromEmail>): Manager | undefined {
+  const key = selection.toLowerCase()
+  if (!key) return undefined
+
+  const matches = new Map<string, Manager>()
+  for (const entry of entries) {
+    const name = text(typeof entry === "string" ? entry : entry?.name)
+    const email = approvalMailbox(typeof entry === "string" ? undefined : entry?.email)
+    if (name.toLowerCase() !== key && email !== key) continue
+    if (email) {
+      matches.set(email, { email, name: name || email })
+      continue
+    }
+    // Some existing rosters store names only. Only rostered names may resolve
+    // through the company's active portal directory.
+    for (const user of readUsers()) {
+      if (!user.active || companyFromEmail(user.email) !== company || text(user.name).toLowerCase() !== key) continue
+      const address = approvalMailbox(user.email)
+      matches.set(address, { email: address, name: text(user.name) || address })
+    }
+  }
+  return matches.size === 1 ? matches.values().next().value : undefined
+}
+
+function resolveRequestManager(request: EngineRequest): Manager | undefined {
+  const payload = request.payload ?? {}
   if (request.module === "finance_invoice_payment" && payload.poOrContract === "po") {
-    return String(payload.approverName ?? payload.approverEmail ?? "").trim() || undefined
+    const email = approvalMailbox(payload.approverEmail)
+    return personalManager({ email, name: text(payload.approverName) || email }, request.requesterEmail)
   }
 
-  // Shipping — name stored directly
-  const shippingMgrName = request.module === "shipping" && payload?.approvers?.directManager?.name
-  if (typeof shippingMgrName === "string" && shippingMgrName.trim()) return shippingMgrName.trim()
+  const company = companyFromEmail(request.requesterEmail)
+  const companyData = readCompanyData(company)
+  const storedEmail = approvalMailbox(payload.directManagerEmail)
+  const directName = text(payload.directManager) || text(payload.directManagerName)
+  const authorized = request.module === "travel" || request.module === "finance_travel_reimbursement"
+  let selection = authorized ? text(payload.authorizedManager) : directName
+  if (request.module === "shipping") {
+    const approvers = payload.approvers as { directManager?: { name?: unknown; userId?: unknown; email?: unknown } } | undefined
+    const manager = approvers?.directManager
+    selection = text(manager?.name) || text(manager?.userId) || approvalMailbox(manager?.email)
+  }
 
-  // Travel uses authorizedManager; Purchase/HR use directManager
-  const name = (
-    typeof payload.authorizedManager === "string" ? payload.authorizedManager.trim() :
-    typeof payload.directManager === "string" ? payload.directManager.trim() :
-    typeof payload.directManagerName === "string" ? payload.directManagerName.trim() : ""
-  )
-  if (name) return name
-  return undefined
+  if ((MANAGER_APPROVAL_MODULES as readonly string[]).includes(request.module)) {
+    const manager = rosterManager(authorized ? companyData.authorized_managers : companyData.managers, selection || storedEmail, company)
+    return manager && personalManager(manager, request.requesterEmail)
+  }
+
+  // Non-approval requests retain their manager contact for notifications.
+  const name = text(payload.authorizedManager) || directName
+  if (storedEmail) return { email: storedEmail, name: name || storedEmail }
+  return rosterManager([...companyData.managers, ...companyData.authorized_managers], name, company)
+}
+
+export function resolveRequestManagerEmail(request: EngineRequest): string | undefined {
+  return resolveRequestManager(request)?.email
+}
+
+export function resolveRequestManagerName(request: EngineRequest): string | undefined {
+  return resolveRequestManager(request)?.name
 }

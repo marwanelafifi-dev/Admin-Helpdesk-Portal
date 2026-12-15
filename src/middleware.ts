@@ -4,10 +4,8 @@ import { canAccessPath, permissionForPath } from "@/lib/access"
 
 const publicRoutes = ["/login", "/unauthorized", "/feedback-survey", "/system-maintenance"]
 
-// These endpoints have their own authentication mechanism (NextAuth, signed
-// email/approval links, or a deliberately public maintenance/survey view).
-// Every other API endpoint requires a valid session at the edge, preventing
-// accidental exposure when a route handler forgets an auth() check.
+// API handlers authorize themselves. Keep the public API classification here
+// for route matching configurations that include API requests.
 function isPublicApi(pathname: string) {
   return (
     pathname.startsWith("/api/auth/") ||
@@ -66,19 +64,6 @@ export async function middleware(request: NextRequest) {
     const signoutUrl = new URL("/api/auth/signout", publicBase)
     signoutUrl.searchParams.set("callbackUrl", "/login")
     return NextResponse.redirect(signoutUrl)
-  }
-
-  if (token && pathname === "/login") {
-    // Approval links intentionally force a fresh manager login, even when a
-    // different employee currently has an active portal session.
-    if (request.nextUrl.searchParams.get("approval") === "1") {
-      return NextResponse.next()
-    }
-    // If the token is stale, allow them through to login so they can sign in fresh.
-    if ((token as any).stale === true) {
-      return NextResponse.next()
-    }
-    return NextResponse.redirect(new URL("/landing", publicBase))
   }
 
   // Credential users with a temporary password may only access Account

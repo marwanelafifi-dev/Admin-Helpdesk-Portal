@@ -5,6 +5,7 @@ import { publicBaseUrl } from "@/lib/publicBaseUrl"
 import { requestStore } from "@/lib/requestStore"
 import { commentsStore } from '@/lib/commentsStore'
 import { canAccessRequest } from '@/lib/requestAccess'
+import { isDocumentDraft } from '@/lib/requestWritePolicy'
 import { findUserByEmail, findUserById } from '@/lib/userStore'
 
 function withAuthorPicture<T extends { authorId: string; author?: { id: string; name: string; email: string; picture?: string } }>(comment: T): T {
@@ -60,36 +61,6 @@ export async function GET(req: NextRequest) {
     console.error('GET /api/requests/comments error:', error)
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to fetch comments' },
-      { status: 500 }
-    )
-  }
-}
-
-/**
- * DELETE /api/requests/comments?requestId=XYZ
- * Wipes every comment for the given request. Called by the engine right
- * after a new request is created to evict any stale comments left over
- * from a previous request that reused the same ID — without this, the
- * new request inherits ghost comments because request IDs reset after
- * a Clear All and easily collide with old data.
- */
-export async function DELETE(req: NextRequest) {
-  try {
-    const session = await auth()
-    if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const requestId = req.nextUrl.searchParams.get('requestId')
-    if (!requestId) {
-      return NextResponse.json({ error: 'requestId is required' }, { status: 400 })
-    }
-    if (!canAccessRequest(session.user, requestId)) {
-      return NextResponse.json({ error: 'Access restricted' }, { status: 403 })
-    }
-    const removed = commentsStore.clearForRequest(requestId)
-    return NextResponse.json({ requestId, removed })
-  } catch (error) {
-    console.error('DELETE /api/requests/comments error:', error)
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to clear comments' },
       { status: 500 }
     )
   }
@@ -167,9 +138,14 @@ export async function POST(req: NextRequest) {
       createdAt: new Date().toISOString(),
     }
 
-    // Store comment
     const request = requestStore.get(requestId)
     if (!request) return NextResponse.json({ error: "Request not found" }, { status: 404 })
+    if (!canAccessRequest(session.user, requestId)) {
+      return NextResponse.json({ error: "Access restricted" }, { status: 403 })
+    }
+    if (isDocumentDraft(request)) {
+      return NextResponse.json({ error: "Submit the request before adding comments." }, { status: 409 })
+    }
     const prior = commentsStore.getComments(requestId).find(item => item.id === commentId)
     if (prior) {
       if (prior.authorId !== session.user.id) return NextResponse.json({ error: "Comment ID already used" }, { status: 409 })

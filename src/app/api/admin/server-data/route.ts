@@ -18,10 +18,11 @@ import fs from "fs"
 import path from "path"
 import { auth } from "@/auth"
 import { canManageDatabase, requestMetadata } from "@/lib/databaseAccess"
+import { isPlatformOwner } from "@/lib/accountManagement"
 import { verifyBackupManifestIntegrity } from "@/lib/backupRunner"
 import { verifyDatabaseReauth } from "@/lib/databaseReauth"
 import { logServerAudit } from "@/lib/serverAuditLog"
-import { requestTombstoneStore } from "@/lib/requestTombstoneStore"
+import { requestStore } from "@/lib/requestStore"
 import {
   ATTACHMENTS_DIR,
   DATA_DIR,
@@ -276,6 +277,11 @@ export async function POST(req: NextRequest) {
   try { body = await req.json() } catch {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 })
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "invalid_json" }, { status: 400 })
+  }
+  const owner = isPlatformOwner(session.user.role)
+  let signed = false
   // When a complete backup manifest is provided, verify its server-side
   // signature before creating a safety snapshot or changing any live data.
   // Old unsigned exports remain restorable for compatibility, but signed
@@ -298,6 +304,7 @@ export async function POST(req: NextRequest) {
       })
       return NextResponse.json({ error: "Backup integrity check failed", integrity: verification }, { status: 409 })
     }
+    signed = verification.status === "verified"
 
     const manifest = body.manifest as { serverData?: unknown; attachmentFiles?: unknown }
     body.data = manifest.serverData as Record<string, unknown> | undefined
@@ -306,6 +313,13 @@ export async function POST(req: NextRequest) {
 
   if (!body.data || typeof body.data !== "object" || Array.isArray(body.data)) {
     return NextResponse.json({ error: "missing_data" }, { status: 400 })
+  }
+  if (!owner && !signed) {
+    return NextResponse.json({ error: "Only Full Access can restore unsigned backups." }, { status: 403 })
+  }
+  if (!owner) {
+    const restorableDataFiles = new Set(SERVER_BACKUP_FILES.filter(file => file.clearable).map(file => file.filename))
+    body.data = Object.fromEntries(Object.entries(body.data).filter(([filename]) => restorableDataFiles.has(filename)))
   }
 
   const actor = session?.user?.name ?? session?.user?.email ?? "Unknown"
@@ -426,30 +440,35 @@ export async function DELETE(req: NextRequest) {
   }
 
   const requestedFile = req.nextUrl.searchParams.get("file")
-  const candidates = requestedFile
+  const candidates = requestedFile !== null
     ? SERVER_BACKUP_FILES.filter((file) => file.filename === requestedFile && file.clearable)
     : SERVER_BACKUP_FILES.filter((file) => file.clearable)
-  if (requestedFile && candidates.length === 0) {
+  if (requestedFile !== null && candidates.length === 0) {
     return NextResponse.json({ error: "This server data file cannot be cleared" }, { status: 400 })
   }
 
   const cleared: string[] = []
   if (candidates.some((file) => file.filename === "requests.json")) {
     try {
-      const requestsPath = path.join(DATA_DIR, "requests.json")
-      if (fs.existsSync(requestsPath)) {
-        const requests = JSON.parse(fs.readFileSync(requestsPath, "utf-8")) as Array<{ id?: string }>
-        if (!Array.isArray(requests)) throw new Error("Invalid request store")
-        requestTombstoneStore.record(requests.map((request) => request.id).filter((id): id is string => typeof id === "string"))
-      }
+      requestStore.purgeMatching(() => true)
+      cleared.push("requests.json")
     } catch {
       return NextResponse.json({ error: "Could not preserve request deletion markers; no data was cleared." }, { status: 500 })
     }
   }
+  const failed: string[] = []
   for (const file of candidates) {
-    if (file.filename === "attachments.json") clearAttachmentFiles()
-    if (writeFileSafe(file.filename, emptyBackupFileValue(file.filename))) cleared.push(file.filename)
+    if (file.filename === "requests.json") continue
+    try {
+      if (file.filename === "attachments.json") clearAttachmentFiles()
+      if (!writeFileSafe(file.filename, emptyBackupFileValue(file.filename))) throw new Error("Write failed")
+      cleared.push(file.filename)
+    } catch {
+      failed.push(file.filename)
+    }
   }
-  logServerAudit({ actor: session?.user?.name ?? session?.user?.email ?? "Unknown", actorEmail: session?.user?.email ?? "", action: "database_clear", targetId: requestedFile ?? "all-clearable-server-data", targetTitle: "Clear server data", details: `Cleared ${cleared.length} server stores.`, category: "database", outcome: "success", ...requestMetadata(req) })
-  return NextResponse.json({ cleared })
+  logServerAudit({ actor: session?.user?.name ?? session?.user?.email ?? "Unknown", actorEmail: session?.user?.email ?? "", action: "database_clear", targetId: requestedFile ?? "all-clearable-server-data", targetTitle: "Clear server data", details: `Cleared ${cleared.length} server stores. Failed to clear ${failed.length}.`, category: "database", outcome: failed.length ? "failure" : "success", ...requestMetadata(req) })
+  return failed.length
+    ? NextResponse.json({ error: "Some server stores could not be cleared.", failed, cleared }, { status: 500 })
+    : NextResponse.json({ cleared })
 }

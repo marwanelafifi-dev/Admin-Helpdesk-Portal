@@ -1,7 +1,8 @@
 "use client"
+import { useDuplicateRequest } from "@/hooks/useDuplicateRequest"
 
 import { FileDropArea } from "@/components/ui/FileDropArea"
-import { useCallback, useState, useEffect } from "react"
+import { useCallback, useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
 import { useForm, Controller } from "react-hook-form"
@@ -13,7 +14,7 @@ import {
 } from "./shipping.schema"
 import { shippingFormDefaults } from "./shipping.mock"
 import { getList, addItem, getManagerEmail } from "@/lib/companyDataStore"
-import { submitRequest, updateRequest, type EngineRequest } from "@/services/engineService"
+import { submitRequestWithDocuments, updateRequest, type DocumentSubmissionAttempt, type EngineRequest } from "@/services/engineService"
 import { filesToAttachments } from "@/lib/attachments"
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -81,32 +82,6 @@ function SectionHeader({ icon: Icon, title, subtitle }: { icon: React.ElementTyp
       </div>
     </CardHeader>
   )
-}
-
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result ?? ""))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-}
-
-/**
- * Convert staged files into a serializable attachment payload.
- * Stores each file as a base64 `data:` URL so it survives the request
- * being viewed by another user, in another tab, or after the original
- * upload's blob URL has been revoked.
- */
-async function buildAttachmentPayload(files: StagedFile[]) {
-  return Promise.all(files.map(async (sf) => ({
-    id: `${sf.category}-${sf.id}`,
-    name: sf.file.name,
-    url: await fileToDataUrl(sf.file),
-    mimeType: sf.file.type || "application/octet-stream",
-    sizeBytes: sf.file.size,
-    uploadedAt: new Date().toISOString(),
-  })))
 }
 
 function isSiwareShip(direction: "sending" | "receiving", importType: ImportType) {
@@ -233,6 +208,7 @@ export function ShippingForm({ onCancel, editingRequest, isEditing, direction: d
   const [carriers, setCarriers] = useState<string[]>([])
   const [managers, setManagers] = useState<{ id: string; name: string; email: string }[]>([])
   const [importType, setImportType] = useState<ImportType>("supplier_ship")
+  const submission = useRef<DocumentSubmissionAttempt>({})
 
   // When editing, the request's own stored direction wins over the page's
   // default prop — otherwise editing a "sending" request through the generic
@@ -253,6 +229,10 @@ export function ShippingForm({ onCancel, editingRequest, isEditing, direction: d
     resolver: zodResolver(ShippingRequestFormSchema) as any,
     defaultValues: shippingFormDefaults as any,
   })
+  const duplicate = useDuplicateRequest("shipping", reset, "title")
+  useEffect(() => {
+    if (duplicate?.payload.importType) setImportType(duplicate.payload.importType)
+  }, [duplicate])
 
   useEffect(() => {
     if (isEditing && editingRequest?.payload) {
@@ -299,6 +279,10 @@ export function ShippingForm({ onCancel, editingRequest, isEditing, direction: d
   }
 
   const onSubmit = async (data: ShippingRequestForm) => {
+    if (duplicate && data.title.trim().toLowerCase() === duplicate.title.trim().toLowerCase()) {
+      setError("title", { type: "manual", message: "Please enter a different request title." })
+      return
+    }
     if (!validateRequiredDocuments()) return
 
     if (!isSiwareShip(direction, importType) && !data.carrier?.trim()) {
@@ -337,12 +321,6 @@ export function ShippingForm({ onCancel, editingRequest, isEditing, direction: d
 
     let redirectTo: string | null = null
     try {
-      // Resolve attachments to data URLs BEFORE building the payload so the
-      // stored object is fully serializable and survives across users/tabs.
-      const attachmentsPayload = isEditing
-        ? (editingRequest?.payload as any)?.attachments
-        : await buildAttachmentPayload(stagedFiles)
-
       const payload = {
         ...data,
         supplier: resolvedSupplier,
@@ -352,7 +330,7 @@ export function ShippingForm({ onCancel, editingRequest, isEditing, direction: d
         direction: isEditing ? ((editingRequest?.payload as any)?.direction ?? direction) : direction,
         importType: direction === "receiving" ? importType : undefined,
         approvers: mapApprovers(data.approvers),
-        attachments: attachmentsPayload,
+        attachments: editingRequest?.payload.attachments,
       }
 
       if (isEditing && editingRequest) {
@@ -364,32 +342,26 @@ export function ShippingForm({ onCancel, editingRequest, isEditing, direction: d
         })
         redirectTo = `/requests/${editingRequest.id}`
       } else {
-        const created = await submitRequest("shipping", { ...payload, attachments: [] }, {
+        const created = await submitRequestWithDocuments("shipping", {
           title: data.title,
           requesterId: session?.user?.id || "USR-001",
           requesterName: session?.user?.name || session?.user?.email || "Current User",
           requesterEmail: session?.user?.email || "user@si-ware.com",
-        })
-        if (stagedFiles.length > 0) {
-          const uploadedAttachments = await filesToAttachments(stagedFiles.map((sf) => sf.file), created.id)
-          const attachmentsWithCategory = uploadedAttachments.map((att, i) => ({
+        }, submission.current, async (draftId) => {
+          const uploadedAttachments = await filesToAttachments(stagedFiles.map(file => file.file), draftId)
+          const attachments = uploadedAttachments.map((att, i) => ({
             ...att,
             category: stagedFiles[i].category,
           }))
-          await updateRequest(created.id, { ...payload, attachments: attachmentsWithCategory }, {
-            title: data.title,
-            requesterId: created.requesterId,
-            requesterName: created.requesterName,
-            requesterEmail: created.requesterEmail,
-          })
-        }
+          return { ...payload, attachments }
+        }, { direction })
         redirectTo = `/requests/${created.id}`
       }
     } catch (error) {
       console.error(isEditing ? "Failed to update request:" : "Failed to create request:", error)
       setError("title", {
         type: "manual",
-        message: isEditing ? "Failed to update request. Please try again." : "Failed to create request. Please try again.",
+        message: error instanceof Error ? error.message : "Could not save the request. Please try again.",
       })
     }
 

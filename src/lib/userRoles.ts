@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma"
 export const DEFAULT_USER_ROLES = ["Full Access", "Administration Team", "Finance Team", "People Team", "Manager", "Manager - BUCHI", "Requester - Si-Ware", "Requester - BUCHI", "viewer"] as const
 
 const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
-  "Full Access": ["*"],
+  "full access": ["*"],
   "finance team": [
     "page:finance-dashboard", "page:finance-services", "page:finance-reimbursement", "page:finance-travel", "page:finance-invoices", "page:finance-my-requests", "page:finance-team-requests", "page:finance-all-requests", "page:finance-tasks", "page:finance-sla-reminders", "page:finance-feedback", "page:finance-request-detail", "page:my-requests", "page:team-requests", "page:request-detail", "page:travel",
   ],

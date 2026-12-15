@@ -31,6 +31,17 @@ interface StoredCompanyData {
 
 const STORAGE_KEY = "arp_company_data"
 const ACTIVE_COMPANY_KEY = "arp_active_company"
+let companyCacheGeneration = 0
+
+export function clearCompanyDataCache(): void {
+  if (typeof window === "undefined") return
+  companyCacheGeneration++
+  try {
+    localStorage.removeItem(STORAGE_KEY)
+    localStorage.removeItem(storageKey("buchi"))
+    localStorage.removeItem(ACTIVE_COMPANY_KEY)
+  } catch {}
+}
 
 function resolveCompany(company?: CompanyId): CompanyId {
   if (company) return normalizeCompany(company)
@@ -101,11 +112,13 @@ function pushToServer(data: StoredCompanyData, company: CompanyId): void {
  */
 export async function syncCompanyDataFromServer(company?: CompanyId): Promise<void> {
   if (typeof window === "undefined") return
+  const generation = companyCacheGeneration
   try {
     const query = company ? `?company=${normalizeCompany(company)}` : ""
     const res = await fetch(`/api/company-data${query}`, { cache: "no-store" })
     if (!res.ok) return
     const json = await res.json()
+    if (generation !== companyCacheGeneration) return
     const remote = json?.data as Partial<StoredCompanyData> | undefined
     if (!remote) return
     const next: StoredCompanyData = {

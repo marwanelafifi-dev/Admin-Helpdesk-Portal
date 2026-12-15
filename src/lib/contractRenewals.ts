@@ -15,7 +15,7 @@ export type RenewalCycle = {
   closureAction?: string; closureDate?: string
 }
 
-export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage | "renewal_approved" | "renewal_rejected" | "escalation" | "hr_action_reminder"; sentAt?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string; attempts?: number; lastAttemptAt?: string; nextRetryAt?: string }
+export type RenewalNotification = { id: string; cycleId: string; stage: RenewalStage | "renewal_approved" | "renewal_rejected" | "escalation" | "hr_action_reminder"; sentAt?: string; decisionDeadline?: string; to: string; cc: string[]; channel: "email" | "in_app"; status: "pending" | "sent" | "failed" | "dry_run"; error?: string; attempts?: number; lastAttemptAt?: string; nextRetryAt?: string; managerEmail?: string }
 export type RenewalAudit = { id: string; actor: string; action: string; targetEmail: string; oldValue?: string; newValue?: string; at: string }
 export function isTestEmailLog(notice: RenewalNotification) {
   return notice.channel === "email" && (notice.status === "dry_run" || notice.cycleId.startsWith("preview-"))
@@ -47,6 +47,76 @@ export function addMonths(date: string, months: number): string {
   return `${targetYear}-${String(normalizedMonth + 1).padStart(2, "0")}-${String(Math.min(day, lastDay)).padStart(2, "0")}`
 }
 export function addDays(date: string, days: number): string { const value = new Date(`${date}T00:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10) }
+export function renewalDecisionDeadline(scheduledThird: string, noticeDate = scheduledThird): string {
+  return addDays(noticeDate > scheduledThird ? noticeDate : scheduledThird, 3)
+}
+
+export function resolveRenewalManager(address: string | undefined, employees: RenewalEmployee[]): string | undefined {
+  const email = address?.trim().toLowerCase()
+  if (!email) return undefined
+  const match = employees.find(employee => employee.email.trim().toLowerCase() === email) ??
+    employees.find(employee => employee.aliases?.some(alias => alias.trim().toLowerCase() === email))
+  return match?.email.trim().toLowerCase() ?? email
+}
+
+export function latestRenewalNotice(notifications: RenewalNotification[], cycleId: string, stage: RenewalStage) {
+  return notifications.findLast(notice => notice.cycleId === cycleId && notice.stage === stage && notice.channel === "email")
+}
+
+export function renewalNoticeForManager(notice: RenewalNotification | undefined, managerEmail: string | undefined, employees: RenewalEmployee[]) {
+  if (!notice || !managerEmail) return undefined
+  if (!notice.managerEmail && (notice.status === "failed" || notice.status === "dry_run")) return notice
+  return resolveRenewalManager(notice.managerEmail || notice.to, employees) === managerEmail ? notice : undefined
+}
+
+export function finalRenewalNoticesForManager(
+  cycleId: string, notifications: RenewalNotification[], managerEmail: string | undefined, employees: RenewalEmployee[],
+): RenewalNotification[] {
+  const notice = renewalNoticeForManager(latestRenewalNotice(notifications, cycleId, "notice_3"), managerEmail, employees)
+  return notice ? [notice] : []
+}
+
+export function managerRenewalStage(
+  cycle: RenewalCycle, notifications: RenewalNotification[], managerEmail: string | undefined, employees: RenewalEmployee[], today = todayCairo(),
+) {
+  const priorFinal = notifications.findLast(notice => notice.cycleId === cycle.id &&
+    notice.stage === "notice_3" && notice.channel === "email" && notice.status === "sent")
+  const currentFinal = finalRenewalNoticesForManager(cycle.id, notifications, managerEmail, employees)[0]
+  const priorDeadline = priorFinal && sentRenewalDecisionDeadline(cycle, [priorFinal])
+  const canReissue = Boolean(managerEmail && priorFinal && currentFinal?.status !== "sent" &&
+    (today <= cycle.contractEnd || (priorDeadline && today <= priorDeadline)))
+  return dueStage(cycle, today, canReissue)
+}
+
+export function sentRenewalDecisionDeadline(cycle: RenewalCycle, notifications: RenewalNotification[]): string | undefined {
+  const finalNotice = notifications.find(notice =>
+    notice.cycleId === cycle.id && notice.stage === "notice_3" && notice.channel === "email" && notice.status === "sent")
+  if (finalNotice?.decisionDeadline) return finalNotice.decisionDeadline
+  if (finalNotice?.sentAt && Number.isFinite(Date.parse(finalNotice.sentAt))) {
+    return renewalDecisionDeadline(cycle.notice3, todayCairo(new Date(finalNotice.sentAt)))
+  }
+  return finalNotice ? renewalDecisionDeadline(cycle.notice3) : undefined
+}
+
+export function isRenewalDecisionClosed(cycle: RenewalCycle, notifications: RenewalNotification[], today = todayCairo()): boolean {
+  const deadline = sentRenewalDecisionDeadline(cycle, notifications)
+  return deadline !== undefined && today > deadline
+}
+
+export function renewalHrEscalation(cycle: RenewalCycle, notifications: RenewalNotification[]) {
+  const deadline = sentRenewalDecisionDeadline(cycle, notifications)
+  return {
+    due: shiftToWorkday(addDays(deadline ?? cycle.contractEnd, 1)),
+    finalNoticeSent: deadline !== undefined,
+  }
+}
+
+export function isInterruptedRenewalDelivery(notice: RenewalNotification, now: number): boolean {
+  if (notice.channel !== "email" || notice.status !== "pending" || notice.cycleId.startsWith("preview-")) return false
+  const attemptedAt = Date.parse(notice.lastAttemptAt ?? "")
+  // Leave time for the SMTP timeouts and retries of another running process.
+  return !Number.isFinite(attemptedAt) || now - attemptedAt >= 30 * 60 * 1000
+}
 export function shiftToWorkday(date: string): string { const day = new Date(`${date}T00:00:00Z`).getUTCDay(); return day === 5 ? addDays(date, 2) : day === 6 ? addDays(date, 1) : date }
 export function hrReminderDate(contractEnd: string) {
   const date = addDays(contractEnd, -7)
@@ -93,8 +163,9 @@ export function nextRenewalRun(now = new Date()) {
   }
   throw new Error("Could not calculate the next renewal run.")
 }
-export function dueStage(cycle: RenewalCycle, today = todayCairo()): RenewalStage | null {
+export function dueStage(cycle: RenewalCycle, today = todayCairo(), reissueFinalNotice = false): RenewalStage | null {
   if (cycle.decision || ["closed_renewed", "closed_not_renewed", "missed_before_portal", "pending_google_update"].includes(cycle.status)) return null
+  if (reissueFinalNotice) return "notice_3"
   if (today > cycle.contractEnd) return null
   if (today >= cycle.notice3) return "notice_3"; if (today >= cycle.notice2) return "notice_2"; if (today >= cycle.notice1) return "notice_1"; return null
 }

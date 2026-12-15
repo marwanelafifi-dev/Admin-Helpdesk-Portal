@@ -71,8 +71,8 @@ export async function GET(
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: verified.managerEmail, outcome: "denied", details: "Manager sign-in required" })
     return NextResponse.redirect(new URL("/login", req.url), 303)
   }
-  if (signedInEmail !== verified.managerEmail) {
-    logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: `Signed-in user does not match assigned manager ${verified.managerEmail}` })
+  if (signedInEmail !== verified.managerEmail || (request.requesterId && session?.user?.id === request.requesterId)) {
+    logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: "Signed-in identity cannot decide this request" })
     return htmlResponse({ title: "Not authorized", body: `<p>Sign in as the assigned ${approverLabel} to reject this request.</p>`, accent: "red" }, 403)
   }
 
@@ -181,8 +181,8 @@ export async function POST(
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: verified.managerEmail, outcome: "denied", details: "Manager sign-in required" })
     return NextResponse.redirect(new URL("/login", req.url), 303)
   }
-  if (signedInEmail !== verified.managerEmail) {
-    logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: `Signed-in user does not match assigned manager ${verified.managerEmail}` })
+  if (signedInEmail !== verified.managerEmail || (request.requesterId && session?.user?.id === request.requesterId)) {
+    logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: "Signed-in identity cannot decide this request" })
     return htmlResponse({ title: "Not authorized", body: `<p>Sign in as the assigned ${approverLabel} to reject this request.</p>`, accent: "red" }, 403)
   }
 
@@ -204,7 +204,8 @@ export async function POST(
     status: "cancelled" as const,
     updatedAt: now,
     statusHistory: [...(current.statusHistory ?? []), { status: "cancelled" as const, changedBy: signedInEmail, changedAt: now, comment: `Rejected by ${approverLabel}: ${reason}` }],
-  }), record => makeDecisionEmail(record, jobId, "rejected", signedInEmail, managerName, reason))
+  }), record => makeDecisionEmail(record, jobId, "rejected", signedInEmail, managerName, reason),
+  current => current.updatedAt === request.updatedAt && requiresManagerApproval(current) && resolveRequestManagerEmail(current) === signedInEmail)
   if (!updated) {
     logApprovalAttempt({ req, requestId: id, requestTitle: request.title, action: "reject", actorEmail: signedInEmail, outcome: "denied", details: "Concurrent decision already recorded" })
     return htmlResponse({ title: "Already processed", body: `<p>This request was already decided. No change made.</p>` }, 200)

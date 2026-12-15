@@ -1,29 +1,21 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import { ArrowLeft } from "lucide-react"
 import Link from "next/link"
 import ShippingForm from "@/modules/shipping/ShippingForm"
-import { getRequests, type EngineRequest } from "@/services/engineService"
+import { useAuthorizedRequestEdit } from "@/hooks/useAuthorizedRequestEdit"
+import { RequestEditNotice } from "@/components/request/RequestEditNotice"
 import { FirstRequestGuide } from "@/components/help/FirstRequestGuide"
 
 export default function NewShippingRequestPage() {
   const searchParams = useSearchParams()
   const requestId = searchParams.get("id")
-  const [existingRequest, setExistingRequest] = useState<EngineRequest | null>(null)
-
-  useEffect(() => {
-    if (requestId) {
-      const requests = getRequests()
-      const request = requests.find(r => r.id === requestId)
-      if (request) {
-        setExistingRequest(request)
-      }
-    }
-  }, [requestId])
-
-  const isEditing = !!requestId
+  const edit = useAuthorizedRequestEdit(requestId, "shipping")
+  if (edit.status === "loading") return <RequestEditNotice />
+  if (edit.status === "error") return <RequestEditNotice message={edit.message} />
+  const existingRequest = edit.request
+  const isEditing = edit.status === "ready"
   const title = isEditing ? "Edit Shipping Request" : "New Shipping Request"
   const subtitle = isEditing ? "Update the shipping request details" : "Fill in the details below and submit for approval"
 
@@ -43,6 +35,7 @@ export default function NewShippingRequestPage() {
       <FirstRequestGuide moduleId="shipping" isEditing={isEditing} />
 
       <ShippingForm
+        key={existingRequest?.id ?? "new"}
         editingRequest={existingRequest}
         isEditing={isEditing}
       />

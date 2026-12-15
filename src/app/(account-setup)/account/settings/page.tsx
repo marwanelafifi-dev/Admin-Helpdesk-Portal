@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { useSession } from "next-auth/react"
+import { signOut, useSession } from "next-auth/react"
 import { useRouter } from "next/navigation"
 import { Lock, Bell, CheckCircle2, Eye, EyeOff, ShieldCheck, ArrowRight } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -10,8 +10,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 
 export default function AccountSettingsPage() {
-  const { data: session, update: updateSession } = useSession()
   const router = useRouter()
+  const { data: session } = useSession()
   const user = session?.user
 
   const [currentPw, setCurrentPw] = useState("")
@@ -24,7 +24,7 @@ export default function AccountSettingsPage() {
   const [pwSaved, setPwSaved] = useState(false)
   const [pwError, setPwError] = useState("")
 
-  const mustChangePassword = Boolean((user as any)?.mustChangePassword)
+  const mustChangePassword = Boolean(user?.mustChangePassword)
   const isGoogleUser = !mustChangePassword && !!(user?.image && !(user?.image ?? "").startsWith("data:"))
 
   const handlePasswordSave = async () => {
@@ -46,13 +46,7 @@ export default function AccountSettingsPage() {
       }
       setCurrentPw(""); setNewPw(""); setConfirmPw("")
       setPwSaved(true)
-      await updateSession()
-      if ((user as any)?.mustChangePassword) {
-        router.replace("/dashboard")
-        router.refresh()
-      } else {
-        setTimeout(() => setPwSaved(false), 3000)
-      }
+      await signOut({ redirectTo: "/login?passwordChanged=1" })
     } catch (err) {
       setPwError(err instanceof Error ? err.message : "Failed to update password")
     } finally {
@@ -67,7 +61,7 @@ export default function AccountSettingsPage() {
         <p className="text-sm text-gray-500 mt-1">Manage your password and notification preferences.</p>
       </div>
 
-      {(user as any)?.mustChangePassword && (
+      {mustChangePassword && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <strong>Password change required.</strong> Replace your temporary password before continuing to the portal.
         </div>

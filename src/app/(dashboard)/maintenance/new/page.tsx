@@ -1,28 +1,20 @@
 "use client"
 
 import { useRouter, useSearchParams } from "next/navigation"
-import { useEffect, useState } from "react"
 import MaintenanceForm from "@/modules/maintenance/MaintenanceForm"
-import { getRequests, type EngineRequest } from "@/services/engineService"
+import { useAuthorizedRequestEdit } from "@/hooks/useAuthorizedRequestEdit"
+import { RequestEditNotice } from "@/components/request/RequestEditNotice"
 import { FirstRequestGuide } from "@/components/help/FirstRequestGuide"
 
 export default function NewMaintenanceRequestPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const requestId = searchParams.get("id")
-  const [existingRequest, setExistingRequest] = useState<EngineRequest | null>(null)
-
-  useEffect(() => {
-    if (requestId) {
-      const requests = getRequests()
-      const request = requests.find(r => r.id === requestId)
-      if (request) {
-        setExistingRequest(request)
-      }
-    }
-  }, [requestId])
-
-  const isEditing = !!requestId
+  const edit = useAuthorizedRequestEdit(requestId, "maintenance")
+  if (edit.status === "loading") return <RequestEditNotice />
+  if (edit.status === "error") return <RequestEditNotice message={edit.message} />
+  const existingRequest = edit.request
+  const isEditing = edit.status === "ready"
   const title = isEditing ? "Edit Maintenance Request" : "New Maintenance Request"
   const subtitle = isEditing ? "Update the maintenance issue details" : "Submit a new maintenance issue for our facilities team"
 
@@ -37,6 +29,7 @@ export default function NewMaintenanceRequestPage() {
 
       {/* Form */}
       <MaintenanceForm
+        key={existingRequest?.id ?? "new"}
         onCancel={() => router.push("/maintenance")}
         editingRequest={existingRequest}
         isEditing={isEditing}

@@ -6,6 +6,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { fileRevision } from '@/lib/fileRevision'
 
 export interface AttachmentMetadata {
   id: string
@@ -111,7 +112,19 @@ function writeToDisk(data: AttachmentMetadata[]) {
 }
 
 class AttachmentStore {
-  private store: AttachmentMetadata[] = []
+  private snapshot: AttachmentMetadata[] = []
+  private revision: string | undefined
+
+  private get store(): AttachmentMetadata[] {
+    const revision = fileRevision(STORE_PATH)
+    if (revision !== this.revision) this.store = readFromDisk()
+    return this.snapshot
+  }
+
+  private set store(data: AttachmentMetadata[]) {
+    this.snapshot = data
+    this.revision = fileRevision(STORE_PATH)
+  }
 
   constructor() {
     this.store = readFromDisk()

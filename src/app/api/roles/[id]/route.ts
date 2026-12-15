@@ -4,6 +4,8 @@ import { auth } from "@/auth"
 import { canManageRoles } from "@/lib/access"
 import { findRoleById, findRoleByName, updateRole, deleteRole } from "@/lib/rolesStore"
 import { logServerAudit } from "@/lib/serverAuditLog"
+import { canDelegateRole, isPlatformOwnerRoleName } from "@/lib/accountManagement"
+import { readUsers } from "@/lib/userStore"
 
 const updateRoleSchema = z.object({
   name: z.string().trim().min(1).max(50).optional(),
@@ -17,7 +19,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   const session = await auth()
   const { id } = await params
 
-  if (!canManageRoles(session?.user?.role, session?.user?.permissions ?? [])) {
+  if (!session?.user || !canManageRoles(session.user.role, session.user.permissions)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
@@ -27,8 +29,18 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     return NextResponse.json({ error: "Invalid role data", issues: parsed.error.flatten().fieldErrors }, { status: 400 })
   }
 
-  if (!findRoleById(id)) {
+  const before = findRoleById(id)
+  if (!before) {
     return NextResponse.json({ error: "Role not found" }, { status: 404 })
+  }
+  const proposed = { ...before, ...parsed.data }
+  const renamesRole = proposed.name !== before.name
+  if (!canDelegateRole(session.user, before) || !canDelegateRole(session.user, proposed) ||
+      (renamesRole && (isPlatformOwnerRoleName(before.name) || isPlatformOwnerRoleName(proposed.name)))) {
+    return NextResponse.json({ error: "Cannot modify this role" }, { status: 403 })
+  }
+  if (renamesRole && readUsers().some(user => [before.name, proposed.name].some(name => name.toLowerCase() === user.role.toLowerCase()))) {
+    return NextResponse.json({ error: "Cannot rename a role assigned to an account" }, { status: 409 })
   }
 
   if (parsed.data.name) {
@@ -38,7 +50,6 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     }
   }
 
-  const before = findRoleById(id)!
   const updated = updateRole(id, {
     ...(parsed.data.name && { name: parsed.data.name }),
     ...(parsed.data.description !== undefined && { description: parsed.data.description || null }),
@@ -72,11 +83,18 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   const session = await auth()
   const { id } = await params
 
-  if (!canManageRoles(session?.user?.role, session?.user?.permissions ?? [])) {
+  if (!session?.user || !canManageRoles(session.user.role, session.user.permissions)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
   const roleToDelete = findRoleById(id)
+  if (!roleToDelete) return NextResponse.json({ error: "Role not found" }, { status: 404 })
+  if (isPlatformOwnerRoleName(roleToDelete.name) || !canDelegateRole(session.user, roleToDelete)) {
+    return NextResponse.json({ error: "Cannot delete this role" }, { status: 403 })
+  }
+  if (readUsers().some(user => user.role.toLowerCase() === roleToDelete.name.toLowerCase())) {
+    return NextResponse.json({ error: "Cannot delete a role assigned to an account" }, { status: 409 })
+  }
   if (!deleteRole(id)) {
     return NextResponse.json({ error: "Role not found" }, { status: 404 })
   }

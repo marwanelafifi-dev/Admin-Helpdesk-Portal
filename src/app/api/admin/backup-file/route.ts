@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import fs from "fs"
 import path from "path"
 import { Readable } from "stream"
-import { getToken } from "@auth/core/jwt"
+import { auth } from "@/auth"
 import { BACKUP_DIR, listBackupFiles } from "@/lib/backupScheduleStore"
 import { canManageDatabase, requestMetadata } from "@/lib/databaseAccess"
 import { logServerAudit } from "@/lib/serverAuditLog"
@@ -10,11 +10,7 @@ import { logServerAudit } from "@/lib/serverAuditLog"
 export const runtime = "nodejs"
 
 export async function GET(req: NextRequest) {
-  const token = await getToken({
-    req,
-    secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET,
-    secureCookie: req.nextUrl.protocol === "https:",
-  })
+  const token = (await auth())?.user
   // A scheduled backup contains all portal data, so listing the database page
   // alone must not grant permission to export it.
   if (!token || !canManageDatabase({ role: token.role as string | undefined, permissions: token.permissions as string[] | undefined }, "backup")) {

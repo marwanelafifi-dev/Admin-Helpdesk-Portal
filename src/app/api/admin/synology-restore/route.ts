@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/auth"
-import { canManageDatabase, requestMetadata } from "@/lib/databaseAccess"
+import { requestMetadata } from "@/lib/databaseAccess"
+import { isPlatformOwner } from "@/lib/accountManagement"
 import { verifyDatabaseReauth } from "@/lib/databaseReauth"
 import { logServerAudit } from "@/lib/serverAuditLog"
 import { readSynologyBackupHistory, requestSynologyRestore } from "@/lib/synologyBackupStore"
@@ -13,14 +14,14 @@ export const runtime = "nodejs"
  */
 export async function POST(req: NextRequest) {
   const session = await auth()
-  if (!session?.user || !canManageDatabase(session.user, "restore")) {
+  if (!session?.user || !isPlatformOwner(session.user.role)) {
     if (session?.user) logServerAudit({
       actor: session.user.name ?? session.user.email ?? "Unknown",
       actorEmail: session.user.email ?? "",
       action: "database_restore_denied",
       targetId: "synology-restore",
       targetTitle: "Synology recovery restore",
-      details: "Denied: restore permission required.",
+      details: "Denied: Full Access is required to restore accounts and roles.",
       category: "database",
       outcome: "denied",
       ...requestMetadata(req),

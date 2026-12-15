@@ -1,5 +1,6 @@
 import { getCompanyFromEmail, getRequestCompany } from "@/lib/userCompany"
 import { PAGES, pagePermission } from "@/lib/pageRegistry"
+import { roleToFunctionId } from "@/lib/functionRegistry"
 
 export type RoutePermission = string
 
@@ -16,6 +17,18 @@ export function hasPermission(permissions: string[] | undefined, permission: str
   }
 
   return permissions.includes("*") || permissions.includes(permission)
+}
+
+const contractRenewalsPage = "/departments/hr/contract-renewals"
+
+export function canAccessContractRenewals(role?: string | null, permissions: string[] = []) {
+  return role === "Full Access" || (
+    roleToFunctionId(role) === "hr" && hasPermission(permissions, pagePermission("hr-contract-renewals"))
+  )
+}
+
+export function canManageContractRenewals(role?: string | null, permissions: string[] = []) {
+  return role === "Full Access" || (canAccessContractRenewals(role, permissions) && hasPermission(permissions, "update_status"))
 }
 
 export function isSuperAdmin(role?: string) {
@@ -97,6 +110,7 @@ export function scopeRequests<T extends { requesterId?: string; requesterEmail?:
 
 export function canAccessPath(pathname: string, permissions: string[] = [], role?: string) {
   const path = normalizePathname(pathname)
+  if (path === contractRenewalsPage) return canAccessContractRenewals(role, permissions)
 
   if (path === "/admin") {
     return false

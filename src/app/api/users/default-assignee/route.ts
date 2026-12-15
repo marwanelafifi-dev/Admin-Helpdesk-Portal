@@ -3,6 +3,7 @@ import { auth } from "@/auth"
 import { canManageUsers } from "@/lib/access"
 import { getDefaultAssignee, setDefaultAssignee, findUserById } from "@/lib/userStore"
 import { FUNCTION_IDS, roleToFunctionId, type FunctionId } from "@/lib/functionRegistry"
+import { isPlatformOwner } from "@/lib/accountManagement"
 
 export const runtime = "nodejs"
 
@@ -39,7 +40,7 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   const session = await auth()
-  if (!canManageUsers(session?.user?.role, session?.user?.permissions ?? [])) {
+  if (!session?.user || !canManageUsers(session.user.role, session.user.permissions)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
@@ -72,6 +73,9 @@ export async function POST(req: Request) {
   }
 
   const selectedFunction = functionId ?? "admin"
+  if (!isPlatformOwner(session.user.role) && roleToFunctionId(session.user.role) !== selectedFunction) {
+    return NextResponse.json({ error: "Cannot change another function's default assignee" }, { status: 403 })
+  }
   const updated = setDefaultAssignee(userId, selectedFunction)
   return NextResponse.json({
     functionId: selectedFunction,

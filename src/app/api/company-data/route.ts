@@ -1,11 +1,22 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/auth"
-import { canManageUsers, isSuperAdmin, hasPermission } from "@/lib/access"
+import { isSuperAdmin, hasPermission } from "@/lib/access"
 import { readCompanyData, writeCompanyData, type CompanyDataShape } from "@/lib/companyDataServerStore"
 import { logServerAudit } from "@/lib/serverAuditLog"
-import { companyFromEmail, normalizeCompany, COMPANY_LABELS, type CompanyId } from "@/lib/company"
+import { companyFromEmail, COMPANY_IDS, COMPANY_LABELS, type CompanyId } from "@/lib/company"
 
 export const runtime = "nodejs"
+
+function canEditCompany(user: { role?: string; permissions?: string[] }, company: CompanyId) {
+  const permission = company === "buchi" ? "page:admin-company-data-buchi" : "page:admin-company-data"
+  return isSuperAdmin(user.role) || hasPermission(user.permissions, permission)
+}
+
+function requestedCompany(req: Request, email?: string | null) {
+  const value = new URL(req.url).searchParams.get("company")
+  if (value === null) return companyFromEmail(email)
+  return COMPANY_IDS.find(company => company === value.trim().toLowerCase())
+}
 
 /**
  * GET /api/company-data
@@ -17,60 +28,28 @@ export async function GET(req: Request) {
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
-  const requested = new URL(req.url).searchParams.get("company")
-  const perms = (session.user.permissions as string[] | undefined) ?? []
-  const role = session.user.role
-  const canChooseCompany = isSuperAdmin(role)
-    || hasPermission(perms, "settings")
-    || hasPermission(perms, "page:admin-database")
-    || hasPermission(perms, "page:admin-company-data")
-    || hasPermission(perms, "page:admin-company-data-buchi")
-    || canManageUsers(role, perms)
-  const company = requested && canChooseCompany
-    ? normalizeCompany(requested)
-    : companyFromEmail(session.user.email)
+  const company = requestedCompany(req, session.user.email)
+  if (!company) return NextResponse.json({ error: "Unknown company" }, { status: 400 })
+  if (company !== companyFromEmail(session.user.email) && !canEditCompany(session.user, company)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  }
   return NextResponse.json({ data: readCompanyData(company), company })
 }
 
-/**
- * PUT /api/company-data
- * Body: full CompanyDataShape — replaces the stored data wholesale.
- * Only roles with `settings`, `page:admin-database`, or super-admin status
- * may write (matches the gate on the Admin → Company Data page).
- */
 export async function PUT(req: Request) {
   const session = await auth()
-  const perms = (session?.user?.permissions as string[] | undefined) ?? []
-  const role = session?.user?.role
-  const canEdit = isSuperAdmin(role)
-    || hasPermission(perms, "settings")
-    || hasPermission(perms, "page:admin-database")
-    || hasPermission(perms, "page:admin-company-data")
-    || hasPermission(perms, "page:admin-company-data-buchi")
-    || canManageUsers(role, perms)
-  if (!canEdit) {
+  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  const company = requestedCompany(req, session.user.email)
+  if (!company) return NextResponse.json({ error: "Unknown company" }, { status: 400 })
+  if (!canEditCompany(session.user, company)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
-  const company: CompanyId = normalizeCompany(new URL(req.url).searchParams.get("company"))
-
-  let body: Partial<CompanyDataShape> = {}
-  try { body = await req.json() } catch { /* ignore */ }
-
-  const before = readCompanyData(company)
-
-  const next: CompanyDataShape = {
-    suppliers:           Array.isArray(body.suppliers)           ? body.suppliers           : [],
-    cost_centers:        Array.isArray(body.cost_centers)        ? body.cost_centers        : [],
-    managers:            Array.isArray(body.managers)            ? body.managers            : [],
-    authorized_managers: Array.isArray(body.authorized_managers) ? body.authorized_managers : [],
-    travel_expense_descriptions: Array.isArray(body.travel_expense_descriptions) ? body.travel_expense_descriptions : [],
-    carriers:            Array.isArray(body.carriers)            ? body.carriers            : [],
-    departments:         Array.isArray(body.departments)         ? body.departments         : [],
-    sectors:             Array.isArray(body.sectors)             ? body.sectors             : [],
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid company data" }, { status: 400 })
   }
-
-  writeCompanyData(next, company)
+  const before = readCompanyData(company)
 
   // Diff each list and log one audit entry per changed section
   const LABELS: Record<keyof CompanyDataShape, string> = {
@@ -85,8 +64,21 @@ export async function PUT(req: Request) {
   }
   const actor = session?.user?.name ?? session?.user?.email ?? "Admin"
   const actorEmail = session?.user?.email ?? ""
+  const keys = Object.keys(LABELS) as (keyof CompanyDataShape)[]
+  const next = { ...before }
+  for (const key of keys) {
+    const values = body[key]
+    if (values === undefined) continue
+    const managerList = key === "managers" || key === "authorized_managers"
+    if (!Array.isArray(values) || !values.every(value => typeof value === "string" ||
+      (managerList && value && typeof value.name === "string" && typeof value.email === "string"))) {
+      return NextResponse.json({ error: `Invalid ${LABELS[key]} data` }, { status: 400 })
+    }
+    next[key] = values
+  }
+  writeCompanyData(next, company)
 
-  for (const key of Object.keys(LABELS) as (keyof CompanyDataShape)[]) {
+  for (const key of keys) {
     const beforeList = (before[key] as string[]).map((v) => typeof v === "string" ? v : (v as any).name ?? "")
     const afterList  = (next[key]   as string[]).map((v) => typeof v === "string" ? v : (v as any).name ?? "")
     const added   = afterList.filter((v) => !beforeList.includes(v))

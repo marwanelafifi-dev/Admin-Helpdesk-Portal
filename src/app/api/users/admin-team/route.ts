@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { auth } from "@/auth"
 import { readUsers } from "@/lib/userStore"
 import { roleToFunctionId } from "@/lib/functionRegistry"
 
@@ -8,6 +9,9 @@ export const runtime = "nodejs"
 // notified by email when a new request is submitted. Full Access is
 // deliberately excluded — it's a super-admin role, not a working queue.
 export async function GET() {
+  const session = await auth()
+  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
   try {
     const users = readUsers()
       .filter((u) => u.active && roleToFunctionId(u.role) === "admin")

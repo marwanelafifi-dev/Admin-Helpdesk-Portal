@@ -1,5 +1,5 @@
-import { renewalSlotAt, nextRenewalRun, hrReminderDate, addDays, shiftToWorkday, cycleDates, dueStage, renewalConfig, todayCairo, type RenewalEmployee, type RenewalNotification } from "./contractRenewals"
-import { prepareSignedRenewal, finishSignedRenewal, readRenewalStore, replaceEmployees, saveCycle, saveNotification } from "./contractRenewalStore"
+import { renewalSlotAt, nextRenewalRun, hrReminderDate, renewalDecisionDeadline, renewalHrEscalation, cycleDates, renewalConfig, todayCairo, resolveRenewalManager, latestRenewalNotice, renewalNoticeForManager, finalRenewalNoticesForManager, managerRenewalStage, type RenewalEmployee, type RenewalNotification, type RenewalStage } from "./contractRenewals"
+import { prepareSignedRenewal, finishSignedRenewal, readRenewalStore, recoverInterruptedRenewalDeliveries, replaceEmployees, saveCycle, saveNotification } from "./contractRenewalStore"
 import { listDirectoryUsers, updateDirectoryOrganizationInfo } from "./googleDirectory"
 import { readUsers } from "./userStore"
 import { mailboxList, portalMailboxes, singleMailbox, baseMailbox, employeeOwnsMailbox } from "./emailAudience"
@@ -95,23 +95,28 @@ export function refreshRenewalCycles(today = todayCairo()) {
 }
 
 const delivering = new Set<string>()
+const deliveryKey = (cycleId: string, stage: RenewalNotification["stage"]) => `${cycleId}/${stage}`
 function isWorkday(date: string) { const day = new Date(date + "T00:00:00Z").getUTCDay(); return day !== 5 && day !== 6 }
 
 async function deliverRenewalEmail(
   cycleId: string, stage: RenewalNotification["stage"], to: string[], cc: string[],
-  send: () => Promise<void>, manual = false
+  send: () => Promise<void>, options: { manual?: boolean; scheduledFinalNotice?: string; managerEmail?: string } = {},
 ): Promise<RenewalNotification["status"]> {
+  const { manual, scheduledFinalNotice, managerEmail } = options
   const preview = cycleId.startsWith("preview-")
-  const current = readRenewalStore().notifications.find(n => n.cycleId === cycleId && n.stage === stage && n.channel === "email")
+  const store = readRenewalStore()
+  const latest = store.notifications.findLast(n => n.cycleId === cycleId && n.stage === stage && n.channel === "email")
+  if (latest?.status === "pending") return "pending"
+  const current = managerEmail ? renewalNoticeForManager(latest, managerEmail, store.employees) : latest
   if (current?.status === "sent" || current?.status === "pending") return current.status
   const now = new Date().toISOString()
-  const key = `${cycleId}/${stage}`
+  const key = deliveryKey(cycleId, stage)
   if (delivering.has(key)) return "pending"
   if (!preview && !renewalSlotAt()) return current?.status || "pending"
   if (current?.status === "failed" && !manual &&
       ((current.attempts || 1) >= 3 || (current.nextRetryAt && current.nextRetryAt > now))) return "failed"
   if (current?.status === "dry_run" && renewalConfig().dryRun) return "dry_run"
-  const base = { id: current?.id || id(), cycleId, stage, to: to.join(", "), cc, channel: "email" as const }
+  const base = { id: current?.id || id(), cycleId, stage, to: to.join(", "), cc, channel: "email" as const, managerEmail }
   if (!preview && renewalConfig().dryRun) {
     if (current?.status === "failed") return "failed"
     saveNotification({ ...base, status: "dry_run", sentAt: now })
@@ -130,7 +135,9 @@ async function deliverRenewalEmail(
       saveNotification({ ...record, status: "failed", error: "Email delivery failed. Check the People Team mail settings.", nextRetryAt })
       return "failed"
     }
-    saveNotification({ ...record, status: "sent", sentAt: new Date().toISOString() })
+    const deliveredAt = new Date()
+    const decisionDeadline = scheduledFinalNotice && renewalDecisionDeadline(scheduledFinalNotice, todayCairo(deliveredAt))
+    saveNotification({ ...record, status: "sent", sentAt: deliveredAt.toISOString(), decisionDeadline })
     return "sent"
   } finally { delivering.delete(key) }
 }
@@ -155,33 +162,39 @@ export async function notifyRenewalOutcome(cycleId: string, employeeName: string
   }
   const { to, cc } = audience
   return deliverRenewalEmail(cycleId, approved ? "renewal_approved" : "renewal_rejected", to, cc,
-    () => sendRenewalOutcomeEmail({ to, cc, employeeName, manager, approved, reason, preview }), manual)
+    () => sendRenewalOutcomeEmail({ to, cc, employeeName, manager, approved, reason, preview }), { manual })
 }
 
 export async function runContractRenewalNotifications(today = todayCairo(), onlyCycleId?: string, manual = false) {
   if (!isWorkday(today)) return 0
+  if (!renewalConfig().dryRun) {
+    recoverInterruptedRenewalDeliveries(notice => delivering.has(deliveryKey(notice.cycleId, notice.stage)))
+  }
   let processed = 0
   for (const savedCycle of readRenewalStore().cycles) {
     if (onlyCycleId && savedCycle.id !== onlyCycleId) continue
     const store = readRenewalStore()
     const cycle = store.cycles.find(c => c.id === savedCycle.id)!
     const employee = store.employees.find(e => e.email === cycle.employeeEmail)
-    const stage = dueStage(cycle, today)
-    if (!employee?.isActive || !employee.renewalRequired || !stage || !employee.managerEmail ||
+    const managerEmail = resolveRenewalManager(employee?.managerEmail, store.employees)
+    const stage = managerRenewalStage(cycle, store.notifications, managerEmail, store.employees, today)
+    if (!employee?.isActive || !employee.renewalRequired || !stage || !managerEmail ||
         cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) || store.pausedEmployees.includes(employee.email)) continue
-    const prior = store.notifications.find(n => n.cycleId === cycle.id && n.stage === stage && n.channel === "email")
-    if (prior?.status === "sent" || prior?.status === "pending") continue
+    const lastAttempt = latestRenewalNotice(store.notifications, cycle.id, stage)
+    const prior = renewalNoticeForManager(lastAttempt, managerEmail, store.employees)
+    if (prior?.status === "sent" || lastAttempt?.status === "pending") continue
     const config = renewalConfig()
-    const { to, cc } = renewalEmailRecipients(employee, config.hrEmails, config.redirectTo || employee.managerEmail)
+    const { to, cc } = renewalEmailRecipients(employee, config.hrEmails, config.redirectTo || managerEmail)
+    const decisionDeadline = renewalDecisionDeadline(cycle.notice3, today)
     const result = await deliverRenewalEmail(cycle.id, stage, to, cc, () => sendContractRenewalEmail({
-      to: to[0], cc, managerEmail: employee.managerEmail!, employeeName: employee.fullName,
-      managerName: store.employees.find(person => person.email === employee.managerEmail || person.aliases?.includes(employee.managerEmail!))?.fullName
-        || readUsers().find(user => user.email.toLowerCase() === employee.managerEmail?.toLowerCase())?.name,
+      to: to[0], cc, managerEmail, employeeName: employee.fullName,
+      managerName: store.employees.find(person => person.email === managerEmail)?.fullName
+        || readUsers().find(user => user.email.toLowerCase() === managerEmail)?.name,
       employeeId: employee.employeeId, title: employee.title, department: employee.department,
       startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate, contractEnd: cycle.contractEnd,
       noticeNumber: stage === "notice_1" ? 1 : stage === "notice_2" ? 2 : 3,
-      noticeDate: today, decisionDeadline: addDays(cycle.notice3, 3), cycleId: cycle.id,
-    }), manual)
+      noticeDate: today, decisionDeadline, cycleId: cycle.id,
+    }), { manual, managerEmail, scheduledFinalNotice: stage === "notice_3" ? cycle.notice3 : undefined })
     if (result !== "sent") continue
     for (const user of readUsers().filter(user => user.active && !employeeOwnsMailbox(employee, user.email) && (user.role === "Full Access" || to.includes(user.email.toLowerCase()) || cc.includes(user.email.toLowerCase())))) {
       serverNotificationStore.add({
@@ -220,9 +233,9 @@ export async function runRenewalHrFollowups(today = todayCairo(), onlyCycleId?: 
     if (!employee?.isActive || !employee.renewalRequired) continue
     if (cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) ||
         ["closed_renewed", "closed_not_renewed", "missed_before_portal"].includes(cycle.status)) continue
-    const third = store.notifications.find(n => n.cycleId === cycle.id && n.stage === "notice_3" && n.channel === "email" && n.status === "sent")
-    const escalationDue = third?.sentAt && shiftToWorkday(addDays(cycle.notice3, 4))
-    const escalation = !cycle.decision && !store.pausedEmployees.includes(employee.email) && escalationDue && today >= escalationDue
+    const managerEmail = resolveRenewalManager(employee.managerEmail, store.employees)
+    const followup = renewalHrEscalation(cycle, finalRenewalNoticesForManager(cycle.id, store.notifications, managerEmail, store.employees))
+    const escalation = !cycle.decision && !store.pausedEmployees.includes(employee.email) && today >= followup.due
     const actionDue = cycle.decision && !cycle.closedAt && today >= hrReminderDate(cycle.contractEnd)
     if (!escalation && !actionDue) continue
     const kind = escalation ? "escalation" as const : "hr_action_reminder" as const
@@ -230,13 +243,16 @@ export async function runRenewalHrFollowups(today = todayCairo(), onlyCycleId?: 
     const result = await deliverRenewalEmail(cycle.id, kind, to, cc, () => sendRenewalHrReminderEmail({
       to, cc, employeeName: employee.fullName, employeeId: employee.employeeId, manager: employee.managerEmail || "Missing manager",
       contractEnd: cycle.contractEnd, kind, decision: cycle.decision, reason: cycle.decisionComment,
-    }), manual)
+      finalNoticeSent: followup.finalNoticeSent,
+    }), { manual })
     if (result !== "sent") continue
     for (const user of readUsers().filter(u => u.active && (to.includes(u.email.toLowerCase()) || cc.includes(u.email.toLowerCase())))) {
       serverNotificationStore.add({
         id: `renewal-${kind}-${cycle.id}-${user.id}`, userId: user.id, type: "contract_renewal",
         title: `${kind === "escalation" ? "Unanswered renewal" : "Contract follow-up due"}: ${employee.fullName}`,
-        description: `Contract ends ${cycle.contractEnd}. Review the renewal and complete the HR action.`,
+        description: escalation && !followup.finalNoticeSent
+          ? `The final notice did not send before the contract ended on ${cycle.contractEnd}. Follow up with the manager.`
+          : `Contract end date is ${cycle.contractEnd}. Review the renewal and complete the HR action.`,
         actionUrl: `/departments/hr/contract-renewals?tab=${cycle.decision ? "decisions" : "notifications"}`,
         functionIds: ["hr"], createdAt: new Date().toISOString(), read: false,
       })
@@ -247,6 +263,7 @@ export async function runRenewalHrFollowups(today = todayCairo(), onlyCycleId?: 
 export async function retryRenewalDelivery(notificationId: string) {
   if (!renewalSlotAt()) throw new Error("Renewal email retries are available Sunday–Thursday, 09:00–17:00 Cairo time.")
   if (renewalConfig().dryRun) throw new Error("Live delivery retries require live mode. Keep using personal delivery tests while testing.")
+  recoverInterruptedRenewalDeliveries(notice => delivering.has(deliveryKey(notice.cycleId, notice.stage)))
   const store = readRenewalStore()
   const record = store.notifications.find(n => n.id === notificationId && n.channel === "email")
   if (!record || record.status !== "failed" || record.cycleId.startsWith("preview-")) throw new Error("Choose a failed live renewal delivery.")
@@ -254,7 +271,11 @@ export async function retryRenewalDelivery(notificationId: string) {
   const employee = store.employees.find(e => e.email === cycle?.employeeEmail)
   if (!cycle || !employee?.isActive || !employee.renewalRequired) throw new Error("This renewal is no longer active.")
   if (record.stage.startsWith("notice_")) {
-    if (dueStage(cycle) !== record.stage || cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) || store.pausedEmployees.includes(employee.email)) {
+    const managerEmail = resolveRenewalManager(employee.managerEmail, store.employees)
+    const latest = latestRenewalNotice(store.notifications, cycle.id, record.stage as RenewalStage)
+    if (managerRenewalStage(cycle, store.notifications, managerEmail, store.employees) !== record.stage ||
+        renewalNoticeForManager(latest, managerEmail, store.employees)?.id !== record.id ||
+        cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) || store.pausedEmployees.includes(employee.email)) {
       throw new Error("This reminder is paused, superseded, or decided. Review the current renewal.")
     }
     await runContractRenewalNotifications(todayCairo(), record.cycleId, true)

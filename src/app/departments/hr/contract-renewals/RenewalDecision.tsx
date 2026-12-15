@@ -5,8 +5,8 @@ import type { RenewalCycle } from "@/lib/contractRenewals"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
-export function RenewalDecision({ cycle, employeeName, outcome, writeback, reload, personal = false }: {
-  cycle: RenewalCycle; employeeName: string; outcome?: string; writeback: boolean; reload: () => Promise<void>; personal?: boolean
+export function RenewalDecision({ cycle, employeeName, outcome, writeback, reload, personal = false, canManage = personal }: {
+  cycle: RenewalCycle; employeeName: string; outcome?: string; writeback: boolean; reload: () => Promise<void>; personal?: boolean; canManage?: boolean
 }) {
   const [date, setDate] = useState(cycle.pendingRenewalDate || cycle.newRenewalDate || "")
   const [editing, setEditing] = useState(false)
@@ -38,14 +38,14 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
   }
   return <div className="min-w-52 space-y-2">
     {outcome && <p className="text-xs">HR email · {outcome.replaceAll("_", " ")}</p>}
-    {outcome === "failed" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save("retry_outcome")}>Retry HR email</Button>}
+    {outcome === "failed" && canManage && <Button size="sm" variant="outline" disabled={busy} onClick={() => void save("retry_outcome")}>Retry HR email</Button>}
     {!approved && (cycle.closedAt ? <>
       <p className="font-semibold">{personal ? "Test rejection closed" : "Rejection closed"}</p>
       <p className="whitespace-pre-wrap break-words">{cycle.closureAction}</p>
       <p>Effective date · {cycle.closureDate}</p>
       <p className="text-xs">Recorded · {new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", dateStyle: "medium", timeStyle: "short" }).format(new Date(cycle.closedAt))} · Cairo</p>
       <p className="break-words text-xs">{cycle.closedBy}</p>
-    </> : editing ? <form className="space-y-2" onSubmit={e => { e.preventDefault(); void save("close_rejected") }}>
+    </> : !canManage ? <p>Awaiting HR follow-up</p> : editing ? <form className="space-y-2" onSubmit={e => { e.preventDefault(); void save("close_rejected") }}>
       <label htmlFor={`final-action-${cycle.id}`}>Final HR action</label>
       <textarea id={`final-action-${cycle.id}`} required maxLength={2000} value={finalAction} onChange={e => setFinalAction(e.target.value)} className="w-full rounded-md border bg-background p-2" />
       <label htmlFor={`closure-date-${cycle.id}`}>Effective date</label>
@@ -63,7 +63,7 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
       {personal && <p className="text-xs">This simulates completion. Live signing updates Google Directory and the portal.</p>}
       {!personal && !writeback && <p className="text-xs">Google Directory write access must be enabled to complete this step.</p>}
       {cycle.googleWritebackError && <p className="text-xs text-red-700">{cycle.googleWritebackError}</p>}
-      {(editing || cycle.pendingRenewalDate || cycle.newRenewalDate) ? <form onSubmit={event => { event.preventDefault(); void save("set_last_renewal_date") }} className="space-y-2">
+      {canManage && ((editing || cycle.pendingRenewalDate || cycle.newRenewalDate) ? <form onSubmit={event => { event.preventDefault(); void save("set_last_renewal_date") }} className="space-y-2">
         <label htmlFor={`renewal-date-${cycle.id}`}>Contract signing / renewal date</label>
         <Input type="date" required id={`renewal-date-${cycle.id}`} aria-label={`Contract signing or renewal date for ${employeeName}`}
           disabled={busy || Boolean(cycle.pendingRenewalDate || cycle.newRenewalDate)} value={cycle.pendingRenewalDate || cycle.newRenewalDate || date} onChange={e => setDate(e.target.value)} />
@@ -71,7 +71,7 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
         <Button size="sm" disabled={busy || (!personal && !writeback) || !(cycle.pendingRenewalDate || cycle.newRenewalDate || date)}>
           {busy ? "Saving…" : personal ? "Confirm test signing" : cycle.pendingRenewalDate || cycle.newRenewalDate ? "Retry and complete renewal" : "Confirm signed contract"}
         </Button>
-      </form> : <Button size="sm" variant="outline" disabled={busy || (!personal && !writeback)} onClick={() => setEditing(true)}>{personal ? "Test contract signed / renewed" : "Contract signed / renewed"}</Button>}
+      </form> : <Button size="sm" variant="outline" disabled={busy || (!personal && !writeback)} onClick={() => setEditing(true)}>{personal ? "Test contract signed / renewed" : "Contract signed / renewed"}</Button>)}
     </>)}
     {error && <p role="alert">{error}</p>}
   </div>

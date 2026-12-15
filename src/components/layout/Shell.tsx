@@ -27,9 +27,7 @@ function ShellInner({ children, portal }: { children: React.ReactNode; portal: "
   const { open, setOpen } = useMobileNav()
   const pathname = usePathname()
   const [availability, setAvailability] = useState({ checked: portal === "platform-admin", enabled: true, message: "" })
-  // Pulls /api/requests on mount + every 30s + on focus so localStorage
-  // stays in step with what other users have submitted.
-  useEngineSync()
+  const ready = useEngineSync()
   useHeartbeat()
 
   useEffect(() => {
@@ -77,10 +75,10 @@ function ShellInner({ children, portal }: { children: React.ReactNode; portal: "
       )}
 
       <div className="flex flex-1 flex-col overflow-hidden min-w-0">
-        <TopBar portal={portal} />
+        <TopBar />
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 focus:outline-none">
           <div key={pathname} className="app-page-enter">
-            {children}
+            {ready ? children : <p className="p-8 text-sm text-muted-foreground">Loading portal data…</p>}
           </div>
         </main>
         <RequestExportMenu portal={portal} />
