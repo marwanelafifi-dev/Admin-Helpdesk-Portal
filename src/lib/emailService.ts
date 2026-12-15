@@ -1988,14 +1988,17 @@ export async function sendFeedbackStatusChangeEmail(
 
 type ContractRenewalDetails = {
   employeeName: string
+  managerName?: string | null
   employeeId?: string
   title?: string
   department?: string
   startDate?: string
   lastRenewalDate?: string
   contractEnd: string
-  daysRemaining: number
-  noticeLabel: string
+  noticeNumber: number
+  noticeDate: string
+  decisionDeadline: string
+  preview?: boolean
 }
 
 function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string, managerEmail: string) {
@@ -2008,9 +2011,17 @@ function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string
       url: `${getBaseUrl()}/api/contract-renewals/${encodeURIComponent(cycleId)}/${action}?token=${token}`,
     }
   })
-  const introduction = cycleId.startsWith("preview-")
-    ? "Choose a decision to test this renewal. Your response will appear as a personal test in Contract Renewals."
-    : "Please confirm whether this employee's annual contract should be renewed."
+  const noticeName = ["First Notification", "Second Notification", "Third Notification"][details.noticeNumber - 1]
+  const daysToDeadline = Math.round((Date.parse(details.decisionDeadline) - Date.parse(details.noticeDate)) / 86400000)
+  const deadlineMessage = daysToDeadline > 0
+    ? `${details.noticeNumber === 3 ? "This is the final notification. " : ""}Please submit your decision by ${details.decisionDeadline}. ${daysToDeadline} ${daysToDeadline === 1 ? "day remains" : "days remain"} until the decision deadline.`
+    : daysToDeadline === 0
+      ? `This is the final notification. The decision deadline is today, ${details.decisionDeadline}. Please submit your decision today.`
+      : `This is the final notification. The decision deadline of ${details.decisionDeadline} has passed. Please submit your decision as soon as possible.`
+  const greeting = `Dear ${details.managerName?.trim() || "Manager"},`
+  const introduction = "Please review the employee details below and decide whether the contract should be renewed."
+  const previewMessage = details.preview ? "This is a personal test; your response will be recorded as a test in Contract Renewals." : ""
+  const noticeLabel = `${noticeName} · ${details.noticeDate}${details.preview ? " · Personal preview" : ""}`
   const fields: [string, string | undefined][] = [
     ["Employee", details.employeeName],
     ["Employee ID", details.employeeId],
@@ -2019,7 +2030,7 @@ function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string
     ["Start date", details.startDate],
     ["Last renewal", details.lastRenewalDate],
     ["Contract end", details.contractEnd],
-    ["Days remaining", String(details.daysRemaining)],
+    ["Decision deadline", details.decisionDeadline],
   ]
   const rows = fields.map(([name, value]) => `<tr>
     <td style="padding:7px 0;color:#64748b;width:42%;">${escapeHtml(name)}</td>
@@ -2028,9 +2039,9 @@ function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string
   const title = "Contract renewal decision required"
   const html = formalEmailShell({
     eyebrow: "Si-Ware Portal · People Team", title,
-    reference: details.noticeLabel, footer: "Si-Ware Systems · People Team", hasLogo: Boolean(logo),
+    reference: noticeLabel, footer: "Si-Ware Systems · People Team", hasLogo: Boolean(logo),
     body: `<div style="padding:28px 40px 32px;color:#334155;font-size:14px;line-height:1.6;">
-      <p>Hello,</p><p>${escapeHtml(introduction)}</p>
+      <p>${escapeHtml(greeting)}</p><p>${escapeHtml(introduction)}</p><p><strong>Action Required:</strong> ${escapeHtml(deadlineMessage)}</p>${previewMessage ? `<p>${escapeHtml(previewMessage)}</p>` : ""}
       <table style="width:100%;border-collapse:collapse;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;">${rows}</table>
       <p style="text-align:center;margin:26px 0 0;">${decisions.map(({ label, color, url }) =>
         `<a href="${escapeHtml(url)}" style="display:inline-block;background:${color};color:#fff;text-decoration:none;padding:12px 20px;margin:4px;border-radius:8px;font-weight:700;">${label}</a>`
@@ -2040,22 +2051,21 @@ function contractRenewalMessage(details: ContractRenewalDetails, cycleId: string
   return {
     from: resolveFromAddress("Si-Ware - People Team Portal", "hr"),
     html,
-    text: [title, details.noticeLabel, introduction, ...fields.map(([name, value]) => `${name}: ${value || "—"}`), ...decisions.map(d => `${d.label}: ${d.url}`)].join("\n"),
+    text: [title, noticeLabel, greeting, introduction, `Action Required: ${deadlineMessage}`, previewMessage, ...fields.map(([name, value]) => `${name}: ${value || "—"}`), ...decisions.map(d => `${d.label}: ${d.url}`)].filter(Boolean).join("\n"),
     ...(logo ? { attachments: [{ filename: "siware-logo.png", content: logo, cid: "siware-logo", contentType: "image/png" }] } : {}),
   }
 }
 
-export async function sendRenewalDeliveryTest(previewId: string, number: number, noticeDate: string, contractEnd: string, employee: RenewalEmployee) {
+export async function sendRenewalDeliveryTest(previewId: string, number: number, noticeDate: string, contractEnd: string, decisionDeadline: string, employee: RenewalEmployee, managerName?: string | null) {
   const details: ContractRenewalDetails = {
-    employeeName: employee.fullName, employeeId: employee.employeeId, title: employee.title,
+    employeeName: employee.fullName, managerName, employeeId: employee.employeeId, title: employee.title,
     department: employee.department, startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate,
-    contractEnd, daysRemaining: Math.round((Date.parse(contractEnd) - Date.parse(noticeDate)) / 86400000),
-    noticeLabel: `Notice ${number} of 3 · ${noticeDate} · Personal preview`,
+    contractEnd, noticeNumber: number, noticeDate, decisionDeadline, preview: true,
   }
   await sendMailWithRetry(createTransporter("hr"), {
     ...contractRenewalMessage(details, previewId, renewalTestRecipient),
     to: renewalTestRecipient,
-    subject: `[TEST] Contract renewal – ${employee.fullName} – Notice ${number} of 3`,
+    subject: `[TEST] Action Required: Contract renewal – ${employee.fullName} – ${["First Notification", "Second Notification", "Third Notification"][number - 1]}`,
     headers: { "X-ARP-Audit-Title": "Contract renewal delivery test" },
   }, 1)
 }
@@ -2064,7 +2074,7 @@ export async function sendContractRenewalEmail(params: ContractRenewalDetails & 
   await sendMailWithRetry(createTransporter("hr"), {
     ...contractRenewalMessage(params, params.cycleId, params.managerEmail),
     to: params.to, cc: params.cc.length ? params.cc : undefined,
-    subject: `[Action required] Contract renewal – ${params.employeeName} – ends ${params.contractEnd}`,
+    subject: `[Action Required] Contract renewal – ${params.employeeName} – ${["First Notification", "Second Notification", "Third Notification"][params.noticeNumber - 1]}`,
   })
 }
 

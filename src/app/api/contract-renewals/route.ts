@@ -3,7 +3,7 @@ import { auth } from "@/auth"
 import { roleToFunctionId } from "@/lib/functionRegistry"
 import { retryRenewalDelivery, runRenewalHrFollowups, notifyRenewalOutcome, saveLastRenewalDate, markOverdueContractRenewals, refreshRenewalCycles, runContractRenewalNotifications, syncContractRenewalEmployees } from "@/lib/contractRenewalService"
 import { addManualEmployee, deleteManualRenewal, clearTestEmailLogs, closeRejectedRenewal, completeRenewalTest, readRenewalStore, recordRenewalDecision, saveNotification, setRenewalPaused, startRenewalTest, visibleRenewalHistory } from "@/lib/contractRenewalStore"
-import { renewalConfig } from "@/lib/contractRenewals"
+import { addDays, renewalConfig } from "@/lib/contractRenewals"
 import { canReceiveRenewalTest } from "@/lib/contractRenewalTest"
 import { sendRenewalDeliveryTest } from "@/lib/emailService"
 import { serverNotificationStore } from "@/lib/serverNotificationStore"
@@ -75,7 +75,7 @@ export async function POST(request: Request) {
               createdAt: new Date().toISOString(),
               read: false,
             })),
-            sendRenewalDeliveryTest(previewId, number, date, dates.contractEnd, employee),
+            sendRenewalDeliveryTest(previewId, number, date, dates.contractEnd, addDays(dates.notice3, 3), employee, session.user.name),
           ])
           saveNotification({ id: crypto.randomUUID(), cycleId: previewId, stage: (["notice_1", "notice_2", "notice_3"] as const)[index],
             channel: "email", to: session.user.email!, cc: [], sentAt: new Date().toISOString(), status: email.status === "fulfilled" ? "sent" : "failed" })

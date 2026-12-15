@@ -175,10 +175,12 @@ export async function runContractRenewalNotifications(today = todayCairo(), only
     const { to, cc } = renewalEmailRecipients(employee, config.hrEmails, config.redirectTo || employee.managerEmail)
     const result = await deliverRenewalEmail(cycle.id, stage, to, cc, () => sendContractRenewalEmail({
       to: to[0], cc, managerEmail: employee.managerEmail!, employeeName: employee.fullName,
+      managerName: store.employees.find(person => person.email === employee.managerEmail || person.aliases?.includes(employee.managerEmail!))?.fullName
+        || readUsers().find(user => user.email.toLowerCase() === employee.managerEmail?.toLowerCase())?.name,
       employeeId: employee.employeeId, title: employee.title, department: employee.department,
       startDate: employee.startDate, lastRenewalDate: employee.lastRenewalDate, contractEnd: cycle.contractEnd,
-      daysRemaining: Math.max(0, Math.round((Date.parse(cycle.contractEnd) - Date.parse(today)) / 86400000)),
-      noticeLabel: stage.replace("_", " "), cycleId: cycle.id,
+      noticeNumber: stage === "notice_1" ? 1 : stage === "notice_2" ? 2 : 3,
+      noticeDate: today, decisionDeadline: addDays(cycle.notice3, 3), cycleId: cycle.id,
     }), manual)
     if (result !== "sent") continue
     for (const user of readUsers().filter(user => user.active && !employeeOwnsMailbox(employee, user.email) && (user.role === "Full Access" || to.includes(user.email.toLowerCase()) || cc.includes(user.email.toLowerCase())))) {
@@ -219,7 +221,7 @@ export async function runRenewalHrFollowups(today = todayCairo(), onlyCycleId?: 
     if (cycle.baseDate !== (employee.lastRenewalDate || employee.startDate) ||
         ["closed_renewed", "closed_not_renewed", "missed_before_portal"].includes(cycle.status)) continue
     const third = store.notifications.find(n => n.cycleId === cycle.id && n.stage === "notice_3" && n.channel === "email" && n.status === "sent")
-    const escalationDue = third?.sentAt && shiftToWorkday(addDays(todayCairo(new Date(third.sentAt)), 1))
+    const escalationDue = third?.sentAt && shiftToWorkday(addDays(cycle.notice3, 4))
     const escalation = !cycle.decision && !store.pausedEmployees.includes(employee.email) && escalationDue && today >= escalationDue
     const actionDue = cycle.decision && !cycle.closedAt && today >= hrReminderDate(cycle.contractEnd)
     if (!escalation && !actionDue) continue
