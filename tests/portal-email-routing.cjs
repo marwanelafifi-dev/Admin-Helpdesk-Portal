@@ -155,27 +155,34 @@ test("legacy HR Travel Letter conversion is canonical and idempotent", async t =
   requestStore.remove(source.id)
 })
 
-test("Finance and Administration cannot enter processing without a recorded manager approval", async () => {
+test("Authorized Finance and Administration staff can change status before manager approval", async () => {
   const authPath = requestAuthPath
   require(authPath).session = { user: { id: "operator", email: staff.admin, role: "Full Access", permissions: ["*"] } }
   const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
   const { POST } = routes("@/app/api/requests/route")
   const { requestStore } = routes("@/lib/requestStore")
-  const post = request => POST(new Request("https://example.test/api/requests", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request }),
+  const post = (request, status) => POST(new Request("https://example.test/api/requests", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operation: "update_status", transition: { id: request.id, previousStatus: request.status, status } }),
   }))
   const cases = [["finance_travel_reimbursement", "completed"], ["shipping", "in_customs"], ["purchase", "delivered"]]
   for (const [module, status] of cases) {
     const waiting = requestStore.create({ ...request(module), status: "awaiting_approval", statusHistory: [] })
-    assert.equal((await post({ ...waiting, status })).status, 409)
-    assert.equal(requestStore.get(waiting.id).status, "awaiting_approval")
+    assert.equal((await post(waiting, status)).status, 200)
+    const processed = requestStore.get(waiting.id)
+    assert.equal(processed.status, status)
+    assert.equal(processed.statusHistory.length, 1)
+    assert.equal(processed.statusHistory[0].comment, undefined)
+    assert.equal((await post(waiting, status)).status, 409)
     const approved = requestStore.create({
       ...request(module), status: "in_progress",
       statusHistory: [{ status: "in_progress", changedBy: manager, changedAt: "2026-01-01T00:00:00Z",
         comment: module === "finance_travel_reimbursement" ? "Approved by Authorized Manager" : "Approved by Direct Manager" }],
     })
-    assert.equal((await post({ ...approved, status })).status, 200)
-    assert.equal(requestStore.get(approved.id).status, status)
+    assert.equal((await post(approved, status)).status, 200)
+    const processedAfterApproval = requestStore.get(approved.id)
+    assert.equal(processedAfterApproval.status, status)
+    assert.deepEqual(processedAfterApproval.statusHistory[0], approved.statusHistory[0])
     requestStore.remove(waiting.id)
     requestStore.remove(approved.id)
   }

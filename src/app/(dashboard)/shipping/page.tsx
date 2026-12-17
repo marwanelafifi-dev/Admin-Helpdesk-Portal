@@ -21,7 +21,7 @@ import { useCommentCounts } from "@/hooks/useCommentCounts"
 import { useViewedComments } from "@/hooks/useViewedComments"
 import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { InlineStatusSelect } from "@/components/ui/InlineStatusSelect"
-import { updateStatus, getRequestById, getAllCcEmails, getRequestsByModule, initializeMockData, isUserInCc } from "@/services/engineService"
+import { changeRequestStatus, getRequestsByModule, initializeMockData, isUserInCc } from "@/services/engineService"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import { RequestActionsMenu } from "@/components/ui/RequestActionsMenu"
 import { useExpandedRows } from "@/hooks/useExpandedRows"
@@ -141,34 +141,7 @@ export default function ShippingPage() {
   const { newRequestsCount, newTasksCount } = useNewRequestsAndTasks()
 
   function handleStatusChange(id: string, newStatus: string) {
-    const shipment = shipments.find(s => s.id === id)
-    const stored = getRequestById(id)
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = shipment?.status
-    setShipments(prev => prev.map(shipment =>
-      shipment.id === id
-        ? { ...shipment, status: newStatus, lastUpdate: fmtDateTime(new Date().toISOString()) }
-        : shipment
-    ))
-    void updateStatus(id, newStatus as any, currentUserId)
-    if (shipment) {
-      const ccEmails = stored ? getAllCcEmails(stored) : []
-      createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: shipment.title || shipment.id,
-        module: "shipping",
-        requestOwnerId: stored?.requesterId || "USR-001",
-        requestOwnerEmail: stored?.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails,
-      })
-    }
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   function handleCancelRequest(id: string) {

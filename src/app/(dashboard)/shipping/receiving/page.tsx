@@ -16,7 +16,7 @@ import { cn, fmtDate, fmtDateTime, recordsMatchSearch } from "@/lib/utils"
 import { getRequests } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { scopeRequestsByModuleAccess, type UserWithModuleAccess } from "@/lib/access"
-import { getRequestsByModule, initializeMockData, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc } from "@/services/engineService"
+import { getRequestsByModule, initializeMockData, changeRequestStatus, deleteRequestPermanently, isUserInCc } from "@/services/engineService"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import { useCommentCounts } from "@/hooks/useCommentCounts"
 import { useViewedComments } from "@/hooks/useViewedComments"
@@ -165,32 +165,7 @@ export default function ReceivingPage() {
   }, [loadShipments])
 
   function handleStatusChange(id: string, newStatus: string) {
-    const shipment = shipments.find(s => s.id === id)
-    // Look up the actual stored request so we get the real requesterEmail
-    // (from auth, not from mockUsers — which only knows about seed users).
-    const stored = getRequestById(id)
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = shipment?.status
-    const today = new Date().toISOString()
-    setShipments(prev => prev.map(s => s.id === id ? { ...s, status: newStatus as any, lastUpdate: fmtDateTime(today) } : s))
-    void updateStatus(id, newStatus as any, currentUserId)
-    if (shipment) {
-      createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: shipment.title || shipment.id,
-        module: "shipping",
-        requestOwnerId: stored?.requesterId || "USR-001",
-        requestOwnerEmail: stored?.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: getAllCcEmails(stored ?? { adminCc: [], payload: {} } as any),
-      })
-    }
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   function handleCancelRequest(id: string) {

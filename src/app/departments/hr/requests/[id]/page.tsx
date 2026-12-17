@@ -173,8 +173,10 @@ function HrTravelLetterDetail({ initialRequest }: { initialRequest: EngineReques
   };
 
   const handleStatusChange = async (status: RequestStatus) => {
-    const updated = await updateStatus(request.id, status, session?.user?.name || session?.user?.email || 'System');
-    if (updated) setRequest(updated);
+    if (!canChangeStatus) return;
+    const updated = await updateStatus(request.id, status, session?.user?.id ?? '', undefined, { previousStatus: request.status });
+    if (!updated) throw new Error('Could not find this request. Refresh the page and try again.');
+    setRequest(updated);
   };
 
   const handleComplete = async () => {
@@ -227,7 +229,7 @@ function HrTravelLetterDetail({ initialRequest }: { initialRequest: EngineReques
               statusLabels={HR_LETTER_STATUS_LABELS}
               statusColors={HR_LETTER_STATUS_COLORS}
               statusDot={HR_LETTER_STATUS_DOTS}
-              onStatusChange={(status) => void handleStatusChange(status as RequestStatus)}
+              onStatusChange={(status) => handleStatusChange(status as RequestStatus)}
               canUpdateStatus={canChangeStatus}
             />
           </div>

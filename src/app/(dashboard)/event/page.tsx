@@ -8,7 +8,7 @@ import { Search, Plus, CalendarDays, Clock, CheckCircle2, ChevronUp, ChevronDown
 import { Card, CardHeader } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
-import { getRequests, initializeMockData, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { getRequests, initializeMockData, changeRequestStatus, deleteRequestPermanently, isUserInCc, type EngineRequest } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import { cn, fmtDate, fmtDateTime, requestMatchesSearch } from "@/lib/utils"
@@ -114,29 +114,7 @@ export default function EventPage() {
   }, [session?.user?.id, session?.user?.email, session?.user?.role])
 
   function handleStatusChange(id: string, newStatus: string) {
-    const request = requests.find(r => r.id === id)
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = request?.status
-    setRequests(prev => prev.map(r => r.id === id ? { ...r, status: newStatus as RequestStatus, updatedAt: new Date().toISOString() } : r))
-    void updateStatus(id, newStatus as RequestStatus, currentUserId)
-
-    if (request) {
-      createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: request.title,
-        module: "event",
-        requestOwnerId: request.requesterId,
-        requestOwnerEmail: request.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: getAllCcEmails(getRequestById(id) ?? { adminCc: [], payload: {} } as any),
-      })
-    }
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   function handleCancelRequest(id: string) {

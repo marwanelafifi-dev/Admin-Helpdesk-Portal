@@ -7,7 +7,7 @@ import { Search, Plus, Wallet, Clock, CheckCircle2, CircleX, ChevronUp, ChevronD
 import { Card, CardHeader } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
-import { getRequests, initializeMockData, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { getRequests, initializeMockData, changeRequestStatus, deleteRequestPermanently, isUserInCc, type EngineRequest } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import { cn, fmtDateTime, requestMatchesSearch } from "@/lib/utils"
@@ -130,40 +130,8 @@ export default function TravelReimbursementRequestsPage() {
     }
   }, [loadRequests])
 
-  async function handleStatusChange(id: string, newStatus: string) {
-    const request = requests.find(r => r.id === id)
-    if (!request) return
-    if (newStatus === "awaiting_approval" && hasRecordedApproval(request)) return
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = request.status
-    try {
-      const updated = await updateStatus(id, newStatus as RequestStatus, currentUserId)
-      if (!updated) return
-      setRequests(prev => prev.map(r => r.id === id ? updated : r))
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Approval email failed"
-      if (/already been approved|cannot return to Awaiting Approval/i.test(message)) {
-        throw new Error(message)
-      }
-      alert(message)
-      return
-    }
-
-    createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: request.title,
-        module: MODULE_ID,
-        requestOwnerId: request.requesterId,
-        requestOwnerEmail: request.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: getAllCcEmails(getRequestById(id) ?? { adminCc: [], payload: {} } as any),
-    })
+  function handleStatusChange(id: string, newStatus: string) {
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   function handleCancelRequest(id: string) {

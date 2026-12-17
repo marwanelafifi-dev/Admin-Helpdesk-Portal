@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { canModifyRequestDetails, canModifyVisibleRequestAttachments, isDocumentDraft, isInitialAttachmentUpdate, missingSubmissionDocuments, validInitialRequestStatus } from "../src/lib/requestWritePolicy.ts"
-import { hasStartedApproval, isProcessingStatus, managerApprovalDate } from "../src/lib/approvalRules.ts"
+import { hasStartedApproval, managerApprovalDate } from "../src/lib/approvalRules.ts"
 
 const existing = { id: "REQ-1", status: "new", title: "Original", payload: { amount: 20, attachments: [] } }
 const stored = { requestId: "REQ-1", uploadedBy: "user@example.com", fileName: "invoice.pdf", mimeType: "application/pdf", sizeBytes: 12, uploadedAt: "2026-01-01", checksum: "abc" }
@@ -41,13 +41,7 @@ test("a Finance approval stays locked through later status changes", () => {
   assert.equal(hasStartedApproval({ status: "completed", statusHistory: [{ comment: "Approved by Selected Approver" }] }), true)
 })
 
-test("protected processing statuses require an actual non-requester approval entry", () => {
-  for (const status of ["in_progress", "on_hold", "in_customs", "in_transit", "delivered", "completed"]) {
-    assert.equal(isProcessingStatus(status), true)
-  }
-  for (const status of ["draft", "new", "awaiting_approval", "cancelled"]) {
-    assert.equal(isProcessingStatus(status), false)
-  }
+test("manager approval dates come from a valid approval entry by someone other than the requester", () => {
   const request = { requesterEmail: "employee@example.com", statusHistory: [{ status: "awaiting_approval" }] }
   const approval = { status: "in_progress", changedBy: "manager@example.com", changedAt: "2026-08-01T10:00:00Z", comment: "Approved by Authorized Manager" }
   assert.equal(managerApprovalDate({ ...request, statusHistory: [...request.statusHistory, approval] }), approval.changedAt)

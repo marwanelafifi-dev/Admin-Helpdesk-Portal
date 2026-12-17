@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { commentsAPI } from "@/lib/apiClient"
 import { buildFinanceExpensePrintTable, canPrintFinanceSignatures, escapePrintHtml, financePrintAttachments, isPrintAttachmentField } from "@/lib/financeRequestPrint"
-import { fetchAuthorizedRequest, updateStatus, updateAdminCc, getAllCcEmails, recordCommentActivity, assignRequest, type EngineRequest } from "@/services/engineService"
+import { fetchAuthorizedRequest, updateStatus, updateAdminCc, recordCommentActivity, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
 import { cn, fmtDate, fmtDateTime } from "@/lib/utils"
@@ -151,6 +151,7 @@ export default function RequestDetailPage() {
   const { data: session, status: sessionStatus } = useSession()
 
   const [request, setRequest] = useState<RequestDetail | null>(null)
+  const [savingStatus, setSavingStatus] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<Tab>("details")
@@ -236,92 +237,53 @@ export default function RequestDetailPage() {
   }
 
   const handleStatusChange = async (newStatus: string) => {
-    if (!request || !canChangeStatus) return
+    if (!request || !canChangeStatus || savingStatus || request.status === newStatus) return
+    setSavingStatus(true)
     try {
-      const now = new Date().toISOString()
-      const oldStatus = request.status
-
-      // Update in engineService
-      const saved = await updateStatus(request.id, newStatus as any, currentUserId)
+      let warning: string | undefined
+      const saved = await updateStatus(request.id, newStatus as RequestStatus, currentUserId, undefined, {
+        previousStatus: request.status as RequestStatus,
+        onWarning: message => { warning = message },
+      })
       if (!saved) throw new Error("Could not find this request. Refresh the page and try again.")
-      if (requiresManagerApproval(request) && newStatus === "awaiting_approval" && oldStatus !== newStatus) {
+      const entry = saved.statusHistory.at(-1)
+      setRequest(previous => {
+        if (previous?.id !== saved.id) return previous
+        const history = previous.history || []
+        return {
+          ...previous,
+          status: saved.status,
+          approvalStarted: hasStartedApproval(saved),
+          updatedAt: saved.updatedAt,
+          assignedToId: saved.assignedToId,
+          assignedToName: saved.assignedToName,
+          assignedToEmail: saved.assignedToEmail,
+          adminCc: saved.adminCc,
+          history: entry ? [...history, {
+            id: saved.id + "-" + entry.changedAt,
+            action: "status_changed",
+            fieldName: "status",
+            oldValue: request.status,
+            newValue: saved.status,
+            changedByUserId: currentUserId,
+            changedByUser: { id: currentUserId, name: entry.changedBy, email: session?.user?.email || "" },
+            createdAt: entry.changedAt,
+          }] : history,
+        }
+      })
+      if (warning) {
+        setApprovalEmailStatus({ type: "error", message: warning })
+        alert(warning)
+      } else if (saved.status === "awaiting_approval") {
         setApprovalEmailStatus({
           type: "success",
-          message: `Approval email sent to the ${requestApproverLabel(request)}.`,
+          message: "Approval email sent to the " + requestApproverLabel(saved) + ".",
         })
       }
-
-      // Create new activity entry for status change
-      const newStatusActivity = {
-        id: `${request.id}-${now}`,
-        action: 'status_changed',
-        fieldName: 'status',
-        oldValue: oldStatus,
-        newValue: newStatus,
-        changedByUserId: currentUserId,
-        changedByUser: {
-          id: currentUserId,
-          name: session?.user?.name || "User",
-          email: session?.user?.email || "user@si-ware.com",
-        },
-        createdAt: now,
-      }
-
-      // Create notifications for the request update
-      createRequestUpdateNotifications({
-        requestId: request.id,
-        requestTitle: request.title,
-        module: request.module,
-        requestOwnerId: request.requesterId || "USR-001",
-        requestOwnerEmail: request.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: [...(request.ccEmails || []), ...(request.adminCc || [])],
-      })
-
-      // Update local state with new status and activity
-      const updatedHistory = [...(request.history || []), newStatusActivity]
-        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
-
-      setRequest({
-        ...request,
-        status: newStatus,
-        updatedAt: saved.updatedAt,
-        assignedToId: saved.assignedToId,
-        assignedToName: saved.assignedToName,
-        assignedToEmail: saved.assignedToEmail,
-        history: updatedHistory,
-      })
-
-      // Send feedback survey email when request reaches completed or delivered
-      if (
-        (newStatus === "completed" || newStatus === "delivered") &&
-        oldStatus !== "completed" && oldStatus !== "delivered"
-      ) {
-        const surveyId = `FB-${Date.now()}`
-        fetch("/api/feedback/send-survey", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            surveyId,
-            requesterName: request.requester?.name || request.title,
-            requesterEmail: request.requester?.email,
-            requestId: request.id,
-            requestTitle: request.title,
-            module: request.module,
-          }),
-        }).catch(() => {})
-      }
     } catch (error) {
-      console.error("Failed to update status:", error)
-      const message = error instanceof Error ? error.message : "Failed to update status"
-      setApprovalEmailStatus({ type: "error", message })
-      alert(message)
+      alert(error instanceof Error ? error.message : "Could not save the status change.")
+    } finally {
+      setSavingStatus(false)
     }
   }
 
@@ -849,7 +811,7 @@ export default function RequestDetailPage() {
                     <DropdownMenuTrigger asChild>
                       <Button
                         variant="outline"
-                        disabled={!canChangeStatus}
+                        disabled={!canChangeStatus || savingStatus}
                         className={cn(
                           `${STATUS_COLORS[request.status] || "bg-gray-100"} border-0`,
                           !canChangeStatus && "cursor-not-allowed opacity-70"

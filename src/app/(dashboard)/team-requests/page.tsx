@@ -7,7 +7,7 @@ import { useSession } from "next-auth/react"
 import { Input } from "@/components/ui/input"
 import { Card, CardHeader } from "@/components/ui/card"
 import { InlineStatusSelect } from "@/components/ui/InlineStatusSelect"
-import { getRequests, initializeMockData, type EngineRequest } from "@/services/engineService"
+import { changeRequestStatus, getRequests, initializeMockData, type EngineRequest } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { getManagerEmail } from "@/lib/companyDataStore"
 import { companyFromEmail } from "@/lib/company"
@@ -255,9 +255,7 @@ export default function TeamRequestsPage({ moduleScope, detailSource = "team-req
   }, [requests, currentUserName, currentUserEmail, visibleModules])
 
   function updateRequestStatus(id: string, nextStatus: string) {
-    setRequests((prev) =>
-      prev.map((r) => r.id === id ? { ...r, status: nextStatus as EngineRequest["status"], updatedAt: new Date().toISOString() } : r)
-    )
+    return changeRequestStatus(id, nextStatus, session?.user?.id ?? "")
   }
 
   const filtered = useMemo(() => {

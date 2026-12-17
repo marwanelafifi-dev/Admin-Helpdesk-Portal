@@ -16,12 +16,6 @@ export function hasStartedApproval(request: {
     hasRecordedApproval(request)
 }
 
-const processingStatuses = new Set(["in_progress", "on_hold", "in_customs", "in_transit", "delivered", "completed"])
-
-export function isProcessingStatus(status: string): boolean {
-  return processingStatuses.has(status)
-}
-
 export function approvalMailbox(value: unknown): string {
   return typeof value === "string" ? value.trim().toLowerCase() : ""
 }

@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { canAccessRequest, companyScopedRequests, visibleRequests } from "@/lib/requestAccess"
 import { notifySavedRequest } from "@/lib/requestEventEmail"
+import { deliverRequestApprovalEmail } from "@/lib/requestApprovalEmail"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
 import { auth } from "@/auth"
 import { requestStore } from "@/lib/requestStore"
@@ -14,7 +15,7 @@ import type { EngineRequest } from "@/services/engineService"
 import { getRequestCompany } from "@/lib/userCompany"
 import { functionForModule, requiresManagerApproval, MODULE_REGISTRY, roleToFunctionId } from "@/lib/functionRegistry"
 import { logServerAudit } from "@/lib/serverAuditLog"
-import { hasRecordedApproval, hasStartedApproval, isProcessingStatus, isSameApprovalMailbox, managerApprovalDate } from "@/lib/approvalRules"
+import { hasRecordedApproval, hasStartedApproval, isSameApprovalMailbox, managerApprovalDate } from "@/lib/approvalRules"
 import { resolveRequestManagerEmail } from "@/lib/requestManager"
 import { deliverFeedbackSurveyForRequest } from "@/lib/feedbackSurveyDelivery"
 import { isDeepStrictEqual } from "node:util"
@@ -117,9 +118,8 @@ export async function GET(req: Request) {
 
 /**
  * POST /api/requests
- * Creates a new request with a server-issued ID, or upserts an existing
- * request. New clients send operation=create so concurrent submissions can
- * never overwrite each other.
+ * Creates, imports, or updates requests. Status updates apply to the current
+ * stored record using the previous status supplied by the client.
  */
 export async function POST(req: NextRequest) {
   const session = await auth()
@@ -128,9 +128,10 @@ export async function POST(req: NextRequest) {
   }
 
   const body = (await req.json()) as {
-    operation?: "create" | "upsert" | "import"
+    operation?: "create" | "upsert" | "import" | "update_status"
     request?: EngineRequest
     requests?: EngineRequest[]
+    transition?: { id: string; previousStatus: string; status: EngineRequest["status"]; comment?: string }
     audit?: { action: string; details?: string }
     module?: string
   }
@@ -178,11 +179,45 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  if (!body?.request || !body.request.id) {
+  const statusOnly = body?.operation === "update_status"
+  const transition = statusOnly ? body.transition : undefined
+  if (statusOnly && (!isNonEmptyString(transition?.id) || !REQUEST_STATUSES.has(transition?.status ?? ""))) {
+    return NextResponse.json({ error: "Invalid status update." }, { status: 400 })
+  }
+  const requestId = transition?.id ?? body?.request?.id
+  if (!requestId) {
     return NextResponse.json({ error: "Missing request payload" }, { status: 400 })
   }
 
-  const incoming = body.request
+  const existing = requestStore.get(requestId)
+  if (existing && !canAccessRequest(session.user, existing.id)) {
+    return NextResponse.json({ error: "You do not have access to this request." }, { status: 403 })
+  }
+  let incoming = body.request
+  if (transition) {
+    if (!existing) {
+      return NextResponse.json({ error: "Request not found." }, { status: 404 })
+    }
+    if (transition.status === "awaiting_approval" && hasRecordedApproval(existing)) {
+      return NextResponse.json({ error: "This request has already been approved and cannot return to Awaiting Approval." }, { status: 409 })
+    }
+    if (existing.status !== transition.previousStatus) {
+      return NextResponse.json({ error: "The request status changed. Refresh and try again." }, { status: 409 })
+    }
+    if (existing.status === transition.status) {
+      return NextResponse.json({ request: existing })
+    }
+    incoming = {
+      ...existing,
+      status: transition.status,
+    }
+  }
+  if (!incoming) {
+    return NextResponse.json({ error: "Missing request payload" }, { status: 400 })
+  }
+  if (body.operation === "upsert" && existing && existing.status !== incoming.status) {
+    return NextResponse.json({ error: "The request status changed. Refresh before editing this request." }, { status: 409 })
+  }
 
   if (!REQUEST_MODULES.has(incoming.module)) {
     return NextResponse.json({ error: "Invalid request module" }, { status: 400 })
@@ -196,21 +231,17 @@ export async function POST(req: NextRequest) {
     assignedToName: incoming.assignedToName ?? null,
     assignedToEmail: incoming.assignedToEmail ?? null,
   }
-  const existing = requestStore.get(incoming.id)
   const permissions = session.user.permissions ?? []
   const has = (permission: string) => session.user.role === "Full Access" || permissions.includes("*") || permissions.includes(permission)
   const isRequester = Boolean(existing && session.user.email && existing.requesterEmail?.trim().toLowerCase() === session.user.email.trim().toLowerCase())
   if ((!existing || incoming.status !== existing.status) && !REQUEST_STATUSES.has(incoming.status)) {
     return NextResponse.json({ error: "Invalid request status" }, { status: 400 })
   }
-  if (existing && !canAccessRequest(session.user, existing.id)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
-  }
   if (existing && existing.module !== incoming.module) {
     return NextResponse.json({ error: "A saved request must stay in its original portal module." }, { status: 409 })
   }
   const isLegacyTravelLetter = incoming.module === "hr_travel_letter" && /^HRLTR-\d{10,}-[a-z0-9]+$/i.test(incoming.id)
-  if (isLegacyTravelLetter) {
+  if (isLegacyTravelLetter && !statusOnly) {
     if (body.operation === "create" && existing) {
       return NextResponse.json({ error: "A request with this ID already exists." }, { status: 409 })
     }
@@ -307,7 +338,7 @@ export async function POST(req: NextRequest) {
   // Validate assignments on the server as well as in the selector. This
   // prevents stale clients or direct API calls from routing work to another
   // function's team.
-  if (assignee.assignedToId) {
+  if (!statusOnly && assignee.assignedToId) {
     const selectedAssignee = readUsers().find((user) => user.id === assignee.assignedToId)
     if (!selectedAssignee?.active) {
       return NextResponse.json({ error: "The selected assignee is not active." }, { status: 400 })
@@ -323,13 +354,13 @@ export async function POST(req: NextRequest) {
       assignedToName: selectedAssignee.name,
       assignedToEmail: selectedAssignee.email,
     }
-  } else {
+  } else if (!assignee.assignedToId) {
     assignee = { assignedToId: null, assignedToName: null, assignedToEmail: null }
   }
   if (body.operation !== "create" && !existing && requestTombstoneStore.has(incoming.id)) {
     return NextResponse.json({ error: "This request was permanently deleted.", code: "REQUEST_DELETED" }, { status: 410 })
   }
-  if (incoming.module === "finance_invoice_payment") {
+  if (!statusOnly && incoming.module === "finance_invoice_payment") {
     const payload = (incoming.payload ?? {}) as Record<string, unknown>
     const previousPayload = (existing?.payload ?? {}) as Record<string, unknown>
     const approverEmail = String(payload.approverEmail ?? "").trim().toLowerCase()
@@ -416,7 +447,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const replayedAutoAssignment = Boolean(existing?.lastAssignment?.autoAssignedAtRevision
+  const replayedAutoAssignment = Boolean(!statusOnly && existing?.lastAssignment?.autoAssignedAtRevision
     && existing.lastAssignment.autoAssignedAtRevision === incoming.updatedAt && existing.status === incoming.status)
   if (replayedAutoAssignment && existing) {
     assignee = { assignedToId: existing.assignedToId ?? null, assignedToName: existing.assignedToName ?? null, assignedToEmail: existing.assignedToEmail ?? null }
@@ -429,11 +460,11 @@ export async function POST(req: NextRequest) {
     if (!has("update_status") && !submitsForApproval && !submitsDraft) {
       return NextResponse.json({ error: "Status change is not permitted." }, { status: 403 })
     }
-    if (incoming.status === "awaiting_approval" && (!needsApproval || !resolveRequestManagerEmail({ ...incoming, requesterEmail: existing.requesterEmail }))) {
-      return NextResponse.json({ error: "Select an eligible approver before requesting approval." }, { status: 400 })
+    if (incoming.status === "awaiting_approval" && !needsApproval) {
+      return NextResponse.json({ error: "This request does not require manager approval. Move it to In Progress instead." }, { status: 400 })
     }
-    if (isProcessingStatus(incoming.status) && (needsApproval || requiresManagerApproval(existing)) && !managerApprovalDate(existing)) {
-      return NextResponse.json({ error: "Manager approval is required before processing this request." }, { status: 409 })
+    if (incoming.status === "awaiting_approval" && !resolveRequestManagerEmail({ ...incoming, requesterEmail: existing.requesterEmail })) {
+      return NextResponse.json({ error: "Select an eligible approver before requesting approval." }, { status: 400 })
     }
   }
   if (existing && assignee.assignedToId !== (existing.assignedToId ?? null) && !autoAssignment && !has("assign_requests")) {
@@ -451,15 +482,16 @@ export async function POST(req: NextRequest) {
   const currentHistory = existing?.statusHistory ?? []
   const at = new Date().toISOString()
   const entry = Array.isArray(incoming.statusHistory) ? incoming.statusHistory.at(-1) : undefined
-  const note = entry?.status === incoming.status && typeof entry.comment === "string" && !hasRecordedApproval({ statusHistory: [entry] })
-    ? entry.comment : undefined
+  const proposedNote = transition ? transition.comment : entry?.status === incoming.status ? entry.comment : undefined
+  const note = typeof proposedNote === "string" && !hasRecordedApproval({ statusHistory: [{ comment: proposedNote }] })
+    ? proposedNote : undefined
   let statusHistory = currentHistory
   if (!existing || existing.status !== incoming.status) {
     const comment = submitsDocumentDraft || (!existing && incoming.status !== "draft") ? "Submitted" : note
     statusHistory = [...currentHistory, { status: incoming.status, changedBy: actor, changedAt: at, comment }]
   }
   const lastAssignment = (existing?.assignedToId ?? null) !== assignee.assignedToId
-    ? { actorId: session.user.id || "", actorName: actor, at, assigneeId: assignee.assignedToId, autoAssignedAtRevision: autoAssignment ? incoming.updatedAt : undefined }
+    ? { actorId: session.user.id || "", actorName: actor, at, assigneeId: assignee.assignedToId, autoAssignedAtRevision: autoAssignment && !statusOnly ? incoming.updatedAt : undefined }
     : existing?.lastAssignment
   const previousComments = existing?.commentHistory ?? []
   const proposedComments = incoming.commentHistory ?? []
@@ -527,8 +559,39 @@ export async function POST(req: NextRequest) {
     throw error
   }
 
+  if (statusOnly && saved.status !== incoming.status) {
+    return NextResponse.json({ error: "The request status changed. Refresh and try again." }, { status: 409 })
+  }
+
+  const warnings: string[] = []
+  const origin = publicBaseUrl(req).origin
   if (existing || body.operation === "create") {
-    await notifySavedRequest(existing, saved, session.user, publicBaseUrl(req).origin)
+    try {
+      await notifySavedRequest(existing, saved, session.user, origin)
+    } catch (error) {
+      console.error("[request-status] Update notification failed", saved.id, error)
+      warnings.push("The request update notification could not be delivered.")
+    }
+  }
+
+  if (statusOnly && existing?.status !== saved.status && saved.status === "awaiting_approval") {
+    try {
+      const approval = await deliverRequestApprovalEmail(saved, origin)
+      if (!approval.ok) throw new Error(approval.error)
+    } catch (error) {
+      console.error("[request-status] Approval email failed", saved.id, error)
+      warnings.push("The approval email could not be sent. Use Resend Approval Email on the request.")
+    }
+  }
+
+  if (statusOnly && existing?.status !== "in_progress" && saved.status === "in_progress" && canCreateHrTravelLetter(saved)) {
+    try {
+      const result = await autoCreateHrLetterFromTravel(saved.id)
+      if (!result) warnings.push("The linked HR letter could not be created.")
+    } catch (error) {
+      console.error("[request-status] Linked HR letter creation failed", saved.id, error)
+      warnings.push("The linked HR letter could not be created.")
+    }
   }
 
   // This server route is the authoritative state transition for every
@@ -540,8 +603,13 @@ export async function POST(req: NextRequest) {
     && !["completed", "delivered"].includes(existing.status),
   )
   const feedbackSurvey = enteredCompletedState
-    ? await deliverFeedbackSurveyForRequest(saved)
+    ? await deliverFeedbackSurveyForRequest(saved).catch(error => {
+      console.error("[request-status] Feedback survey failed", saved.id, error)
+      warnings.push("The feedback survey could not be sent.")
+      return undefined
+    })
     : undefined
+  if (feedbackSurvey?.outcome === "failed") warnings.push("The feedback survey could not be sent.")
 
   // Normal background synchronisation also uses this endpoint. Only audit a
   // creation or an explicitly identified user action; otherwise sync retries
@@ -574,7 +642,7 @@ export async function POST(req: NextRequest) {
     })
   }
 
-  return NextResponse.json({ request: saved, feedbackSurvey })
+  return NextResponse.json({ request: saved, feedbackSurvey, warnings })
 }
 
 /**

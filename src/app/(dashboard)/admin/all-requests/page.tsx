@@ -8,9 +8,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { getRequests, updateStatus, getRequestById, getAllCcEmails, assignRequest, deleteRequestPermanently, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { getRequests, changeRequestStatus, assignRequest, deleteRequestPermanently, type EngineRequest } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
-import { createRequestUpdateNotifications, createAssignmentNotifications } from "@/lib/notificationStore"
+import { createAssignmentNotifications } from "@/lib/notificationStore"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { getTasks, updateTaskStatus, type Task, type TaskStatus } from "@/services/taskService"
 import { useNewRequestsAndTasks } from "@/hooks/useNewRequestsAndTasks"
@@ -348,34 +348,8 @@ export default function AllRequestsPage() {
     { key: "travel",      label: "Travel" },
   ]
 
-  const handleStatusChange = (id: string, newStatus: string) => {
-    const request = requests.find(r => r.id === id)
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = request?.status
-    setRequests(prev => prev.map(r =>
-      r.id === id ? { ...r, status: newStatus as RequestStatus, updatedAt: new Date().toISOString() } : r
-    ))
-    void updateStatus(id, newStatus as RequestStatus, currentUserId).catch((error) => {
-      const message = error instanceof Error ? error.message : "Approval email failed"
-      alert(message)
-    })
-    if (request) {
-      createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: request.title,
-        module: request.module,
-        requestOwnerId: request.requesterId,
-        requestOwnerEmail: request.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: getAllCcEmails(getRequestById(id) ?? { adminCc: [], payload: {} } as any),
-      })
-    }
+  function handleStatusChange(id: string, newStatus: string) {
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   const handleCancelRequest = (id: string) => {

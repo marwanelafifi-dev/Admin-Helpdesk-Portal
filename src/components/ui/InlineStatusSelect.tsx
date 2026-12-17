@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Check, ChevronDown, Lock, ShieldCheck } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { hasRecordedApproval } from "@/lib/approvalRules"
 import {
   Dialog,
   DialogContent,
@@ -46,6 +47,7 @@ export function InlineStatusSelect({
 }: InlineStatusSelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [approvalDialogOpen, setApprovalDialogOpen] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
 
   function showApprovedRequestDialog() {
     setIsOpen(false)
@@ -53,6 +55,17 @@ export function InlineStatusSelect({
   }
 
   async function handleSelect(status: string) {
+    if (isSaving || status === currentStatus) return
+    setIsSaving(true)
+    try {
+      await applySelection(status)
+    } finally {
+      setIsSaving(false)
+      setIsOpen(false)
+    }
+  }
+
+  async function applySelection(status: string) {
     // Shared live check for every queue. A module page can have an older list
     // snapshot, but an approved request must still show the same protected
     // approval modal instead of entering the status-update flow.
@@ -61,9 +74,7 @@ export function InlineStatusSelect({
         const response = await fetch(`/api/requests?id=${encodeURIComponent(requestId)}`, { cache: "no-store" })
         if (response.ok) {
           const { request } = await response.json()
-          const approved = Array.isArray(request?.statusHistory) && request.statusHistory.some((entry: { comment?: string | null }) =>
-            /^Approved by (Direct|Authorized) Manager/i.test(entry.comment ?? "")
-          )
+          const approved = Array.isArray(request?.statusHistory) && hasRecordedApproval(request)
           if (approved) {
             showApprovedRequestDialog()
             return
@@ -78,29 +89,29 @@ export function InlineStatusSelect({
       showApprovedRequestDialog()
       return
     }
-    if (status !== currentStatus) {
-      try {
-        await onStatusChange(status)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Status update failed"
-        if (/already been approved|cannot return to Awaiting Approval/i.test(message)) {
-          showApprovedRequestDialog()
-        }
+    try {
+      await onStatusChange(status)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Status update failed"
+      if (/already been approved|cannot return to Awaiting Approval/i.test(message)) {
+        showApprovedRequestDialog()
+      } else {
+        window.alert(message)
       }
     }
-    setIsOpen(false)
   }
 
   const label = statusLabels[currentStatus] ?? currentStatus
   const color = statusColors[currentStatus] ?? "bg-zinc-100 text-zinc-600"
   const dot = statusDot[currentStatus] ?? "bg-gray-400"
-  const isDisabled = disabled || !canUpdateStatus
+  const isDisabled = disabled || !canUpdateStatus || isSaving
 
   return (
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
       <DropdownMenuTrigger asChild disabled={isDisabled}>
         <button
           disabled={isDisabled}
+          aria-busy={isSaving}
           className={cn(
             "inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold whitespace-nowrap",
             "transition-all",
@@ -110,7 +121,7 @@ export function InlineStatusSelect({
           )}
         >
           <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", dot)} />
-          <span>{label}</span>
+          <span>{isSaving ? "Saving…" : label}</span>
           {!isDisabled ? (
             <ChevronDown className={cn("h-3 w-3 transition-transform duration-200", isOpen && "rotate-180")} />
           ) : (

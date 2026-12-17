@@ -5,15 +5,23 @@ import { requestStore } from "./requestStore"
 import { requestEmailRecipients } from "./requestEmailRecipients"
 import { sendRequestUpdateEmail } from "./emailService"
 import { notifyRequestSubmission } from "./requestSubmissionNotification"
+import { functionForModule, requestDetailPathForModule, roleToFunctionId } from "./functionRegistry"
+import { serverNotificationStore } from "./serverNotificationStore"
+import { readUsers } from "./userStore"
+import { visibleRequests } from "./requestAccess"
+import { findRoleByName } from "./rolesStore"
+import { getPermissionsForRole } from "./userRoles"
 
 type Actor = { id?: string | null; name?: string | null; email?: string | null }
 
 async function deliver(requestId: string, send: () => Promise<void>) {
   try {
     await send()
+    return true
   } catch (error) {
     // The mutation already committed. Returning an error here would invite a duplicate save.
     console.error("[request-email] Delivery failed for", requestId, error)
+    return false
   }
 }
 
@@ -48,12 +56,43 @@ export async function notifySavedRequest(previous: EngineRequest | undefined, sa
   }
   const actorName = saved.statusHistory?.at(-1)?.changedBy || actor.name || actor.email || "Portal user"
   const common = { requestId: saved.id, requestTitle: saved.title, module: saved.module, actorName }
-  const deliveries: Promise<void>[] = []
+  const deliveries: Promise<unknown>[] = []
+  let statusNotificationFailed = false
   if (previous.status !== saved.status) {
+    const recipients = requestEmailRecipients(saved, "status")
+    try {
+      const owner = functionForModule(saved.module)
+      const audience = new Set([...recipients.to, ...recipients.cc])
+      const candidates = readUsers().filter(user => user.active && user.id !== actor.id && (
+        audience.has(user.email.trim().toLowerCase()) || roleToFunctionId(user.role) === owner || user.role === "Full Access"
+      ))
+      const roles = new Map(await Promise.all(Array.from(new Set(candidates.map(user => user.role)), async name => {
+        const role = findRoleByName(name)
+        const permissions = role?.permissions ?? await getPermissionsForRole(name)
+        return [name, { permissions, readModules: role?.readModules, readAllModules: role?.readAllModules }] as const
+      })))
+      serverNotificationStore.addMany(candidates
+        .filter(user => visibleRequests({ ...user, ...roles.get(user.role) }, [saved]).length > 0)
+        .map(user => ({
+          id: `status-${saved.id}-${saved.statusHistory?.length ?? 0}-${saved.updatedAt}`,
+          userId: user.id,
+          type: "status",
+          title: `Request status updated: ${saved.title}`,
+          description: `Status changed from ${previous.status.replaceAll("_", " ")} to ${saved.status.replaceAll("_", " ")}.`,
+          requestId: saved.id,
+          actionUrl: requestDetailPathForModule(saved.module, saved.id),
+          functionIds: [owner],
+          createdAt: saved.updatedAt,
+          read: false,
+        })))
+    } catch (error) {
+      console.error("[request-status] Portal notification failed", saved.id, error)
+      statusNotificationFailed = true
+    }
     deliveries.push(deliver(saved.id, () => sendRequestUpdateEmail({
-      ...common, ...requestEmailRecipients(saved, "status"), updateType: "status",
+      ...common, ...recipients, updateType: "status",
       previousStatus: previous.status, newStatus: saved.status,
-    })))
+    })).then(sent => { if (!sent) statusNotificationFailed = true }))
     if (saved.module === "hr_travel_letter" && saved.status === "completed") {
       const parentId = saved.payload?.linkedTravelRequestId
       const parent = typeof parentId === "string" ? requestStore.get(parentId) : undefined
@@ -76,4 +115,5 @@ export async function notifySavedRequest(previous: EngineRequest | undefined, sa
     })))
   }
   await Promise.all(deliveries)
+  if (statusNotificationFailed) throw new Error("A status notification failed.")
 }

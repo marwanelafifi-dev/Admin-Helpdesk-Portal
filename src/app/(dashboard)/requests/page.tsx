@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Card, CardHeader } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { InlineStatusSelect } from "@/components/ui/InlineStatusSelect"
-import { getRequests, initializeMockData, type EngineRequest } from "@/services/engineService"
+import { changeRequestStatus, getRequests, initializeMockData, type EngineRequest } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { cn, fmtDate, fmtDateTime, requestMatchesSearch } from "@/lib/utils"
 import { scopeRequestsByModuleAccess, type UserWithModuleAccess } from "@/lib/access"
@@ -300,9 +300,7 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
   }
 
   function updateRequestStatus(id: string, status: string) {
-    setRequests((prev) => prev.map((request) =>
-      request.id === id ? { ...request, status, updatedAt: new Date().toISOString() } : request
-    ))
+    return changeRequestStatus(id, status, session?.user?.id ?? "")
   }
 
   const filtered = useMemo(() => {

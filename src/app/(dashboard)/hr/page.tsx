@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { getRequests, initializeMockData, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { getRequests, initializeMockData, changeRequestStatus, deleteRequestPermanently, isUserInCc, type EngineRequest } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import type { HRPayload } from "@/modules/hr/hr.schema"
@@ -128,29 +128,7 @@ export default function HRPage({ defaultTab = "all" }: { defaultTab?: Tab }) {
   }, [loadRequests])
 
   function handleStatusChange(id: string, newStatus: string) {
-    const request = requests.find(r => r.id === id)
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = request?.status
-    setRequests(prev => prev.map(r => r.id === id ? { ...r, status: newStatus as RequestStatus, updatedAt: new Date().toISOString() } : r))
-    void updateStatus(id, newStatus as RequestStatus, currentUserId)
-
-    if (request) {
-      createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: request.title,
-        module: "hr",
-        requestOwnerId: request.requesterId,
-        requestOwnerEmail: request.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: getAllCcEmails(getRequestById(id) ?? { adminCc: [], payload: {} } as any),
-      })
-    }
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   // ── Resize ────────────────────────────────────────────────────────────────

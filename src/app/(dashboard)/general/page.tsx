@@ -8,11 +8,11 @@ import { Card, CardHeader } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { CcVisibilityToggle } from "@/components/ui/CcVisibilityToggle"
-import { getRequests, initializeMockData, syncFromServer, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { getRequests, initializeMockData, syncFromServer, changeRequestStatus, deleteRequestPermanently, isUserInCc, assignRequest, type EngineRequest } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { useCcVisibility } from "@/hooks/useCcVisibility"
 import { useCommentSearch } from "@/hooks/useCommentSearch"
-import { createRequestUpdateNotifications, createAssignmentNotifications } from "@/lib/notificationStore"
+import { createAssignmentNotifications } from "@/lib/notificationStore"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { cn, fmtDate, fmtDateTime, requestMatchesSearch } from "@/lib/utils"
 import { scopeRequestsByModuleAccess, type UserWithModuleAccess } from "@/lib/access"
@@ -196,43 +196,8 @@ export default function GeneralRequestPage({
     }
   }, [loadRequests])
 
-  async function handleStatusChange(id: string, newStatus: string) {
-    const request = requests.find(r => r.id === id)
-    if (!request) return
-    if (newStatus === "awaiting_approval" && hasRecordedApproval(request)) {
-      throw new Error("This request has already been approved and cannot return to Awaiting Approval.")
-    }
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = request.status
-    let updated: EngineRequest | null
-    try {
-      updated = await updateStatus(id, newStatus as RequestStatus, currentUserId)
-      if (!updated) return
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Status update failed"
-      if (/already been approved|cannot return to Awaiting Approval/i.test(message)) {
-        throw new Error(message)
-      }
-      alert(message)
-      return
-    }
-    setRequests(prev => prev.map(r => r.id === id ? updated : r))
-
-    createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: request.title,
-        module: request.module,
-        requestOwnerId: request.requesterId,
-        requestOwnerEmail: request.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: getAllCcEmails(getRequestById(id) ?? { adminCc: [], payload: {} } as any),
-    })
+  function handleStatusChange(id: string, newStatus: string) {
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   function handleCancelRequest(id: string) {

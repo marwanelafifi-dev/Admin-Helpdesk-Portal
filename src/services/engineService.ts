@@ -5,8 +5,6 @@
 import { logAuditEvent } from "@/lib/auditLog"
 import { getRequestCompany, type CompanyId } from "@/lib/userCompany"
 import { companyFromEmail } from "@/lib/company"
-import { requiresManagerApproval } from "@/lib/functionRegistry"
-import { hasRecordedApproval } from "@/lib/approvalRules"
 
 // â"€â"€â"€ Types â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
 
@@ -215,7 +213,7 @@ export async function pushToServer(
       const res = await fetch("/api/requests", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ request, audit }),
+        body: JSON.stringify({ operation: "upsert", request, audit }),
       })
       if (generation !== cacheGeneration) return false
       if (res.status >= 400 && res.status < 500) {
@@ -571,54 +569,31 @@ export function saveDraft<T extends Record<string, unknown>>(
 export async function updateStatus(
   id: string,
   status: RequestStatus,
-  changedBy: string,
-  comment?: string
+  _changedBy: string,
+  comment?: string,
+  options?: { previousStatus?: RequestStatus; onWarning?: (message: string) => void },
 ): Promise<EngineRequest | null> {
-  // Browser state can be stale when another user approves a request. Check
-  // the authoritative record before changing local state or sending any email.
-  if (typeof window !== "undefined" && status === "awaiting_approval") {
-    try {
-      const response = await fetch(`/api/requests?id=${encodeURIComponent(id)}`, { cache: "no-store" })
-      if (response.ok) {
-        const json = await response.json()
-        if (json?.request && hasRecordedApproval(json.request as EngineRequest)) {
-          throw new Error("This request has already been approved and cannot return to Awaiting Approval.")
-        }
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message.includes("already been approved")) throw error
-      // A network problem does not bypass the local/server guards below.
-    }
+  const request = getRequestById(id)
+  if (!request) return null
+  const generation = cacheGeneration
+  const previousStatus = options?.previousStatus ?? request.status
+  const unconfirmed = "Could not confirm the status update. Refresh the request before trying again."
+  const response = await fetch("/api/requests", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operation: "update_status", transition: { id, previousStatus, status, comment } }),
+  }).catch(() => { throw new Error(unconfirmed) })
+  const body = await response.json().catch(() => null)
+  if (generation !== cacheGeneration) throw new Error("Your portal session changed. Please try again.")
+  if (!response.ok) {
+    if ([401, 403, 404, 409, 410].includes(response.status)) void syncFromServer()
+    throw new Error(typeof body?.error === "string" ? body.error : unconfirmed)
   }
-  const requests = readAll()
-  const index    = requests.findIndex((r) => r.id === id)
-  if (index === -1) return null
-
-  const now     = new Date().toISOString()
-  const previousStatus = requests[index].status
-  if (status === "awaiting_approval" && !requiresManagerApproval(requests[index])) {
-    throw new Error("This request does not require manager approval. Move it to In Progress instead.")
-  }
-  if (status === "awaiting_approval" && hasRecordedApproval(requests[index])) {
-    throw new Error("This request was already approved and cannot return to Awaiting Approval.")
-  }
-  const updated = {
-    ...requests[index],
-    status,
-    updatedAt: now,
-    statusHistory: [
-      ...requests[index].statusHistory,
-      { status, changedBy, changedAt: now, comment },
-    ],
-  }
-
-  requests[index] = updated
-  markPending(updated)
-  writeAll(requests)
-  const synced = await pushToServer(updated)
-  if (!synced) {
-    throw new Error("Status update was not accepted by the server. No notification was sent.")
-  }
+  const updated = body?.request as EngineRequest | undefined
+  if (updated?.id !== id || updated.status !== status) throw new Error(unconfirmed)
+  cacheAuthorizedRequest(updated)
+  if (pendingPushes.size > 0) window.dispatchEvent(new Event("arp:storage"))
+  if (status === previousStatus) return updated
 
   void import("./emailService").then(({ simulateStatusChangeEmail }) => {
     simulateStatusChangeEmail(updated, previousStatus, status)
@@ -626,43 +601,23 @@ export async function updateStatus(
     // Email simulation is best-effort in local dev.
   })
 
-  // Travel: when a request moves to "in_progress" and had "I need an HR
-  // Letter" checked, auto-create the linked HR Travel Letter request. Mirrors
-  // the same auto-creation that runs when the manager approves via the email
-  // link — an admin can also flip the status manually from the dropdown.
-  if (
-    typeof window !== "undefined" &&
-    updated.module === "travel" &&
-    status === "in_progress" &&
-    previousStatus !== "in_progress" &&
-    (updated.payload as any)?.needsHrLetter
-  ) {
-    void fetch(`/api/requests/${encodeURIComponent(id)}/create-hr-letter`, {
-      method: "POST",
-    }).catch(() => {
-      // Best-effort — the email-approval path covers the production case.
-    })
+  if (Array.isArray(body.warnings) && body.warnings.length) {
+    const message = "Status saved. " + body.warnings.join(" ")
+    if (options?.onWarning) options.onWarning(message)
+    else window.alert(message)
   }
 
-  // Purchase, Shipping, Travel, and Reimbursement Approval workflow: when a
-  // request enters "Awaiting Approval", fire the special approval email to
-  // the selected Direct Manager with one-click Approve / Reject buttons.
-  if (
-    typeof window !== "undefined" &&
-    requiresManagerApproval(updated) &&
-    status === "awaiting_approval" &&
-    previousStatus !== "awaiting_approval"
-  ) {
-    const approvalResponse = await fetch(`/api/requests/${encodeURIComponent(id)}/send-approval-email`, {
-      method: "POST",
-    })
-    if (!approvalResponse.ok) {
-      const body = await approvalResponse.json().catch(() => null)
-      throw new Error(body?.error ?? `Approval email failed (${approvalResponse.status})`)
-    }
-  }
+  return updated
+}
 
-  return getRequestById(id) ?? updated
+/** Apply a status selected in a request list and report any save error. */
+export async function changeRequestStatus(id: string, status: string, actorId: string): Promise<void> {
+  try {
+    const updated = await updateStatus(id, status as RequestStatus, actorId)
+    if (!updated) window.alert("Could not find this request. Refresh the page and try again.")
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : "Could not save the status change.")
+  }
 }
 
 /**

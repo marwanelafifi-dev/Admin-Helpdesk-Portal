@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { mockShipments, mockUsers, type MockShipment } from "@/lib/mock-data"
 import { cn, fmtDate, fmtDateTime, recordsMatchSearch } from "@/lib/utils"
-import { getRequestsByModule, initializeMockData, updateStatus, getRequestById, getAllCcEmails, deleteRequestPermanently, isUserInCc } from "@/services/engineService"
+import { getRequestsByModule, initializeMockData, changeRequestStatus, deleteRequestPermanently, isUserInCc } from "@/services/engineService"
 import { RequestCcRecipients } from "@/components/request/CcPanel"
 import { createRequestUpdateNotifications } from "@/lib/notificationStore"
 import { useCommentCounts } from "@/hooks/useCommentCounts"
@@ -151,30 +151,7 @@ export default function SendingPage() {
   }, [session?.user?.id, session?.user?.email, session?.user?.role])
 
   function handleStatusChange(id: string, newStatus: string) {
-    const shipment = shipments.find(s => s.id === id)
-    const stored = getRequestById(id)
-    const currentUserId = session?.user?.id || "USR-001"
-    const oldStatus = shipment?.status
-    const today = new Date().toISOString()
-    setShipments(prev => prev.map(s => s.id === id ? { ...s, status: newStatus as any, lastUpdate: fmtDateTime(today) } : s))
-    void updateStatus(id, newStatus as any, currentUserId)
-    if (shipment) {
-      createRequestUpdateNotifications({
-        requestId: id,
-        requestTitle: shipment.title || shipment.id,
-        module: "shipping",
-        requestOwnerId: stored?.requesterId || "USR-001",
-        requestOwnerEmail: stored?.requesterEmail,
-        actionUserId: currentUserId,
-        actionUserName: session?.user?.name || "User",
-        actionUserEmail: session?.user?.email || undefined,
-        preview: `Status changed from ${oldStatus} to ${newStatus}`,
-        previousStatus: oldStatus,
-        newStatus,
-        updateType: "status",
-        ccEmails: getAllCcEmails(getRequestById(id) ?? { adminCc: [], payload: {} } as any),
-      })
-    }
+    return changeRequestStatus(id, newStatus, session?.user?.id ?? "")
   }
 
   function handleCancelRequest(id: string) {
