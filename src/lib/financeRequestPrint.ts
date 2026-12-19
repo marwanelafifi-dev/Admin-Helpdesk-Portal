@@ -182,6 +182,8 @@ function attachmentDataUrl(blob: Blob): Promise<string> {
 // before opening that window, so the attachment pages are normal printable DOM.
 const MAX_PRINTABLE_PDF_BYTES = 20 * 1024 * 1024
 const MAX_PRINTABLE_PDF_PAGES = 50
+const MAX_CONCURRENT_PRINT_ATTACHMENTS = 3
+const ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 30_000
 let pdfJsPromise: Promise<typeof import("pdfjs-dist/legacy/build/pdf.mjs")> | null = null
 
 function loadPdfJs() {
@@ -192,20 +194,25 @@ function loadPdfJs() {
         import.meta.url,
       ).toString()
       return pdfjs
+    }).catch(error => {
+      pdfJsPromise = null
+      throw error
     })
   }
   return pdfJsPromise
 }
 
-async function renderPdfForPrint(blob: Blob): Promise<string[]> {
+type PdfPrintWorker = InstanceType<Awaited<ReturnType<typeof loadPdfJs>>["PDFWorker"]>
+
+async function renderPdfForPrint(blob: Blob, worker: PdfPrintWorker): Promise<string[]> {
   if (blob.size > MAX_PRINTABLE_PDF_BYTES) {
     throw new Error("PDF is too large to prepare for printing")
   }
 
   const pdfjs = await loadPdfJs()
-  const loadingTask = pdfjs.getDocument({ isEvalSupported: false, data: new Uint8Array(await blob.arrayBuffer()) })
-  const document = await loadingTask.promise
+  const loadingTask = pdfjs.getDocument({ worker, isEvalSupported: false, data: new Uint8Array(await blob.arrayBuffer()) })
   try {
+    const document = await loadingTask.promise
     if (document.numPages > MAX_PRINTABLE_PDF_PAGES) {
       throw new Error("PDF has too many pages to prepare for printing")
     }
@@ -220,12 +227,19 @@ async function renderPdfForPrint(blob: Blob): Promise<string[]> {
       canvas.height = Math.ceil(viewport.height)
       const canvasContext = canvas.getContext("2d")
       if (!canvasContext) throw new Error("Could not prepare PDF page")
-      await page.render({ canvasContext, viewport }).promise
-      pages.push(canvas.toDataURL("image/jpeg", 0.92))
-      // PDF page rasterisation happens in this tab's renderer. Yield between
-      // pages so the request page remains responsive while a large attachment
-      // printout is prepared in the background.
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 0))
+      try {
+        await page.render({ canvasContext, viewport }).promise
+        const image = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(blob => {
+            if (blob) resolve(blob)
+            else reject(new Error("Could not encode PDF page"))
+          }, "image/jpeg", 0.92)
+        })
+        pages.push(await attachmentDataUrl(image))
+      } finally {
+        canvas.width = canvas.height = 0
+        page.cleanup()
+      }
     }
     return pages
   } finally {
@@ -235,43 +249,103 @@ async function renderPdfForPrint(blob: Blob): Promise<string[]> {
 
 type PrintAttachment = { id?: string; name?: string; fileName?: string; url?: string; mimeType?: string; source?: string; commentAuthor?: string }
 
-export async function financePrintAttachments(files: PrintAttachment[], requestId: string, renderPages: boolean) {
-  const parts: string[] = []
+function looksLikePdf(file: PrintAttachment) {
+  return file.mimeType === "application/pdf" || /\.pdf$/i.test(file.name || file.fileName || "")
+}
+
+export function preloadPrintPdf(files: PrintAttachment[]) {
+  if (files.some(looksLikePdf)) void loadPdfJs().catch(() => undefined)
+}
+
+async function fetchPrintAttachment(url: string) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), ATTACHMENT_DOWNLOAD_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, { credentials: "same-origin", mode: "same-origin", signal: controller.signal })
+    if (!response.ok) throw new Error("File unavailable")
+    return await response.blob()
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+export async function printRequestAttachments(
+  files: PrintAttachment[],
+  requestId: string,
+  renderPages: boolean,
+  onProgress?: (completed: number, total: number) => void,
+) {
   const seen = new Set<string>()
-  for (const file of files) {
+  const uniqueFiles = files.filter(file => {
     const key = file.id || file.url
-    if (key && seen.has(key)) continue
+    if (key && seen.has(key)) return false
     if (key) seen.add(key)
+    return true
+  })
+  const describe = (file: PrintAttachment) => {
     const name = escapePrintHtml(file.name || file.fileName || "Attachment")
     const heading = file.source === "comment" ? "Comment attachment · " + escapePrintHtml(file.commentAuthor || "Unknown") : "Request attachment"
-    const root = `/api/requests/${encodeURIComponent(requestId)}/attachments/`
-    const url = file.id ? root + encodeURIComponent(file.id) : file.url?.startsWith(root) ? file.url : undefined
+    return { name, heading }
+  }
+  if (!uniqueFiles.length) return ""
+  if (!renderPages) {
+    const items = uniqueFiles.map(file => {
+      const { name, heading } = describe(file)
+      return `<li>${name} · ${heading}</li>`
+    })
+    return `<section class="section"><div class="section-title">Attachments</div><ul>${items.join("")}</ul></section>`
+  }
+
+  let worker: Promise<PdfPrintWorker> | undefined
+  const getWorker = () => worker ??= loadPdfJs().then(pdfjs => {
+    const pdfWorker = new pdfjs.PDFWorker()
+    void pdfWorker.promise.catch(() => undefined)
+    return pdfWorker
+  })
+  // Start the PDF.js worker while the first attachments are downloading.
+  if (uniqueFiles.some(looksLikePdf)) void getWorker().catch(() => undefined)
+
+  async function renderAttachment(file: PrintAttachment) {
+    const { name, heading } = describe(file)
+    const requestPath = `/api/requests/${encodeURIComponent(requestId)}`
+    const root = `${requestPath}/attachments/`
+    const storedPath = file.url?.startsWith(root) ? file.url.slice(root.length) : ""
+    const url = file.id
+      ? file.source === "comment"
+        ? `${requestPath}/comments/attachments/${encodeURIComponent(file.id)}/open`
+        : root + encodeURIComponent(file.id)
+      : /^[\w-]+(?:\/download)?$/.test(storedPath) ? root + storedPath.replace(/\/download$/, "") : undefined
     const link = url && !file.url?.startsWith("blob:") ? `<a href="${escapePrintHtml(url)}" target="_blank" rel="noopener noreferrer">Open attachment</a>` : ""
-    if (!renderPages) {
-      parts.push(`<li>${name} · ${heading}</li>`)
-      continue
-    }
     const title = `<h2>${name}</h2><p>${heading}</p>`
     const image = (src: string, caption: string) => `<section class="attachment-print-page">${title}<p>${caption}</p><img class="attachment-image" src="${escapePrintHtml(src)}" alt="${name}"></section>`
     if (link && url) {
       try {
-        const response = await fetch(url, { credentials: "same-origin", mode: "same-origin" })
-        if (!response.ok) throw new Error("File unavailable")
-        const blob = await response.blob()
+        const blob = await fetchPrintAttachment(url)
         const type = blob.type === "application/octet-stream" ? file.mimeType : blob.type || file.mimeType
-        if (type === "application/pdf" || (!type && /\.pdf$/i.test(file.name || ""))) {
-          const pages = await renderPdfForPrint(blob)
-          pages.forEach((page, index) => parts.push(image(page, `PDF page ${index + 1} of ${pages.length}`)))
-          continue
+        if (type === "application/pdf" || (!type && looksLikePdf(file))) {
+          const pages = await renderPdfForPrint(blob, await getWorker())
+          return pages.map((page, index) => image(page, `PDF page ${index + 1} of ${pages.length}`)).join("")
         }
-        if (type?.startsWith("image/")) {
-          parts.push(image(await attachmentDataUrl(blob), ""))
-          continue
-        }
+        if (type?.startsWith("image/")) return image(await attachmentDataUrl(blob), "")
       } catch { /* Keep the filename and authenticated link in the packet. */ }
     }
-    parts.push(`<section class="attachment-print-page">${title}<p>Print preview unavailable. ${link}</p></section>`)
+    return `<section class="attachment-print-page">${title}<p>Print preview unavailable. ${link}</p></section>`
   }
-  if (renderPages || !parts.length) return parts.join("")
-  return `<section class="section"><div class="section-title">Attachments</div><ul>${parts.join("")}</ul></section>`
+
+  const parts = new Array<string>(uniqueFiles.length)
+  let nextIndex = 0
+  let completed = 0
+  onProgress?.(completed, uniqueFiles.length)
+  try {
+    await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_PRINT_ATTACHMENTS, uniqueFiles.length) }, async () => {
+      while (nextIndex < uniqueFiles.length) {
+        const index = nextIndex++
+        parts[index] = await renderAttachment(uniqueFiles[index])
+        onProgress?.(++completed, uniqueFiles.length)
+      }
+    }))
+    return parts.join("")
+  } finally {
+    if (worker) (await worker.catch(() => undefined))?.destroy()
+  }
 }

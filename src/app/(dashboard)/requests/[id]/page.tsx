@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { commentsAPI } from "@/lib/apiClient"
-import { buildFinanceExpensePrintTable, canPrintFinanceSignatures, escapePrintHtml, financePrintAttachments, isPrintAttachmentField } from "@/lib/financeRequestPrint"
+import { buildFinanceExpensePrintTable, canPrintFinanceSignatures, escapePrintHtml, isPrintAttachmentField, preloadPrintPdf, printRequestAttachments } from "@/lib/financeRequestPrint"
 import { fetchAuthorizedRequest, updateStatus, updateAdminCc, recordCommentActivity, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
@@ -332,8 +332,10 @@ export default function RequestDetailPage() {
     try {
       printWindow.document.body.textContent = "Preparing request for printing…"
       const expenseTable = financeRequest ? buildFinanceExpensePrintTable(request.module, request.payload) : ""
-      const attachmentHtml = financeRequest && (!hasReimbursementTable || includeAttachments)
-        ? await financePrintAttachments(request.attachments, request.id, includeAttachments) : ""
+      const attachmentHtml = includeAttachments || (financeRequest && !hasReimbursementTable)
+        ? await printRequestAttachments(request.attachments, request.id, includeAttachments, (completed, total) => {
+          if (!printWindow.closed) printWindow.document.body.textContent = `Preparing attachments (${completed} of ${total})…`
+        }) : ""
       const signatures = canPrintSignatures && includeSignatures ? '<div class="finance-print-signatures"><span>Reviewed by <i></i></span><span>Approved by <i></i></span></div>' : ""
 
       const moduleLabel = request.module.charAt(0).toUpperCase() + request.module.slice(1)
@@ -472,7 +474,7 @@ export default function RequestDetailPage() {
                   ${Object.entries(request.payload || {})
                     .filter(([key, value]) =>
                       !["attachments", "ccEmails", "adminCc"].includes(key)
-                      && !(financeRequest && isPrintAttachmentField(key, value))
+                      && !((financeRequest || includeAttachments) && isPrintAttachmentField(key, value))
                       && !(expenseTable && ["expenseRows", "invoiceRows", "totalsByCurrency", "invoiceTotalsByCurrency", "refundTotalsByCurrency"].includes(key))
                     )
                     .map(([key, value]) => {
@@ -852,7 +854,13 @@ export default function RequestDetailPage() {
                       <Printer className="h-4 w-4" />
                       {preparingPrint ? "Preparing print…" : "Print"}
                     </Button>
-                    {financeRequest && <Button variant="outline" disabled={preparingPrint || !request.attachments.length} onClick={() => void handlePrint(true)}>
+                    {request.attachments.length > 0 && <Button
+                      variant="outline"
+                      disabled={preparingPrint}
+                      onPointerEnter={() => preloadPrintPdf(request.attachments)}
+                      onFocus={() => preloadPrintPdf(request.attachments)}
+                      onClick={() => void handlePrint(true)}
+                    >
                       <Printer className="h-4 w-4" /> Print with Attachments
                     </Button>}
                     {printError && <p role="alert" className="text-sm text-destructive">{printError}</p>}

@@ -188,6 +188,44 @@ test("Authorized Finance and Administration staff can change status before manag
   }
 })
 
+test("the bulk feedback queue and submission cover only the caller's unrated requests in the selected portal", async t => {
+  const authPath = requestAuthPath
+  require(authPath).session = { user: { id: "requester", email: owner, role: "Full Access", permissions: ["*"] } }
+  const routes = require("jiti")(__filename, { alias: { "@/auth": authPath, "@": src }, cache: false })
+  const { GET, POST } = routes("@/app/api/feedback/overall/route")
+  const { requestStore } = routes("@/lib/requestStore")
+  const create = (module, status, requesterEmail = owner) => {
+    const record = requestStore.create({ ...request(module), requesterEmail, status })
+    t.after(() => requestStore.remove(record.id))
+    return record.id
+  }
+  const awaiting = create("finance_invoice_payment", "completed")
+  const rated = create("finance_invoice_payment", "completed")
+  const otherOwner = create("finance_invoice_payment", "completed", manager)
+  const open = create("finance_invoice_payment", "in_progress")
+  const people = create("hr_general", "delivered")
+  const survey = feedbackStore.createSurvey({ requestId: rated, requesterEmail: owner, requesterName: "Employee", requestTitle: "Rated", module: "finance_invoice_payment" })
+  feedbackStore.submitResponse(survey.id, 4, "")
+  const url = "https://example.test/api/feedback/overall"
+  const list = async functionId => {
+    const response = await GET(new Request(url + "?function=" + functionId))
+    assert.equal(response.status, 200)
+    return (await response.json()).requests.map(item => item.id)
+  }
+  assert.deepEqual(await list("finance"), [awaiting])
+  assert.deepEqual(await list("hr"), [people])
+  const submit = () => POST(new Request(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ function: "finance", requestIds: [awaiting, rated, otherOwner, open, people], rating: 5 }),
+  }))
+  const result = await submit()
+  assert.equal(result.status, 200)
+  assert.deepEqual((await result.json()).coveredRequestIds, [awaiting])
+  assert.deepEqual(await list("finance"), [])
+  assert.deepEqual(await list("hr"), [people])
+  assert.equal((await submit()).status, 409)
+})
+
 test("renewal manager, HR follow-up, escalation and personal test audiences stay distinct", async () => {
   const configured = [hr, ap, financeSender, help, staff.admin, staff.finance]
   const employee = { email: owner }

@@ -21,7 +21,7 @@ import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { LABEL_COLORS, LABEL_DOTS, buildLabelDrivenMaps } from "@/lib/statusPalette"
-import { modulesVisibleToFunction, requestDetailPathForModule } from "@/lib/functionRegistry"
+import { modulesVisibleToFunction, requestDetailPathForModule, type FunctionId } from "@/lib/functionRegistry"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -144,7 +144,7 @@ function formatModule(m: string) { return m.charAt(0).toUpperCase() + m.slice(1)
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }) {
+export default function RequestsPage({ functionId = "admin" }: { functionId?: FunctionId }) {
   const { data: session } = useSession()
   // Match the request to the logged-in user by id, email (case-insensitive),
   // or session name — whichever the request was saved with. Older requests
@@ -162,10 +162,14 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
   const [sortKey, setSortKey]           = useState<SortKey>("updatedAt")
   const [sortDir, setSortDir]           = useState<"asc" | "desc">("desc")
   const [colWidths, setColWidths]       = useState<(number | null)[]>(() => COLS.map(() => null))
-  // Request IDs (across the entire server-side feedback_responses store) that
-  // already have a submitted survey — so we know which of MY completed/delivered
-  // requests still need feedback. Server-side data: works across devices.
-  const [feedbackDoneIds, setFeedbackDoneIds] = useState<Set<string> | null>(null)
+  const feedbackScope = `${functionId}:${currentUserEmail}`
+  const [feedbackQueue, setFeedbackQueue] = useState<{
+    scope: string
+    requests: Pick<EngineRequest, "id" | "title" | "module">[]
+  } | null>(null)
+  const pendingFeedback = feedbackQueue?.scope === feedbackScope ? feedbackQueue.requests : []
+  const [feedbackLoadError, setFeedbackLoadError] = useState(false)
+  const [feedbackRetry, setFeedbackRetry] = useState(0)
   const [reminderDismissed, setReminderDismissed] = useState(false)
   const [overallFeedbackOpen, setOverallFeedbackOpen] = useState(false)
   const [overallRating, setOverallRating] = useState(0)
@@ -187,7 +191,7 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
       // Apply module-level access control if user has restrictions
       const userWithModules: UserWithModuleAccess = {
         id: session?.user?.id,
-        email: session?.user?.email,
+        email: session?.user?.email ?? undefined,
         role: session?.user?.role as string,
         readModules: (session?.user as any)?.readModules,
         readAllModules: (session?.user as any)?.readAllModules,
@@ -205,27 +209,28 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
     }
   }, [session])
 
-  // Load the set of request IDs that already have a submitted feedback response,
-  // so we can detect which of the user's completed requests still need rating.
   useEffect(() => {
-    let cancelled = false
-    fetch("/api/feedback/responses?scope=mine")
-      .then((res) => res.ok ? res.json() : { responses: [] })
-      .then((data) => {
-        if (cancelled) return
-        const ids = new Set<string>()
-        for (const response of (Array.isArray(data.responses) ? data.responses : [])) {
-          if (Array.isArray(response.coveredRequestIds)) {
-            response.coveredRequestIds.filter(Boolean).forEach((id: string) => ids.add(id))
-          } else if (response.requestId) {
-            ids.add(response.requestId)
-          }
-        }
-        setFeedbackDoneIds(ids)
+    if (!currentUserEmail) return
+    const controller = new AbortController()
+    setFeedbackLoadError(false)
+    fetch(`/api/feedback/overall?function=${functionId}`, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("Could not load requests awaiting feedback.")
+        const data = await response.json()
+        if (!controller.signal.aborted) setFeedbackQueue({ scope: feedbackScope, requests: data.requests })
       })
-      .catch(() => { /* feedback reminder is best-effort */ })
-    return () => { cancelled = true }
-  }, [])
+      .catch(() => {
+        if (!controller.signal.aborted) setFeedbackLoadError(true)
+      })
+    return () => controller.abort()
+  }, [currentUserEmail, feedbackScope, functionId, feedbackRetry])
+
+  useEffect(() => {
+    if (!currentUserEmail) return
+    const refresh = () => setFeedbackRetry(attempt => attempt + 1)
+    window.addEventListener("focus", refresh)
+    return () => window.removeEventListener("focus", refresh)
+  }, [currentUserEmail])
 
   const onResizeMouseDown = useCallback((e: React.MouseEvent, idx: number) => {
     e.preventDefault(); e.stopPropagation()
@@ -254,8 +259,8 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
   // Department wrappers pass their own function scope. The shared Admin page
   // retains the Administration scope by default.
   const visibleModules = useMemo(
-    () => moduleScope ?? modulesVisibleToFunction("admin"),
-    [moduleScope],
+    () => modulesVisibleToFunction(functionId),
+    [functionId],
   )
   const userRequests = useMemo(() => requests.filter((r) => {
     if (!visibleModules.includes(r.module)) return false
@@ -265,16 +270,6 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
     return false
   }), [requests, currentUserId, currentUserEmail, currentUserName, visibleModules])
 
-  // User's completed/delivered requests that still don't have a submitted
-  // feedback response — these drive the "Please rate" reminder banner.
-  const pendingFeedback = useMemo(() => {
-    if (feedbackDoneIds === null) return [] // Don't calculate until feedback data is loaded
-    const isClosed = (s: string) => s === "completed" || s === "delivered"
-    return userRequests
-      .filter((r) => isClosed(r.status) && !feedbackDoneIds.has(r.id))
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-  }, [userRequests, feedbackDoneIds])
-
   async function submitOverallFeedback() {
     if (!overallRating || pendingFeedback.length === 0) return
     setOverallFeedbackSaving(true)
@@ -283,13 +278,24 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
       const response = await fetch("/api/feedback/overall", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestIds: pendingFeedback.map((request) => request.id), rating: overallRating, comment: overallComment }),
+        body: JSON.stringify({
+          function: functionId,
+          requestIds: pendingFeedback.map(request => request.id),
+          rating: overallRating,
+          comment: overallComment,
+        }),
       })
       const data = await response.json().catch(() => ({}))
+      if (response.status === 409) setFeedbackRetry(attempt => attempt + 1)
       if (!response.ok) throw new Error(data.error || "Overall feedback could not be submitted.")
 
-      const coveredIds = Array.isArray(data.coveredRequestIds) ? data.coveredRequestIds.filter(Boolean) : []
-      setFeedbackDoneIds((current) => new Set([...(current ?? []), ...coveredIds]))
+      const coveredIds = new Set<string>(data.coveredRequestIds)
+      setFeedbackQueue(current => current?.scope === feedbackScope
+        ? { ...current, requests: current.requests.filter(request => !coveredIds.has(request.id)) }
+        : current)
+      setOverallRating(0)
+      setOverallComment("")
+      setFeedbackRetry(attempt => attempt + 1)
       setOverallFeedbackSubmitted(true)
       setOverallFeedbackOpen(false)
     } catch (error) {
@@ -299,8 +305,9 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
     }
   }
 
-  function updateRequestStatus(id: string, status: string) {
-    return changeRequestStatus(id, status, session?.user?.id ?? "")
+  async function updateRequestStatus(id: string, status: string) {
+    await changeRequestStatus(id, status, session?.user?.id ?? "")
+    setFeedbackRetry(attempt => attempt + 1)
   }
 
   const filtered = useMemo(() => {
@@ -329,20 +336,33 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
     <div className="space-y-6">
 
       {/* Header */}
-      <div className={cn("flex items-center justify-between", animationClasses.headerFadeIn)}>
+      <div className={cn("flex flex-wrap items-center justify-between gap-3", animationClasses.headerFadeIn)}>
         <div className="flex-1">
           <h1 className="text-2xl font-bold tracking-tight">My Requests</h1>
           <p className="text-muted-foreground text-sm mt-0.5">View all your requests across all modules</p>
         </div>
+        {pendingFeedback.length > 0 && (
+          <Button type="button" variant="outline" aria-expanded={overallFeedbackOpen} onClick={() => {
+            setOverallFeedbackOpen(open => !open)
+            setOverallFeedbackError("")
+          }}>
+            <Star className="h-4 w-4" />
+            Rate all unrated requests ({pendingFeedback.length})
+          </Button>
+        )}
         {(newRequestsCount > 0 || newTasksCount > 0) && (
           <NewItemsAlert requestsCount={newRequestsCount} tasksCount={newTasksCount} variant="icon" className="ml-4" />
         )}
       </div>
 
-      {/* Pending Feedback Reminder — shows when the user has completed requests
-          that haven't been rated yet. Dismissible per session (refresh re-shows).
-          Only shows after feedback data has been loaded (feedbackDoneIds !== null). */}
-      {!reminderDismissed && feedbackDoneIds !== null && pendingFeedback.length > 0 && (
+      {feedbackLoadError && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Could not check for unrated requests.{" "}
+          <button type="button" className="underline" onClick={() => setFeedbackRetry(attempt => attempt + 1)}>Try again</button>
+        </p>
+      )}
+      {overallFeedbackSubmitted && <p role="status" className="text-sm text-emerald-700">Your feedback has been recorded.</p>}
+      {pendingFeedback.length > 0 && (!reminderDismissed || overallFeedbackOpen) && (
         <div className="rounded-xl border-2 border-amber-200 bg-amber-50 px-4 py-3">
           <div className="flex items-start gap-3">
             <div className="h-9 w-9 rounded-lg bg-amber-100 flex items-center justify-center flex-shrink-0">
@@ -357,7 +377,7 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
                 </p>
                 <button
                   type="button"
-                  onClick={() => setReminderDismissed(true)}
+                  onClick={() => { setReminderDismissed(true); setOverallFeedbackOpen(false) }}
                   className="p-1 rounded hover:bg-amber-100 text-amber-700"
                   aria-label="Dismiss reminder"
                 >
@@ -367,43 +387,27 @@ export default function RequestsPage({ moduleScope }: { moduleScope?: string[] }
               <p className="text-xs text-amber-700 mt-0.5">
                 Help us improve — your rating takes seconds and shapes how the team handles future requests.
               </p>
-              <div className="mt-3 rounded-lg border border-amber-200 bg-white/80 p-3">
-                {overallFeedbackSubmitted ? (
-                  <p className="text-sm font-medium text-emerald-700">Thank you. Your overall satisfaction feedback has been recorded.</p>
-                ) : (
-                  <>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-amber-950">Rate your overall experience</p>
-                        <p className="mt-0.5 text-xs text-amber-800">One response covers all {pendingFeedback.length} completed requests below. Those requests cannot be rated again individually.</p>
-                      </div>
-                      <Button type="button" size="sm" onClick={() => { setOverallFeedbackOpen((open) => !open); setOverallFeedbackError("") }} className="bg-amber-700 text-white hover:bg-amber-800">
-                        {overallFeedbackOpen ? "Close" : "Rate all completed requests"}
-                      </Button>
-                    </div>
-                    {overallFeedbackOpen && (
-                      <div className="mt-3 border-t border-amber-100 pt-3">
-                        <p className="text-sm font-medium text-amber-950">How satisfied are you overall?</p>
-                        <div className="mt-2 flex gap-1" role="radiogroup" aria-label="Overall satisfaction rating">
-                          {[1, 2, 3, 4, 5].map((rating) => (
-                            <button key={rating} type="button" role="radio" aria-checked={overallRating === rating} aria-label={`${rating} stars`} onClick={() => setOverallRating(rating)} className="rounded p-1 hover:bg-amber-100">
-                              <Star className={cn("h-7 w-7", overallRating >= rating ? "fill-amber-400 text-amber-500" : "text-slate-300")} />
-                            </button>
-                          ))}
-                        </div>
-                        <textarea value={overallComment} onChange={(event) => setOverallComment(event.target.value)} maxLength={4000} rows={3} placeholder="Tell us about your overall experience (optional)" className="mt-3 w-full rounded-md border border-amber-200 bg-white p-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200" />
-                        {overallFeedbackError && <p className="mt-2 text-sm text-red-700">{overallFeedbackError}</p>}
-                        <div className="mt-3 flex justify-end gap-2">
-                          <Button type="button" size="sm" variant="outline" onClick={() => setOverallFeedbackOpen(false)} disabled={overallFeedbackSaving}>Cancel</Button>
-                          <Button type="button" size="sm" onClick={submitOverallFeedback} disabled={!overallRating || overallFeedbackSaving} className="bg-emerald-600 text-white hover:bg-emerald-700">
-                            {overallFeedbackSaving ? "Submitting..." : "Submit overall feedback"}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
+              {overallFeedbackOpen && (
+                <div className="mt-3 rounded-lg border border-amber-200 bg-white/80 p-3">
+                  <p className="mb-2 text-xs text-amber-800">One response covers all unrated completed requests in this portal.</p>
+                  <p className="text-sm font-medium text-amber-950">How satisfied are you overall?</p>
+                  <div className="mt-2 flex gap-1" role="radiogroup" aria-label="Overall satisfaction rating">
+                    {[1, 2, 3, 4, 5].map((rating) => (
+                      <button key={rating} type="button" role="radio" aria-checked={overallRating === rating} aria-label={`${rating} stars`} onClick={() => setOverallRating(rating)} className="rounded p-1 hover:bg-amber-100">
+                        <Star className={cn("h-7 w-7", overallRating >= rating ? "fill-amber-400 text-amber-500" : "text-slate-300")} />
+                      </button>
+                    ))}
+                  </div>
+                  <textarea value={overallComment} onChange={(event) => setOverallComment(event.target.value)} maxLength={4000} rows={3} placeholder="Tell us about your overall experience (optional)" className="mt-3 w-full rounded-md border border-amber-200 bg-white p-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200" />
+                  {overallFeedbackError && <p className="mt-2 text-sm text-red-700">{overallFeedbackError}</p>}
+                  <div className="mt-3 flex justify-end gap-2">
+                    <Button type="button" size="sm" variant="outline" onClick={() => setOverallFeedbackOpen(false)} disabled={overallFeedbackSaving}>Cancel</Button>
+                    <Button type="button" size="sm" onClick={submitOverallFeedback} disabled={!overallRating || overallFeedbackSaving} className="bg-emerald-600 text-white hover:bg-emerald-700">
+                      {overallFeedbackSaving ? "Submitting..." : "Submit overall feedback"}
+                    </Button>
+                  </div>
+                </div>
+              )}
               <p className="mt-3 text-xs font-medium text-amber-800">Or rate a specific request:</p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {pendingFeedback.slice(0, 5).map((r) => (
