@@ -12,7 +12,7 @@ import { visibleRequests } from "./requestAccess"
 import { findRoleByName } from "./rolesStore"
 import { getPermissionsForRole } from "./userRoles"
 import { singleMailbox } from "./emailAudience"
-import { REQUIRED_DOCUMENTS_INSTRUCTIONS, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { REQUIRED_DOCUMENTS_INSTRUCTIONS, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 
 type Actor = { id?: string | null; name?: string | null; email?: string | null }
 
@@ -70,7 +70,7 @@ export async function notifySavedRequest(previous: EngineRequest | undefined, sa
         id: `documents-${saved.id}-${saved.statusHistory?.length ?? 0}-${saved.updatedAt}`,
         userId: requester.id,
         type: "required_documents",
-        title: `Action required: documents needed for ${saved.title}`,
+        title: `Action required: ${REQUIRED_DOCUMENTS_LABEL} for ${saved.title}`,
         description: REQUIRED_DOCUMENTS_INSTRUCTIONS,
         requestId: saved.id,
         actionUrl: requestDetailPathForModule(saved.module, saved.id) + "?tab=comments",
@@ -105,7 +105,7 @@ export async function notifySavedRequest(previous: EngineRequest | undefined, sa
           userId: user.id,
           type: "status",
           title: `Request status updated: ${saved.title}`,
-          description: `Status changed from ${previous.status.replaceAll("_", " ")} to ${saved.status.replaceAll("_", " ")}.`,
+          description: `Status changed from ${previous.status === REQUIRED_DOCUMENTS_STATUS ? REQUIRED_DOCUMENTS_LABEL : previous.status.replaceAll("_", " ")} to ${saved.status.replaceAll("_", " ")}.`,
           requestId: saved.id,
           actionUrl: requestDetailPathForModule(saved.module, saved.id),
           functionIds: [owner],

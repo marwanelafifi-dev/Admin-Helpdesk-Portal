@@ -1,4 +1,5 @@
 import type { EngineRequest } from "@/services/engineService"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import * as XLSX from "xlsx"
 
 type ExportRow = Record<string, string>
@@ -90,7 +91,7 @@ export function requestExportTable(requests: EngineRequest[]): { headers: string
       "Request ID": request.id,
       "Request Title": request.title,
       "Module": moduleLabel,
-      "Status": humanizeExportKey(request.status),
+      "Status": request.status === REQUIRED_DOCUMENTS_STATUS ? REQUIRED_DOCUMENTS_LABEL : humanizeExportKey(request.status),
       "Requester Name": request.requesterName,
       "Requester Email": request.requesterEmail,
       "Company": request.companyName ?? "",

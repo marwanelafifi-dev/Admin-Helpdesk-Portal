@@ -2,7 +2,7 @@ import { cairoDate, dateKey, type LocalDate } from "@/lib/requestSlaCalendar"
 import { managerApprovalDate } from "@/lib/approvalRules"
 import { requiresManagerApproval } from "@/lib/functionRegistry"
 import type { EngineRequest } from "@/services/engineService"
-import { REQUIRED_DOCUMENTS_STATUS } from "./requiredDocuments"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "./requiredDocuments"
 
 // Retained for compatibility with existing request payloads.
 export const FINANCE_PRIORITIES = ["Normal", "Urgent"] as const
@@ -31,7 +31,7 @@ export function financeSlaNote(hasApproval: boolean = false, processingDays: num
 }
 
 export const FINANCE_MISSING_DOCS_NOTE =
-  "The Finance SLA pauses while documents are missing. It resumes when you attach a file in Comments or when Finance changes the status."
+  `The Finance SLA pauses in ${REQUIRED_DOCUMENTS_LABEL}. It resumes when you attach a file in Comments or when Finance changes the status.`
 
 export function financeSlaStart(request: EngineRequest): { at: string; basis: "submission" | "approval" } | null {
   if (request.status === REQUIRED_DOCUMENTS_STATUS || request.status === "draft") return null

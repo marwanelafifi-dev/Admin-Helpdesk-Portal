@@ -1089,7 +1089,7 @@ test("Finance holds an outcome when its sender is unavailable and overlapping wo
   assert.equal(requestStore.get(record.id).status, "cancelled")
 })
 
-test("Finance Required Documents notifies only the requester and resumes the SLA after their attachment or a Finance status change", async t => {
+test("Finance Missing Documents notifies only the requester and resumes the SLA after their attachment or a Finance status change", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T08:00:00Z") })
   const auth = require(requestAuthPath)
   const originalSession = auth.session
@@ -1139,9 +1139,10 @@ test("Finance Required Documents notifies only the requester and resumes the SLA
   const action = messages.slice(before).find(message => message.headers?.["X-ARP-Update-Type"] === "required_documents")
   audience(action, [owner])
   assert.match(action.subject, /Action required/)
+  assert.match(action.html, /Missing Documents/)
   assert.match(action.html, /Comments tab/)
   assert.match(action.html, /\?tab=comments/)
-  const notices = JSON.parse(fs.readFileSync("data/notifications.json", "utf8")).filter(notice => notice.requestId === record.id && notice.title.startsWith("Action required: documents needed"))
+  const notices = JSON.parse(fs.readFileSync("data/notifications.json", "utf8")).filter(notice => notice.requestId === record.id && notice.title.startsWith("Action required: Missing Documents"))
   assert.deepEqual(notices.map(notice => notice.userId), ["documents-requester"])
 
   assert.equal((await comment("Please provide the signed invoice.", "finance-example.txt")).status, 201)

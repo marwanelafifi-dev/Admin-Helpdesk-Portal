@@ -22,7 +22,7 @@ import { isDeepStrictEqual } from "node:util"
 import { attachmentStore } from "@/lib/attachmentStore"
 import { getFileSize } from "@/lib/fileStorage"
 import { canModifyRequestDetails, isDocumentDraft, missingSubmissionDocuments, requiresSubmissionDocuments, validInitialRequestStatus } from "@/lib/requestWritePolicy"
-import { REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { canCreateHrTravelLetter } from "@/lib/hrTravelLetterPolicy"
 import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
 import { loadSettingsServer } from "@/lib/settingsServer"
@@ -408,7 +408,7 @@ export async function POST(req: NextRequest) {
   const isPeopleRequest = functionForModule(incoming.module) === "hr"
   if (incoming.status === REQUIRED_DOCUMENTS_STATUS && existing?.status !== incoming.status &&
     (!isFinanceRequest || !existing || existing.status === "draft")) {
-    return NextResponse.json({ error: "Required Documents is available for submitted Finance requests." }, { status: 400 })
+    return NextResponse.json({ error: `${REQUIRED_DOCUMENTS_LABEL} is available for submitted Finance requests.` }, { status: 400 })
   }
 
   // Finance work is intentionally claimed by the person who starts or

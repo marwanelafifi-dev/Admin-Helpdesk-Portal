@@ -71,6 +71,10 @@ const getStatusLabel = (status: string, _module?: string): string => {
   return status.replace(/_/g, ' ').charAt(0).toUpperCase() + status.replace(/_/g, ' ').slice(1)
 }
 
+function getHistoryStatusLabel(status: unknown) {
+  return status === REQUIRED_DOCUMENTS_STATUS ? REQUIRED_DOCUMENTS_LABEL : String(status).replace(/_/g, " ")
+}
+
 interface RequestDetail {
   id: string
   title: string
@@ -676,7 +680,7 @@ export default function RequestDetailPage() {
 
             {financeRequest && request.status === REQUIRED_DOCUMENTS_STATUS && (
               <div className="rounded-md border border-orange-200 bg-orange-50 p-4 text-sm text-orange-950">
-                <p className="font-semibold">Required Documents</p>
+                <p className="font-semibold">{REQUIRED_DOCUMENTS_LABEL}</p>
                 <p className="mt-1">The Finance SLA is paused while Finance waits for the missing documents.</p>
                 {(currentUserId === request.requesterId || (currentUserEmail && currentUserEmail.toLowerCase() === request.requesterEmail?.toLowerCase())) && (
                   <>
@@ -902,12 +906,12 @@ export default function RequestDetailPage() {
                         <p className="text-xs text-gray-600 mt-1">
                           {item.oldValue ? (
                             <>
-                              Changed from <span className="font-medium capitalize">{String(item.oldValue).replace(/_/g, ' ')}</span> to{" "}
-                              <span className="font-medium capitalize">{String(item.newValue).replace(/_/g, ' ')}</span>
+                              Changed from <span className="font-medium capitalize">{getHistoryStatusLabel(item.oldValue)}</span> to{" "}
+                              <span className="font-medium capitalize">{getHistoryStatusLabel(item.newValue)}</span>
                             </>
                           ) : (
                             <>
-                              Status set to <span className="font-medium capitalize">{String(item.newValue).replace(/_/g, ' ')}</span>
+                              Status set to <span className="font-medium capitalize">{getHistoryStatusLabel(item.newValue)}</span>
                             </>
                           )}
                         </p>

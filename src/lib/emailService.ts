@@ -11,6 +11,7 @@ import { FUNCTION_EMAILS, getFunctionEmailSenderName, readEmailConfig, type Emai
 import { DEFAULT_ANNOUNCEMENT_SIGNATURE } from "./announcementStore"
 import { functionForModule, requestDetailPathForModule, requestModuleLabel } from "./functionRegistry"
 import { logServerAudit } from "./serverAuditLog"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 
 function getLogoBuffer(): Buffer | null {
   try {
@@ -520,7 +521,7 @@ export async function sendRequestUpdateEmail(params: {
   const isNewRequest = params.updateType === "request_updated"
 
   const headline =
-    isRequiredDocuments ? "Action required: Required Documents" :
+    isRequiredDocuments ? `Action required: ${REQUIRED_DOCUMENTS_LABEL}` :
     params.updateType === "status"
       ? "Request status updated"
       : params.updateType === "comment"
@@ -536,7 +537,7 @@ export async function sendRequestUpdateEmail(params: {
 
   const detail =
     params.updateType === "status"
-      ? `Status changed${params.previousStatus ? ` from ${params.previousStatus}` : ""}${params.newStatus ? ` to ${params.newStatus}` : ""}.`
+      ? `Status changed${params.previousStatus ? ` from ${params.previousStatus === REQUIRED_DOCUMENTS_STATUS ? REQUIRED_DOCUMENTS_LABEL : params.previousStatus}` : ""}${params.newStatus ? ` to ${params.newStatus === REQUIRED_DOCUMENTS_STATUS ? REQUIRED_DOCUMENTS_LABEL : params.newStatus}` : ""}.`
       : params.preview || "A new update was added to the request."
 
   const commentAttachmentNote = params.updateType === "comment" && params.commentAttachments?.length

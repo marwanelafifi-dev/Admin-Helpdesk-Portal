@@ -7,7 +7,7 @@ import { roleToFunctionId } from "@/lib/functionRegistry"
 import { requestStore } from "@/lib/requestStore"
 import { loadSettingsServer } from "@/lib/settingsServer"
 import { normalizeFinanceReminderDay, normalizeFinanceSlaDays } from "@/modules/finance/financeSla"
-import { REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -42,6 +42,7 @@ function formatDateKey(value: string) {
 
 function statusLabel(value?: string) {
   if (!value) return "Unavailable"
+  if (value === REQUIRED_DOCUMENTS_STATUS) return REQUIRED_DOCUMENTS_LABEL
   return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 

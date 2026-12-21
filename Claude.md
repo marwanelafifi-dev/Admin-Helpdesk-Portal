@@ -1781,7 +1781,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] **Personal Credit Card** — added to both General and Travel Reimbursement (not Invoices Payment): checkbox "Paid by Personal Credit Card?" → reveals required **Account Number** + required **Credit Card Statement** upload. Validated in each form's `onSubmit` (not zod `superRefine` — conditional-field zod validation has previously blocked submission entirely for other forms in this app, see Phase 6r).
 - [x] **Priority & SLA** — new shared `src/modules/finance/financeSla.ts` (`FINANCE_PRIORITIES`, per-priority working-day SLA, note text) + `FinancePriorityField.tsx` component, added to **all three** Finance forms right after Request Title:
   - [x] Toggle: **Normal** (4 working days) / **Urgent** (2 working days), each with its own icon, day-count caption, and a colored SLA banner that changes color per priority (amber for Normal, red for Urgent) once selected.
-  - [x] Standing note always shown: missing documents delay the request an extra 2 working days after the missing documents are received.
+  - [x] The forms explain how the [Missing Documents workflow](#finance-missing-documents) pauses the Finance SLA.
   - [x] `priority` added to all 3 list pages as a sortable column + row color coding (red text for Urgent).
 - [x] **Shared components extracted** (all under `src/components/ui/` or `src/modules/finance/` — reused across 2–3 Finance forms instead of duplicated): `PoNumbersField.tsx` (add/remove multi-value text list), `FinancePriorityField.tsx`, `ApproverField.tsx`, `financeSla.ts`.
 - [x] **Sidebar hydration-warning fixes** — two `bis_skin_checked` false-positive hydration mismatches (browser extension — Bitdefender Anti-tracker or similar — injects this attribute before React hydrates) patched with `suppressHydrationWarning` on the specific flagged elements: the branding-link inner `<div>` (`Sidebar.tsx` ~416) and the "Switch Portal" footer `<div>` (`Sidebar.tsx` ~614). Purely cosmetic console noise, not a functional bug — some extension-injected nodes have no attributable source and can't be patched from app code.
@@ -1906,7 +1906,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] **Finance processing notice standardized across all three request forms:**
   - Removed the requester-facing Normal/Urgent selection and replaced it with a single **Processing Time & Requirements** notice.
   - The standard SLA is 4 working days. Requests without an approval cycle count from submission; requests with an approval cycle count from the timestamp when approval is received.
-  - Kept the note: "If any documents are missing, the request will be delayed an extra 2 working days after receiving the missing documents."
+  - The notice describes the [Missing Documents workflow](#finance-missing-documents) and how the SLA resumes.
 - [x] **General Reimbursement expense table:**
   - Replaced the single amount/currency/cost-center inputs with repeatable required rows: PO (only when **Has PO** is selected), Description, Cost Center, Currency, and Amount.
   - Cost Center values come from Company Data; currencies are USD, EUR, and EGP; users can add/remove rows; the final row always shows every currency total, including zero totals.
@@ -2489,3 +2489,9 @@ Request and task comments stage dropped files until the user posts the comment. 
 - The server attempts approval email delivery after saving a transition into `awaiting_approval`. The automatic send and **Resend Approval Email** share `src/lib/requestApprovalEmail.ts`. The existing manager validation, templates, signed links, and decision routes apply. If delivery fails after the status is saved, the portal reports both outcomes so the agent can resend the email.
 - The server handles status notifications, completion surveys, and linked HR Travel Letter creation. Request lists show the new status after the server confirms the save.
 - All 57 regression tests passed. Focused checks covered the six approval email templates, status permissions, stale edits, notification recipients, and completion surveys using mocked delivery.
+
+## Finance Missing Documents
+
+- Finance staff can set a submitted Pre Paid Invoice, General Reimbursement, or Travel Reimbursement request to **Missing Documents**. Finance lists the missing items in **Comments**. The status sends an **Action required** email and portal notification to the requester, with a link to the Comments tab.
+- Finance SLA reminders and reporting exclude the Cairo working days spent in **Missing Documents**. The SLA resumes when the requester adds a file in Comments or Finance changes the status. A requester attachment restores the prior workflow status. A text-only comment leaves the SLA paused.
+- The portal, activity history, notifications, and exports display **Missing Documents**. Stored requests and status history use the existing `required_documents` code.
