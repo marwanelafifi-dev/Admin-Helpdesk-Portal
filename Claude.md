@@ -2495,3 +2495,11 @@ Request and task comments stage dropped files until the user posts the comment. 
 - Finance staff can set a submitted Pre Paid Invoice, General Reimbursement, or Travel Reimbursement request to **Missing Documents**. Finance lists the missing items in **Comments**. The status sends an **Action required** email and portal notification to the requester, with a link to the Comments tab.
 - Finance SLA reminders and reporting exclude the Cairo working days spent in **Missing Documents**. The SLA resumes when the requester adds a file in Comments or Finance changes the status. A requester attachment restores the prior workflow status. A text-only comment leaves the SLA paused.
 - The portal, activity history, notifications, and exports display **Missing Documents**. Stored requests and status history use the existing `required_documents` code.
+
+### Finance status order and approval
+
+- Finance displays statuses in the order **New**, **Missing Documents**, **Awaiting Approval**, **In Progress**, **Completed**, **Cancelled**.
+- **Missing Documents** is available to Finance staff for all three request types, including requests that skip approval.
+- **Awaiting Approval** appears in a request’s status menu only when that request requires approval. The server applies the same eligibility rule to manual status changes and approval emails.
+- **General Reimbursement** without a PO goes to the Direct Manager. **Travel Reimbursement** goes to the Authorized Manager.
+- **Pre Paid Invoice** requests of type **Contract** or **Other** go to the Direct Manager. A **PO** invoice goes to its Selected Approver when a valid approver email is present.

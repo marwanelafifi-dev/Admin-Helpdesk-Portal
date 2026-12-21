@@ -79,15 +79,18 @@ export const MANAGER_APPROVAL_MODULES = [
 
 /**
  * Whether this specific request needs manager approval. Most approval
- * modules always do; PO-backed Finance paths are already approved through
- * Purchasing and must bypass the manager-approval workflow.
+ * modules always do. PO-backed Finance requests bypass manager approval
+ * unless a Pre Paid Invoice has a selected approver.
  */
 export function requiresManagerApproval(request: { module: string; payload?: unknown }): boolean {
   if (!(MANAGER_APPROVAL_MODULES as readonly string[]).includes(request.module)) return false
 
   const payload = (request.payload ?? {}) as Record<string, unknown>
   if (request.module === "finance_invoice_payment") {
-    return payload.poOrContract !== "po" || Boolean(String(payload.approverEmail ?? "").trim())
+    if (payload.poOrContract === "contract" || payload.poOrContract === "other") return true
+    return payload.poOrContract === "po" &&
+      typeof payload.approverEmail === "string" &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.approverEmail.trim())
   }
   if (request.module === "finance_reimbursement") return payload.poOption === "no_po"
 

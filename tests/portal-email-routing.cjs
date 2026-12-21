@@ -46,6 +46,7 @@ const { renewalEmailRecipients } = load("@/lib/contractRenewalService")
 const { deliverFeedbackSurveyForRequest } = load("@/lib/feedbackSurveyDelivery")
 const { feedbackStore } = load("@/lib/feedbackStore")
 const mail = load("@/lib/emailService")
+const { FINANCE_REQUEST_STATUSES, financeRequestStatuses } = load("@/modules/finance/requiredDocuments")
 const request = (module, letter = false) => ({
   id: "REQ-" + module, module, title: "Fixture", requesterEmail: owner, requesterName: "Employee",
   assignedToEmail: manager, adminCc: [], status: "new",
@@ -55,6 +56,27 @@ function audience(result, to, cc = []) {
   assert.deepEqual([...result.to].sort(), [...to].sort())
   assert.deepEqual([...(result.cc ?? [])].sort(), [...cc].sort())
 }
+
+test("Finance statuses show Missing Documents before Awaiting Approval when approval applies", () => {
+  assert.deepEqual(FINANCE_REQUEST_STATUSES, ["new", "required_documents", "awaiting_approval", "in_progress", "completed", "cancelled"])
+  const cases = [
+    ["finance_reimbursement", { poOption: "no_po" }, true],
+    ["finance_reimbursement", { poOption: "has_po" }, false],
+    ["finance_travel_reimbursement", {}, true],
+    ["finance_invoice_payment", { poOrContract: "contract" }, true],
+    ["finance_invoice_payment", { poOrContract: "other" }, true],
+    ["finance_invoice_payment", { poOrContract: "po", approverEmail: manager }, true],
+    ["finance_invoice_payment", { poOrContract: "po" }, false],
+    ["finance_invoice_payment", { poOrContract: "po", approverEmail: "not a mailbox" }, false],
+    ["finance_invoice_payment", { poOrContract: "po", approverEmail: 123 }, false],
+    ["finance_invoice_payment", { poOrContract: "legacy", approverEmail: manager }, false],
+    ["finance_invoice_payment", {}, false],
+  ]
+  for (const [module, payload, requiresApproval] of cases) {
+    assert.deepEqual(financeRequestStatuses({ module, payload }),
+      requiresApproval ? FINANCE_REQUEST_STATUSES : FINANCE_REQUEST_STATUSES.filter(status => status !== "awaiting_approval"))
+  }
+})
 
 test("each portal addresses only the recipients for the event", () => {
   const modules = {
@@ -777,6 +799,7 @@ test("Finance approval emails and signed decisions follow each form's approval r
     const before = messages.length
     assert.equal((await send(save("finance_reimbursement", { poOption: "has_po" }).id)).status, 400)
     assert.equal((await send(save("finance_invoice_payment", { poOrContract: "po" }).id)).status, 400)
+    assert.equal((await send(save("finance_invoice_payment", { poOrContract: "legacy", directManagerEmail: manager }).id)).status, 400)
     assert.equal((await send(save("finance_travel_reimbursement", { authorizedManager: manager }, "new").id)).status, 409)
     assert.equal(messages.length, before)
   } finally {

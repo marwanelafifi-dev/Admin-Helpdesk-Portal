@@ -331,7 +331,7 @@ export default function RequestDetailPage() {
   const financeRequest = request && functionForModule(request.module) === "finance"
   const financeApprovalLocked = financeRequest && (request.approvalStarted || request.status === "awaiting_approval")
 
-  const getStatusesByModule = (request: RequestDetail): string[] => {
+  const getStatusesByModule = (request: RequestDetail): readonly string[] => {
     if (functionForModule(request.module) === "finance") return financeRequestStatuses(request)
     const moduleStatuses: Record<string, string[]> = {
       shipping:    ['new', 'awaiting_approval', 'in_progress', 'in_customs', 'delivered', 'cancelled'],

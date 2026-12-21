@@ -25,7 +25,7 @@ import { hasRecordedApproval } from "@/lib/approvalRules"
 import { RequestActionsMenu } from "@/components/ui/RequestActionsMenu"
 import { useNewRequestsAndTasks } from "@/hooks/useNewRequestsAndTasks"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
-import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { FINANCE_REQUEST_STATUSES, financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { LABEL_COLORS, LABEL_DOTS } from "@/lib/statusPalette"
 import { MarkdownDisplay } from "@/components/ui/MarkdownDisplay"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
@@ -106,7 +106,7 @@ export default function GeneralRequestPage({
 }: GeneralRequestPageProps = {}) {
   const { data: session } = useSession()
   const STATUSES = useMemo(
-    () => hasApprovalStep ? (["new", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS, "in_progress", "completed", "cancelled"] as const) : (["new", "in_progress", "completed", "cancelled"] as const),
+    () => hasApprovalStep ? FINANCE_REQUEST_STATUSES : (["new", "in_progress", "completed", "cancelled"] as const),
     [hasApprovalStep],
   )
   const STATUS_LABELS: Record<string, string> = useMemo(
@@ -309,6 +309,7 @@ export default function GeneralRequestPage({
   const counts = useMemo(() => ({
     total:      companyRequests.length,
     new:        companyRequests.filter((r) => (r.status as string) === "new").length,
+    missing:    companyRequests.filter((r) => r.status === REQUIRED_DOCUMENTS_STATUS).length,
     awaiting:   companyRequests.filter((r) => (r.status as string) === "awaiting_approval").length,
     inProgress: companyRequests.filter((r) => (r.status as string) === "in_progress").length,
     completed:  companyRequests.filter((r) => (r.status as string) === "completed").length,
@@ -319,6 +320,7 @@ export default function GeneralRequestPage({
     { key: "all",         label: "Total Requests", value: counts.total,      icon: Inbox,        iconBg: "bg-indigo-50",  iconColor: "text-indigo-600",  activeBg: "bg-slate-800",   activeBorder: "border-slate-800" },
     { key: "new",         label: "New",            value: counts.new,        icon: Clock,        iconBg: "bg-sky-50",     iconColor: "text-sky-600",     activeBg: "bg-sky-500",     activeBorder: "border-sky-500" },
     ...(hasApprovalStep ? [
+      { key: REQUIRED_DOCUMENTS_STATUS, label: REQUIRED_DOCUMENTS_LABEL, value: counts.missing, icon: Clock, iconBg: "bg-orange-50", iconColor: "text-orange-600", activeBg: "bg-orange-600", activeBorder: "border-orange-600" },
       { key: "awaiting_approval", label: "Awaiting Approval", value: counts.awaiting, icon: Clock, iconBg: "bg-amber-50", iconColor: "text-amber-600", activeBg: "bg-amber-500", activeBorder: "border-amber-500" },
     ] as const : []),
     { key: "in_progress", label: "In Progress",    value: counts.inProgress, icon: Clock,        iconBg: "bg-blue-50",    iconColor: "text-blue-600",    activeBg: "bg-blue-600",    activeBorder: "border-blue-600" },
@@ -479,7 +481,7 @@ export default function GeneralRequestPage({
                     <InlineStatusSelect
                       requestId={req.id}
                       currentStatus={req.status}
-                      statuses={STATUSES}
+                      statuses={hasApprovalStep ? financeRequestStatuses(req) : STATUSES}
                       disabledStatuses={hasRecordedApproval(req) ? ["awaiting_approval"] : []}
                       statusColors={STATUS_COLORS}
                       statusDot={STATUS_DOT}

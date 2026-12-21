@@ -21,7 +21,7 @@ import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { buildLabelDrivenMaps } from "@/lib/statusPalette"
-import { financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { FINANCE_REQUEST_STATUSES, financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { modulesVisibleToFunction, requestDetailPathForModule, functionForModule } from "@/lib/functionRegistry"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -104,6 +104,10 @@ const STAT_CARDS = [
   { key: "completed",   label: "Completed",     accentBg: "bg-emerald-600", accentBorder: "border-emerald-600" },
   { key: "cancelled",   label: "Cancelled",     accentBg: "bg-red-600",     accentBorder: "border-red-600" },
 ] as const
+
+const FINANCE_STAT_CARDS = [STAT_CARDS[0], ...FINANCE_REQUEST_STATUSES.map(key => ({
+  key, label: STATUS_LABELS[key], accentBg: STATUS_PILL_ACTIVE[key], accentBorder: "",
+}))]
 
 type SortKey = "id" | "title" | "module" | "status" | "createdAt" | "updatedAt" | "requesterName"
 
@@ -280,6 +284,8 @@ export default function TeamRequestsPage({ moduleScope, detailSource = "team-req
 
   const counts = useMemo(() => ({
     total:       teamRequests.length,
+    [REQUIRED_DOCUMENTS_STATUS]: teamRequests.filter((r) => r.status === REQUIRED_DOCUMENTS_STATUS).length,
+    awaiting_approval: teamRequests.filter((r) => r.status === "awaiting_approval").length,
     new:         teamRequests.filter((r) => r.status === "new").length,
     in_progress: teamRequests.filter((r) => r.status === "on_hold" || (r.status as string) === "in_progress").length,
     in_customs:  teamRequests.filter((r) => r.status === "in_customs" || r.status === "awaiting_approval").length,
@@ -308,7 +314,7 @@ export default function TeamRequestsPage({ moduleScope, detailSource = "team-req
 
       {/* Stat cards */}
       <div className="grid grid-cols-7 gap-4">
-        {STAT_CARDS.map(({ key, label, accentBg, accentBorder }, i) => {
+        {(detailSource === "finance-team-requests" ? FINANCE_STAT_CARDS : STAT_CARDS).map(({ key, label, accentBg, accentBorder }, i) => {
           const count = counts[key as keyof typeof counts]
           const active = statusFilter === key || (key === "total" && statusFilter === "all")
           return (
@@ -391,7 +397,7 @@ export default function TeamRequestsPage({ moduleScope, detailSource = "team-req
               >
                 All Statuses
               </button>
-              {(detailSource === "finance-team-requests" ? [...STATUSES, REQUIRED_DOCUMENTS_STATUS] : STATUSES).map((s) => (
+              {(detailSource === "finance-team-requests" ? FINANCE_REQUEST_STATUSES : STATUSES).map((s) => (
                 <button
                   key={s}
                   onClick={() => setStatusFilter(statusFilter === s ? "all" : s)}

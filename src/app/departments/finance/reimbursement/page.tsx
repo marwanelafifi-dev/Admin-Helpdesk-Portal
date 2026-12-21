@@ -25,14 +25,14 @@ import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { CcVisibilityToggle } from "@/components/ui/CcVisibilityToggle"
 import { CompanyFilter, matchesCompanyFilter, type CompanyFilterValue } from "@/components/ui/CompanyFilter"
 import { useCcVisibility } from "@/hooks/useCcVisibility"
-import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { FINANCE_REQUEST_STATUSES, financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { LABEL_COLORS, LABEL_DOTS } from "@/lib/statusPalette"
 import { OperationalStatusGrid } from "@/components/ui/OperationalPage"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const STATUS_LABELS: Record<string, string> = {
-  new: "New", awaiting_approval: "Awaiting Approval", [REQUIRED_DOCUMENTS_STATUS]: REQUIRED_DOCUMENTS_LABEL, in_progress: "In Progress",
+  new: "New", [REQUIRED_DOCUMENTS_STATUS]: REQUIRED_DOCUMENTS_LABEL, awaiting_approval: "Awaiting Approval", in_progress: "In Progress",
   completed: "Completed", cancelled: "Cancelled",
 }
 
@@ -52,11 +52,7 @@ const STATUS_PILL_ACTIVE: Record<string, string> = {
   cancelled: "bg-red-600 border-red-600 text-white",
 }
 
-const STATUSES = ["new", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS, "in_progress", "completed", "cancelled"] as const
-// PO-based requests never route through manager approval (no Direct
-// Manager on the request), so "Awaiting Approval" isn't offered as a status
-// option for those rows — see the per-row `rowStatuses` computation below.
-const STATUSES_NO_APPROVAL = ["new", REQUIRED_DOCUMENTS_STATUS, "in_progress", "completed", "cancelled"] as const
+const STATUSES = FINANCE_REQUEST_STATUSES
 
 type SortKey = "id" | "title" | "amount" | "costCenter" | "priority" | "requesterName" | "createdAt" | "status" | "updatedAt"
 
@@ -229,6 +225,7 @@ export default function ReimbursementRequestsPage() {
   const counts = useMemo(() => ({
     total:      companyRequests.length,
     new:        companyRequests.filter((r) => r.status === "new").length,
+    missing:    companyRequests.filter((r) => r.status === REQUIRED_DOCUMENTS_STATUS).length,
     awaiting:   companyRequests.filter((r) => r.status === "awaiting_approval").length,
     inProgress: companyRequests.filter((r) => r.status === "in_progress").length,
     completed:  companyRequests.filter((r) => r.status === "completed").length,
@@ -238,6 +235,7 @@ export default function ReimbursementRequestsPage() {
   const statCards = [
     { key: "all",               label: "Total Requests",     value: counts.total,      icon: Wallet,       iconBg: "bg-amber-50",   iconColor: "text-amber-600",   activeBg: "bg-slate-800",  activeBorder: "border-slate-800" },
     { key: "new",                label: "New",                value: counts.new,        icon: Clock,        iconBg: "bg-sky-50",     iconColor: "text-sky-600",     activeBg: "bg-sky-500",    activeBorder: "border-sky-500" },
+    { key: REQUIRED_DOCUMENTS_STATUS, label: REQUIRED_DOCUMENTS_LABEL, value: counts.missing, icon: Clock, iconBg: "bg-orange-50", iconColor: "text-orange-600", activeBg: "bg-orange-600", activeBorder: "border-orange-600" },
     { key: "awaiting_approval",  label: "Awaiting Approval",  value: counts.awaiting,   icon: Clock,        iconBg: "bg-amber-50",   iconColor: "text-amber-600",   activeBg: "bg-amber-500",  activeBorder: "border-amber-500" },
     { key: "in_progress",       label: "In Progress",        value: counts.inProgress, icon: Clock,        iconBg: "bg-blue-50",    iconColor: "text-blue-600",    activeBg: "bg-blue-600",   activeBorder: "border-blue-600" },
     { key: "completed",         label: "Completed",          value: counts.completed,  icon: CheckCircle2, iconBg: "bg-emerald-50", iconColor: "text-emerald-600", activeBg: "bg-emerald-600", activeBorder: "border-emerald-600" },
@@ -375,7 +373,7 @@ export default function ReimbursementRequestsPage() {
                     <InlineStatusSelect
                       requestId={req.id}
                       currentStatus={req.status}
-                      statuses={payload.poOption === "has_po" ? STATUSES_NO_APPROVAL : STATUSES}
+                      statuses={financeRequestStatuses(req)}
                       disabledStatuses={hasRecordedApproval(req) ? ["awaiting_approval"] : []}
                       statusColors={STATUS_COLORS}
                       statusDot={STATUS_DOT}

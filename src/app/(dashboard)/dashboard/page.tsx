@@ -20,7 +20,7 @@ import { useTheme } from "next-themes"
 import { CompanyFilter, matchesCompanyFilter, type CompanyFilterValue } from "@/components/ui/CompanyFilter"
 import { functionForModule, modulesVisibleToFunction } from "@/lib/functionRegistry"
 import { financeSlaExcludedDays, financeSlaStart } from "@/modules/finance/financeSla"
-import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { FINANCE_REQUEST_STATUSES, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { addWorkingDays, cairoDate, dateKey } from "@/lib/requestSlaCalendar"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -447,12 +447,12 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
     // Status breakdown for the chart
     const statusBreakdown: Record<string, number> = {}
     currentRequests.forEach((r) => {
-      const status = COMPLETED_STATUSES.has(r.status) ? "completed" : r.status
+      const status = COMPLETED_STATUSES.has(r.status) ? "completed" : financeDashboard && r.status === "on_hold" ? "in_progress" : r.status
       statusBreakdown[status] = (statusBreakdown[status] || 0) + 1
     })
 
     return { total, active, completed, cancelled, overdue, completionRate, cancellationRate, avgDays, statusBreakdown }
-  }, [currentRequests, companyRequests, administrationDashboard, adminSlaReminderIds, financeSlaTargets])
+  }, [currentRequests, companyRequests, administrationDashboard, adminSlaReminderIds, financeDashboard, financeSlaTargets])
 
   const priorStats = useMemo(() => {
     const active = priorRequests.filter((r) => ACTIVE_STATUSES.has(r.status)).length
@@ -669,11 +669,13 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
 
   // Chart data
   const statusChartData = useMemo(() => {
-    const order = ["new", "in_progress", "on_hold", "in_customs", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS, "completed", "cancelled"]
+    const order = financeDashboard
+      ? FINANCE_REQUEST_STATUSES
+      : ["new", "in_progress", "on_hold", "in_customs", "awaiting_approval", "completed", "cancelled"]
     return order
       .filter((s) => (stats.statusBreakdown[s] || 0) > 0)
       .map((s) => ({ status: STATUS_LABELS[s], count: stats.statusBreakdown[s] || 0 }))
-  }, [stats])
+  }, [financeDashboard, stats])
 
   const modulePieData = useMemo(() => {
     return moduleWorkload

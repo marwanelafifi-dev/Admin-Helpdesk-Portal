@@ -21,7 +21,7 @@ import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { LABEL_COLORS, LABEL_DOTS, buildLabelDrivenMaps } from "@/lib/statusPalette"
-import { financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { FINANCE_REQUEST_STATUSES, financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { modulesVisibleToFunction, requestDetailPathForModule, type FunctionId, functionForModule } from "@/lib/functionRegistry"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -131,6 +131,10 @@ const STAT_CARDS = [
   { key: "completed",   label: "Completed",         accentBg: "bg-emerald-600", accentBorder: "border-emerald-600" },
   { key: "cancelled",   label: "Cancelled",         accentBg: "bg-red-600",     accentBorder: "border-red-600" },
 ] as const
+
+const FINANCE_STAT_CARDS = [STAT_CARDS[0], ...FINANCE_REQUEST_STATUSES.map(key => ({
+  key, label: STATUS_LABELS[key], accentBg: STATUS_PILL_ACTIVE[key], accentBorder: "",
+}))]
 
 type SortKey = "id" | "title" | "module" | "status" | "createdAt" | "updatedAt"
 
@@ -327,6 +331,8 @@ export default function RequestsPage({ functionId = "admin" }: { functionId?: Fu
 
   const counts = useMemo(() => ({
     total:       userRequests.length,
+    [REQUIRED_DOCUMENTS_STATUS]: userRequests.filter((r) => r.status === REQUIRED_DOCUMENTS_STATUS).length,
+    awaiting_approval: userRequests.filter((r) => r.status === "awaiting_approval").length,
     new:         userRequests.filter((r) => r.status === "new").length,
     in_progress: userRequests.filter((r) => r.status === "in_progress" || r.status === "on_hold").length,
     in_customs:  userRequests.filter((r) => r.status === "in_customs").length,
@@ -436,8 +442,8 @@ export default function RequestsPage({ functionId = "admin" }: { functionId?: Fu
       )}
 
       {/* Stat Cards */}
-      <div className="grid grid-cols-4 lg:grid-cols-8 gap-3">
-        {STAT_CARDS.map(({ key, label, accentBg, accentBorder }, index) => {
+      <div className={cn("grid grid-cols-4 gap-3", functionId === "finance" ? "lg:grid-cols-7" : "lg:grid-cols-8")}>
+        {(functionId === "finance" ? FINANCE_STAT_CARDS : STAT_CARDS).map(({ key, label, accentBg, accentBorder }, index) => {
           const count = counts[key as keyof typeof counts]
           const isActive = key === "total"
             ? statusFilter === "all" && moduleFilter === "all"
@@ -489,7 +495,7 @@ export default function RequestsPage({ functionId = "admin" }: { functionId?: Fu
                   statusFilter === "all" ? "bg-gray-900 border-gray-900 text-white" : "bg-white border-gray-200 text-gray-500 hover:border-gray-400 hover:text-gray-700"
                 )}
               >All</button>
-              {(functionId === "finance" ? [...STATUSES, REQUIRED_DOCUMENTS_STATUS] : STATUSES).map((s) => (
+              {(functionId === "finance" ? FINANCE_REQUEST_STATUSES : STATUSES).map((s) => (
                 <button
                   key={s}
                   onClick={() => setStatusFilter(s)}
