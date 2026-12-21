@@ -7,6 +7,7 @@ import { roleToFunctionId } from "@/lib/functionRegistry"
 import { requestStore } from "@/lib/requestStore"
 import { loadSettingsServer } from "@/lib/settingsServer"
 import { normalizeFinanceReminderDay, normalizeFinanceSlaDays } from "@/modules/finance/financeSla"
+import { REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -66,7 +67,7 @@ export default async function FinanceSlaRemindersPage() {
   const approvalBased = reminders.filter((item) => item.slaBasis === "approval").length
   const open = reminders.filter((item) => {
     const status = requests.get(item.requestId)?.status
-    return status && !["completed", "cancelled", "delivered"].includes(status)
+    return status && !["completed", "cancelled", "delivered", REQUIRED_DOCUMENTS_STATUS].includes(status)
   }).length
 
   return (
@@ -95,7 +96,7 @@ export default async function FinanceSlaRemindersPage() {
           <p className="mt-2 text-2xl font-bold">{approvalBased}</p>
         </div>
         <div className="rounded-xl border bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-3"><CheckCircle2 className="h-5 w-5 text-emerald-600" /><span className="text-sm text-slate-500">Requests still open</span></div>
+          <div className="flex items-center gap-3"><CheckCircle2 className="h-5 w-5 text-emerald-600" /><span className="text-sm text-slate-500">Active SLA reminders</span></div>
           <p className="mt-2 text-2xl font-bold">{open}</p>
         </div>
       </div>
@@ -140,7 +141,7 @@ export default async function FinanceSlaRemindersPage() {
                         </span>
                         <p className="mt-2 text-xs text-slate-500">{formatDateTime(item.slaStartedAt)}</p>
                       </td>
-                      <td className="px-5 py-4 font-medium text-amber-700 dark:text-amber-300">{formatDateKey(item.deadlineDate)}</td>
+                      <td className="px-5 py-4 font-medium text-amber-700 dark:text-amber-300">{request?.status === REQUIRED_DOCUMENTS_STATUS ? "Paused" : formatDateKey(item.deadlineDate)}</td>
                       <td className="px-5 py-4 text-slate-600 dark:text-slate-300">{formatDateTime(item.sentAt)}</td>
                       <td className="px-5 py-4"><span className="capitalize">{statusLabel(request?.status)}</span></td>
                     </tr>

@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge"
 import { commentsAPI } from "@/lib/apiClient"
 import { RequestPrintActions } from "@/components/request/RequestPrintActions"
 import { getRequestBackDestination } from "@/lib/requestNavigation"
-import { fetchAuthorizedRequest, updateStatus, updateAdminCc, recordCommentActivity, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
+import { financeRequestStatuses, REQUIRED_DOCUMENTS_INSTRUCTIONS, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { cacheAuthorizedRequest, fetchAuthorizedRequest, updateStatus, updateAdminCc, recordCommentActivity, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
 import { cn, fmtDate, fmtDateTime } from "@/lib/utils"
@@ -38,6 +39,7 @@ const STATUS_COLORS: Record<string, string> = {
   on_hold:           "bg-blue-100 text-blue-700", // legacy alias
   in_customs:        "bg-amber-100 text-amber-700",
   awaiting_approval: "bg-amber-100 text-amber-700",
+  [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-100 text-orange-800",
   delivered:         "bg-green-100 text-green-700",
   completed:         "bg-emerald-100 text-emerald-700",
   cancelled:         "bg-red-100 text-red-600",
@@ -50,6 +52,7 @@ const STATUS_DOT: Record<string, string> = {
   on_hold:           "bg-blue-500",
   in_customs:        "bg-amber-500",
   awaiting_approval: "bg-amber-500",
+  [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-500",
   delivered:         "bg-green-500",
   completed:         "bg-emerald-500",
   cancelled:         "bg-red-500",
@@ -61,6 +64,7 @@ const getStatusLabel = (status: string, _module?: string): string => {
   if (status === 'on_hold' || status === 'in_progress') return 'In Progress'
   if (status === 'in_customs') return 'In Customs'
   if (status === 'awaiting_approval') return 'Awaiting Approval'
+  if (status === REQUIRED_DOCUMENTS_STATUS) return REQUIRED_DOCUMENTS_LABEL
   if (status === 'delivered') return 'Delivered'
   if (status === 'completed') return 'Completed'
   if (status === 'cancelled') return 'Cancelled'
@@ -158,7 +162,8 @@ export default function RequestDetailPage() {
   const [savingStatus, setSavingStatus] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<Tab>("details")
+  const openComments = searchParams.get("tab") === "comments"
+  const [activeTab, setActiveTab] = useState<Tab>(openComments ? "comments" : "details")
   const [surveyRating, setSurveyRating] = useState(0)
   const [preparingPrint, setPreparingPrint] = useState(false)
   const [signatureChoice, setIncludeSignatures] = useState<boolean | null>(null)
@@ -240,6 +245,10 @@ export default function RequestDetailPage() {
     }
   }
 
+  useEffect(() => {
+    if (openComments) setActiveTab("comments")
+  }, [id, openComments])
+
   const handleStatusChange = async (newStatus: string) => {
     if (!request || !canChangeStatus || savingStatus || request.status === newStatus) return
     setSavingStatus(true)
@@ -319,6 +328,7 @@ export default function RequestDetailPage() {
   const financeApprovalLocked = financeRequest && (request.approvalStarted || request.status === "awaiting_approval")
 
   const getStatusesByModule = (request: RequestDetail): string[] => {
+    if (functionForModule(request.module) === "finance") return financeRequestStatuses(request)
     const moduleStatuses: Record<string, string[]> = {
       shipping:    ['new', 'awaiting_approval', 'in_progress', 'in_customs', 'delivered', 'cancelled'],
       hr:          ['new', 'in_progress', 'completed'],
@@ -659,10 +669,23 @@ export default function RequestDetailPage() {
                 <h1 className="text-3xl font-bold tracking-tight">{request.title}</h1>
                 <p className="text-sm text-muted-foreground mt-1">Request ID: {request.id}</p>
                 {canEditRequest && financeApprovalLocked && (
-                  <p className="mt-1 text-sm text-muted-foreground">Request details and files are locked because approval has started.</p>
+                  <p className="mt-1 text-sm text-muted-foreground">Request details and existing attachments are locked because approval has started.</p>
                 )}
               </div>
             </div>
+
+            {financeRequest && request.status === REQUIRED_DOCUMENTS_STATUS && (
+              <div className="rounded-md border border-orange-200 bg-orange-50 p-4 text-sm text-orange-950">
+                <p className="font-semibold">Required Documents</p>
+                <p className="mt-1">The Finance SLA is paused while Finance waits for the missing documents.</p>
+                {(currentUserId === request.requesterId || (currentUserEmail && currentUserEmail.toLowerCase() === request.requesterEmail?.toLowerCase())) && (
+                  <>
+                    <p className="mt-1">{REQUIRED_DOCUMENTS_INSTRUCTIONS}</p>
+                    <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => setActiveTab("comments")}>Open Comments</Button>
+                  </>
+                )}
+              </div>
+            )}
 
             {request.description && (
               <div ref={descriptionRef} className="pt-4 border-t">
@@ -933,6 +956,8 @@ export default function RequestDetailPage() {
                     attachments.length > 0 ? attachments : undefined
                   )
                   console.log("Comment created:", result)
+                  const resumed = result?.resumedRequest as EngineRequest | undefined
+                  if (resumed) cacheAuthorizedRequest(resumed)
 
                   // Record comment activity in history
                   recordCommentActivity(request.id, currentUserId)
@@ -979,15 +1004,25 @@ export default function RequestDetailPage() {
                     createdAt: now,
                   }
 
-                  // Update the request's history and comments immediately
-                  const updatedHistory = [...(request.history || []), newCommentActivity]
-                    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
-
-                  setRequest({
-                    ...request,
-                    comments: [...(request.comments || []), newComment],
-                    history: updatedHistory,
+                  setRequest(previous => {
+                    if (previous?.id !== request.id) return previous
+                    const history = [...previous.history, newCommentActivity]
+                    const resumeEvent = resumed?.statusHistory.at(-1)
+                    if (resumeEvent) history.push({
+                      id: request.id + "-" + resumeEvent.changedAt,
+                      action: "status_changed", fieldName: "status", oldValue: REQUIRED_DOCUMENTS_STATUS,
+                      newValue: resumeEvent.status, changedByUserId: currentUserId,
+                      changedByUser: newComment.author, createdAt: resumeEvent.changedAt,
+                    })
+                    return {
+                      ...previous,
+                      status: resumed?.status ?? previous.status,
+                      updatedAt: resumed?.updatedAt ?? previous.updatedAt,
+                      comments: [...previous.comments, newComment],
+                      history: history.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)),
+                    }
                   })
+                  if (result?.warning) alert(result.warning)
 
                   // Invalidate comment count cache so it refetches on next page navigation
                   invalidateCommentCountCache(request.id)

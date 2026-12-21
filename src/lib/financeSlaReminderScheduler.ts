@@ -1,6 +1,5 @@
 import { addWorkingDays, cairoDate, dateKey, isWorkingDay, type LocalDate } from "./requestSlaCalendar"
-import { functionForModule, requestDetailPathForModule, requiresManagerApproval, roleToFunctionId } from "@/lib/functionRegistry"
-import { managerApprovalDate } from "@/lib/approvalRules"
+import { functionForModule, requestDetailPathForModule, roleToFunctionId } from "@/lib/functionRegistry"
 import { slaReminderStores, type SlaPortal } from "@/lib/financeSlaReminderStore"
 import { FUNCTION_EMAILS } from "@/lib/emailConfig"
 import { canAccessRequest } from "@/lib/requestAccess"
@@ -14,7 +13,8 @@ import { serverNotificationStore, type ServerNotification } from "@/lib/serverNo
 import { loadSettingsServer } from "@/lib/settingsServer"
 import { readUsers } from "@/lib/userStore"
 import { logServerAudit } from "@/lib/serverAuditLog"
-import { normalizeFinanceReminderDay, normalizeFinanceSlaDays } from "@/modules/finance/financeSla"
+import { financeSlaExcludedDays, financeSlaStart, normalizeFinanceReminderDay, normalizeFinanceSlaDays } from "@/modules/finance/financeSla"
+import { REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import type { EngineRequest } from "@/services/engineService"
 
 const CHECK_INTERVAL_MS = 60 * 60 * 1000
@@ -25,13 +25,6 @@ type SlaStart = { at: string; basis: "submission" | "approval" }
 
 let started = false
 const sendingReminderEmails = new Set<string>()
-
-function resolveSlaStart(request: EngineRequest): SlaStart | null {
-  const approvedAt = managerApprovalDate(request)
-  if (approvedAt) return { at: approvedAt, basis: "approval" }
-  if (requiresManagerApproval(request) || request.status === "awaiting_approval") return null
-  return { at: request.createdAt, basis: "submission" }
-}
 
 function formatDeadline(date: LocalDate): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short", year: "numeric" })
@@ -77,7 +70,9 @@ function queueReminderEmail(params: ReminderContext) {
     reminderWorkingDay: params.reminderDay,
     slaWorkingDays: params.slaDays,
     deadline: formatDeadline(params.deadlineDate),
-  }, pending)
+  }, pending, params.portal === "finance" ? () => {
+    if (requestStore.get(params.request.id)?.status === REQUIRED_DOCUMENTS_STATUS) throw new Error("Finance SLA is paused while documents are required.")
+  } : undefined)
     .then(() => {
       recordDelivery(pending)
       console.log(`[${params.portal}-sla-reminder] Email sent to ${pending.join(", ")} for ${params.request.id}`)
@@ -139,7 +134,7 @@ export function runRequestSlaReminderCheck(portal: SlaPortal, now = new Date()):
   for (const request of requestStore.getAll()) {
     if (functionForModule(request.module) !== portal || TERMINAL_STATUSES.has(String(request.status))) continue
     if (request.status === "draft") continue
-    const slaStart: SlaStart | null = portal === "hr" ? { at: request.createdAt, basis: "submission" } : resolveSlaStart(request)
+    const slaStart: SlaStart | null = portal === "hr" ? { at: request.createdAt, basis: "submission" } : financeSlaStart(request)
     if (!slaStart || !Number.isFinite(new Date(slaStart.at).getTime())) continue
     const existing = records.get(JSON.stringify([request.id, slaStart.at]))
     const isPrePaidInvoice = request.module === "finance_invoice_payment"
@@ -150,16 +145,19 @@ export function runRequestSlaReminderCheck(portal: SlaPortal, now = new Date()):
     const reminderDay = normalizeFinanceReminderDay(existing?.reminderWorkingDay ?? policy[1], slaDays)
     const daysRemaining = slaDays - reminderDay
     const startDate = cairoDate(new Date(slaStart.at))
-    const due = dateKey(addWorkingDays(startDate, reminderDay))
+    const excluded = portal === "finance" ? financeSlaExcludedDays(request.statusHistory) : undefined
+    const due = dateKey(addWorkingDays(startDate, reminderDay, excluded))
+    const deadlineDate = addWorkingDays(startDate, slaDays, excluded)
+    const deadline = dateKey(deadlineDate)
+    if (existing && existing.deadlineDate !== deadline && portal === "finance") store.updateDeadline(existing.id, deadline)
     if (due > todayKey || (due < todayKey && existing?.emailSentAt)) continue
 
-    const deadlineDate = addWorkingDays(startDate, slaDays)
     const recordId = existing?.id ?? `${portal === "finance" ? "FIN" : "HR"}-SLA-DAY${reminderDay}-${request.id}-${dateKey(startDate)}`
     const sentAt = now.toISOString()
     const wasAdded = store.add({
       id: recordId, requestId: request.id, requestTitle: request.title, module: request.module,
       requesterName: request.requesterName, slaStartedAt: slaStart.at, slaBasis: slaStart.basis,
-      deadlineDate: dateKey(deadlineDate), sentAt, slaWorkingDays: slaDays, reminderWorkingDay: reminderDay,
+      deadlineDate: deadline, sentAt, slaWorkingDays: slaDays, reminderWorkingDay: reminderDay,
     })
 
     const context = { portal, reminderId: recordId, request, slaStart, reminderDay, slaDays, deadlineDate }

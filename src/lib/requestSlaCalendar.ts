@@ -24,12 +24,12 @@ export function isWorkingDay(value: LocalDate): boolean {
   return weekday !== 5 && weekday !== 6
 }
 
-export function addWorkingDays(value: LocalDate, count: number): LocalDate {
+export function addWorkingDays(value: LocalDate, count: number, isExcluded?: (day: LocalDate) => boolean): LocalDate {
   let current = value
   let added = 0
   while (added < count) {
     current = addCalendarDay(current)
-    if (isWorkingDay(current)) added += 1
+    if (isWorkingDay(current) && !isExcluded?.(current)) added += 1
   }
   return current
 }

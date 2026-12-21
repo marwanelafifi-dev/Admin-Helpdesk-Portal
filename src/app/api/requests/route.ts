@@ -22,6 +22,7 @@ import { isDeepStrictEqual } from "node:util"
 import { attachmentStore } from "@/lib/attachmentStore"
 import { getFileSize } from "@/lib/fileStorage"
 import { canModifyRequestDetails, isDocumentDraft, missingSubmissionDocuments, requiresSubmissionDocuments, validInitialRequestStatus } from "@/lib/requestWritePolicy"
+import { REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { canCreateHrTravelLetter } from "@/lib/hrTravelLetterPolicy"
 import { autoCreateHrLetterFromTravel } from "@/lib/hrLetterAutoCreate"
 import { loadSettingsServer } from "@/lib/settingsServer"
@@ -30,7 +31,7 @@ export const runtime = "nodejs"
 
 // Keep imports in sync with every function's registered request modules.
 const REQUEST_MODULES = new Set(Object.keys(MODULE_REGISTRY))
-const REQUEST_STATUSES = new Set(["draft", "new", "in_progress", "on_hold", "in_customs", "in_transit", "awaiting_approval", "delivered", "completed", "cancelled"])
+const REQUEST_STATUSES = new Set(["draft", "new", "in_progress", "on_hold", "in_customs", "in_transit", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS, "delivered", "completed", "cancelled"])
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
@@ -405,6 +406,10 @@ export async function POST(req: NextRequest) {
   const isNew = body.operation === "create" || !existing
   const isFinanceRequest = functionForModule(incoming.module) === "finance"
   const isPeopleRequest = functionForModule(incoming.module) === "hr"
+  if (incoming.status === REQUIRED_DOCUMENTS_STATUS && existing?.status !== incoming.status &&
+    (!isFinanceRequest || !existing || existing.status === "draft")) {
+    return NextResponse.json({ error: "Required Documents is available for submitted Finance requests." }, { status: 400 })
+  }
 
   // Finance work is intentionally claimed by the person who starts or
   // completes it. Do not let a legacy Finance default assignee pre-assign a
@@ -488,7 +493,10 @@ export async function POST(req: NextRequest) {
   let statusHistory = currentHistory
   if (!existing || existing.status !== incoming.status) {
     const comment = submitsDocumentDraft || (!existing && incoming.status !== "draft") ? "Submitted" : note
-    statusHistory = [...currentHistory, { status: incoming.status, changedBy: actor, changedAt: at, comment }]
+    statusHistory = [...currentHistory, {
+      status: incoming.status, changedBy: actor, changedAt: at, comment,
+      ...(incoming.status === REQUIRED_DOCUMENTS_STATUS && existing ? { previousStatus: existing.status } : {}),
+    }]
   }
   const lastAssignment = (existing?.assignedToId ?? null) !== assignee.assignedToId
     ? { actorId: session.user.id || "", actorName: actor, at, assigneeId: assignee.assignedToId, autoAssignedAtRevision: autoAssignment && !statusOnly ? incoming.updatedAt : undefined }

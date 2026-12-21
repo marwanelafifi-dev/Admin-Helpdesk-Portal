@@ -485,7 +485,7 @@ export async function sendWelcomeEmail(params: {
 export async function sendRequestUpdateEmail(params: {
   to: string[]
   cc?: string[]
-  updateType: "status" | "comment" | "request_updated" | "assignment"
+  updateType: "status" | "comment" | "request_updated" | "assignment" | "required_documents"
   decisionSummary?: string
   onOutcomeAttempt?: () => void
   requestId: string
@@ -508,17 +508,19 @@ export async function sendRequestUpdateEmail(params: {
   const emailFn = functionForModule(params.module)
   const functionIdentity = functionEmailIdentity(emailFn)
   const transporter = createTransporter(emailFn)
-  const actionUrl = `${getBaseUrl()}${requestDetailPathForModule(params.module, params.requestId)}`
+  const isRequiredDocuments = params.updateType === "required_documents"
+  const actionUrl = `${getBaseUrl()}${requestDetailPathForModule(params.module, params.requestId)}${isRequiredDocuments ? "?tab=comments" : ""}`
   const actor = params.actorName || "A team member"
   const moduleLabel = requestModuleLabel(params.module)
   const threadHeaders = getRequestThreadHeaders(params.requestId)
   const replyTo = getReplyToAddress(params.requestId, emailFn)
 
-  const subject = getRequestEmailSubject(params.requestTitle, params.requestId)
+  const subject = (isRequiredDocuments ? "[Action required] " : "") + getRequestEmailSubject(params.requestTitle, params.requestId)
 
   const isNewRequest = params.updateType === "request_updated"
 
   const headline =
+    isRequiredDocuments ? "Action required: Required Documents" :
     params.updateType === "status"
       ? "Request status updated"
       : params.updateType === "comment"
@@ -526,7 +528,9 @@ export async function sendRequestUpdateEmail(params: {
       : params.updateType === "assignment" ? "Request assigned" : "New request added"
 
   const bodyLine =
-    isNewRequest
+    isRequiredDocuments
+      ? "Finance needs additional documents to continue processing your request."
+      : isNewRequest
       ? `<strong>${escapeHtml(actor)}</strong> submitted a new request to the ${escapeHtml(functionIdentity.label)}.`
       : `<strong>${escapeHtml(actor)}</strong> updated a request managed by the ${escapeHtml(functionIdentity.label)}.`
 
@@ -578,7 +582,7 @@ export async function sendRequestUpdateEmail(params: {
         ${params.decisionSummary ? `<div><span class="label">Decision</span>${escapeHtml(params.decisionSummary)}</div>` : ""}
       </div>
       ${commentAttachmentNote}
-      <a href="${actionUrl}" class="btn">Open request</a>
+      <a href="${actionUrl}" class="btn">${isRequiredDocuments ? "Open request comments" : "Open request"}</a>
     </div>
     <div class="footer">This is an automated notification from Si-Ware Systems ${escapeHtml(functionIdentity.label)} &nbsp;·&nbsp; ${escapeHtml(functionIdentity.email)}</div>
   </div>
@@ -629,7 +633,7 @@ export function sendFinanceSlaReminderEmail(params: RequestSlaReminderEmail) {
   return sendRequestSlaReminderEmail("finance", params)
 }
 
-export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", params: RequestSlaReminderEmail, recipients = [FUNCTION_EMAILS[portal]]) {
+export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", params: RequestSlaReminderEmail, recipients = [FUNCTION_EMAILS[portal]], guard?: () => void) {
   if (functionForModule(params.module) !== portal) throw new Error("SLA sender must own the request module")
   const team = portal === "finance" ? "Finance Team" : "People Team"
   const label = portal === "finance" ? "Finance" : "People Team"
@@ -681,7 +685,10 @@ export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", para
     attachments: logoBuffer ? [{
       filename: "siware-logo.png", content: logoBuffer, cid: "siware-logo", contentType: "image/png",
     }] : [],
-  }, 3, requireSlaWorkingDay)
+  }, 3, () => {
+    requireSlaWorkingDay()
+    guard?.()
+  })
 }
 
 /** Operational reminder for Administration-owned work. This is internal only:

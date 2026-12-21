@@ -18,7 +18,8 @@ type RequestUpdateType = "status" | "comment" | "request_updated"
 export function notificationActionUrl(notification: StoredNotification, functionId: FunctionId) {
   if (notification.type === "announcement" || !notification.requestId) return notification.actionUrl
   const id = encodeURIComponent(notification.requestId)
-  return functionId === "admin" ? `/requests/${id}` : `/departments/${functionId}/requests/${id}`
+  const href = functionId === "admin" ? `/requests/${id}` : `/departments/${functionId}/requests/${id}`
+  return notification.type === "required_documents" ? href + "?tab=comments" : href
 }
 
 const STORAGE_KEY = "arp_notifications"

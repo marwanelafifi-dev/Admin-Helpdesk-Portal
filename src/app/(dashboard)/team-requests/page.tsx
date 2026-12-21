@@ -21,7 +21,8 @@ import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { buildLabelDrivenMaps } from "@/lib/statusPalette"
-import { modulesVisibleToFunction, requestDetailPathForModule } from "@/lib/functionRegistry"
+import { financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { modulesVisibleToFunction, requestDetailPathForModule, functionForModule } from "@/lib/functionRegistry"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -31,6 +32,7 @@ const STATUS_LABELS: Record<string, string> = {
   on_hold: "In Progress",
   in_customs: "In Customs",
   awaiting_approval: "Awaiting Approval",
+  [REQUIRED_DOCUMENTS_STATUS]: REQUIRED_DOCUMENTS_LABEL,
   delivered: "Delivered",
   completed: "Completed",
   cancelled: "Cancelled",
@@ -42,6 +44,7 @@ const STATUS_PILL_ACTIVE: Record<string, string> = {
   on_hold:           "bg-blue-600 border-blue-600 text-white",
   in_customs:        "bg-amber-600 border-amber-600 text-white",
   awaiting_approval: "bg-amber-600 border-amber-600 text-white",
+  [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-600 border-orange-600 text-white",
   delivered:         "bg-green-600 border-green-600 text-white",
   completed:         "bg-emerald-600 border-emerald-600 text-white",
   cancelled:         "bg-red-600 border-red-600 text-white",
@@ -388,7 +391,7 @@ export default function TeamRequestsPage({ moduleScope, detailSource = "team-req
               >
                 All Statuses
               </button>
-              {STATUSES.map((s) => (
+              {(detailSource === "finance-team-requests" ? [...STATUSES, REQUIRED_DOCUMENTS_STATUS] : STATUSES).map((s) => (
                 <button
                   key={s}
                   onClick={() => setStatusFilter(statusFilter === s ? "all" : s)}
@@ -459,7 +462,7 @@ export default function TeamRequestsPage({ moduleScope, detailSource = "team-req
                       return Math.max(0, total - viewed)
                     })()
                     const hasUnread = unreadCount > 0
-                    const moduleStatuses = MODULE_STATUSES[request.module] ?? STATUSES
+                    const moduleStatuses = functionForModule(request.module) === "finance" ? financeRequestStatuses(request) : MODULE_STATUSES[request.module] ?? STATUSES
                     const moduleStatusLabels = { ...STATUS_LABELS, ...(MODULE_STATUS_LABELS[request.module] ?? {}) }
                     const { statusColors, statusDot } = buildLabelDrivenMaps(moduleStatuses, moduleStatusLabels)
 

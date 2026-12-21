@@ -70,7 +70,15 @@ function createReminderStore(portal: SlaPortal) {
     return true
   }
 
-  return { read, add, recordEmailDelivery, markAudited }
+  function updateDeadline(reminderId: string, deadline: string): void {
+    const all = read()
+    const reminder = all.find((item) => item.id === reminderId)
+    if (!reminder || reminder.deadlineDate === deadline) return
+    reminder.deadlineDate = deadline
+    fs.writeFileSync(file, JSON.stringify(all, null, 2), "utf-8")
+  }
+
+  return { read, add, recordEmailDelivery, markAudited, updateDeadline }
 }
 
 export const slaReminderStores = { finance: createReminderStore("finance"), hr: createReminderStore("hr") }

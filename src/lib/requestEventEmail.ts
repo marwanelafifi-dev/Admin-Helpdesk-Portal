@@ -11,6 +11,8 @@ import { readUsers } from "./userStore"
 import { visibleRequests } from "./requestAccess"
 import { findRoleByName } from "./rolesStore"
 import { getPermissionsForRole } from "./userRoles"
+import { singleMailbox } from "./emailAudience"
+import { REQUIRED_DOCUMENTS_INSTRUCTIONS, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 
 type Actor = { id?: string | null; name?: string | null; email?: string | null }
 
@@ -58,7 +60,32 @@ export async function notifySavedRequest(previous: EngineRequest | undefined, sa
   const common = { requestId: saved.id, requestTitle: saved.title, module: saved.module, actorName }
   const deliveries: Promise<unknown>[] = []
   let statusNotificationFailed = false
-  if (previous.status !== saved.status) {
+  if (previous.status !== saved.status && saved.status === REQUIRED_DOCUMENTS_STATUS && functionForModule(saved.module) === "finance") {
+    const requesterEmail = singleMailbox(saved.requesterEmail)
+    const requester = readUsers().find(user => user.active && (
+      requesterEmail ? singleMailbox(user.email) === requesterEmail : user.id === saved.requesterId
+    ))
+    const notifiedInApp = await deliver(saved.id, async () => {
+      if (requester) serverNotificationStore.addMany([{
+        id: `documents-${saved.id}-${saved.statusHistory?.length ?? 0}-${saved.updatedAt}`,
+        userId: requester.id,
+        type: "required_documents",
+        title: `Action required: documents needed for ${saved.title}`,
+        description: REQUIRED_DOCUMENTS_INSTRUCTIONS,
+        requestId: saved.id,
+        actionUrl: requestDetailPathForModule(saved.module, saved.id) + "?tab=comments",
+        functionIds: ["finance"],
+        createdAt: saved.updatedAt,
+        read: false,
+      }])
+    })
+    statusNotificationFailed = !notifiedInApp || (!requester && !requesterEmail)
+    if (requesterEmail) {
+      deliveries.push(deliver(saved.id, () => sendRequestUpdateEmail({
+        ...common, to: [requesterEmail], updateType: "required_documents", preview: REQUIRED_DOCUMENTS_INSTRUCTIONS,
+      })).then(sent => { if (!sent) statusNotificationFailed = true }))
+    }
+  } else if (previous.status !== saved.status) {
     try {
       const owner = functionForModule(saved.module)
       const recipients = requestNotificationRecipients(saved, "status")

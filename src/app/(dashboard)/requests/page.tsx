@@ -21,7 +21,8 @@ import { useCommentSearch } from "@/hooks/useCommentSearch"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { LABEL_COLORS, LABEL_DOTS, buildLabelDrivenMaps } from "@/lib/statusPalette"
-import { modulesVisibleToFunction, requestDetailPathForModule, type FunctionId } from "@/lib/functionRegistry"
+import { financeRequestStatuses, REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { modulesVisibleToFunction, requestDetailPathForModule, type FunctionId, functionForModule } from "@/lib/functionRegistry"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -31,6 +32,7 @@ const STATUS_LABELS: Record<string, string> = {
   on_hold: "In Progress", // legacy alias
   in_customs: "In Customs",
   awaiting_approval: "Awaiting Approval",
+  [REQUIRED_DOCUMENTS_STATUS]: REQUIRED_DOCUMENTS_LABEL,
   delivered: "Delivered",
   completed: "Completed",
   cancelled: "Cancelled",
@@ -66,6 +68,7 @@ const STATUS_PILL_ACTIVE: Record<string, string> = {
   in_progress:       "bg-blue-600 border-blue-600 text-white",
   in_customs:        "bg-amber-600 border-amber-600 text-white",
   awaiting_approval: "bg-amber-600 border-amber-600 text-white",
+  [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-600 border-orange-600 text-white",
   delivered:         "bg-green-600 border-green-600 text-white",
   completed:         "bg-emerald-600 border-emerald-600 text-white",
   cancelled:         "bg-red-600 border-red-600 text-white",
@@ -486,7 +489,7 @@ export default function RequestsPage({ functionId = "admin" }: { functionId?: Fu
                   statusFilter === "all" ? "bg-gray-900 border-gray-900 text-white" : "bg-white border-gray-200 text-gray-500 hover:border-gray-400 hover:text-gray-700"
                 )}
               >All</button>
-              {STATUSES.map((s) => (
+              {(functionId === "finance" ? [...STATUSES, REQUIRED_DOCUMENTS_STATUS] : STATUSES).map((s) => (
                 <button
                   key={s}
                   onClick={() => setStatusFilter(s)}
@@ -630,7 +633,7 @@ export default function RequestsPage({ functionId = "admin" }: { functionId?: Fu
                   </td>
                   <td className="py-3 px-3">
                     {(() => {
-                      const statuses = MODULE_STATUSES[req.module] ?? STATUSES
+                      const statuses = functionForModule(req.module) === "finance" ? financeRequestStatuses(req) : MODULE_STATUSES[req.module] ?? STATUSES
                       const moduleLabels = { ...STATUS_LABELS, ...(MODULE_STATUS_LABELS[req.module] ?? {}) }
                       const { statusColors, statusDot } = buildLabelDrivenMaps(statuses, moduleLabels)
                       return (

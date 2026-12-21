@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
-import { notifySavedComment } from "@/lib/requestEventEmail"
+import { notifySavedComment, notifySavedRequest } from "@/lib/requestEventEmail"
+import { resumeFinanceOnRequesterAttachment } from "@/lib/financeRequiredDocuments"
 import { publicBaseUrl } from "@/lib/publicBaseUrl"
 import { requestStore } from "@/lib/requestStore"
 import { commentsStore } from '@/lib/commentsStore'
 import { canAccessRequest } from '@/lib/requestAccess'
 import { isDocumentDraft } from '@/lib/requestWritePolicy'
 import { findUserByEmail, findUserById } from '@/lib/userStore'
+import { REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 
 function withAuthorPicture<T extends { authorId: string; author?: { id: string; name: string; email: string; picture?: string } }>(comment: T): T {
   if (comment.author?.picture) return comment
@@ -147,14 +149,29 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Submit the request before adding comments." }, { status: 409 })
     }
     const prior = commentsStore.getComments(requestId).find(item => item.id === commentId)
-    if (prior) {
-      if (prior.authorId !== session.user.id) return NextResponse.json({ error: "Comment ID already used" }, { status: 409 })
-      return NextResponse.json({ data: withAuthorPicture(prior) })
+    if (prior && prior.authorId !== session.user.id) {
+      return NextResponse.json({ error: "Comment ID already used" }, { status: 409 })
     }
-    const saved = commentsStore.addComment(requestId, comment)
-    await notifySavedComment(request, saved, publicBaseUrl(req).origin)
+    const saved = prior ?? commentsStore.addComment(requestId, comment)
+    const origin = publicBaseUrl(req).origin
+    let resumedRequest: ReturnType<typeof resumeFinanceOnRequesterAttachment> = null
+    let warning: string | undefined
+    if (request.status === REQUIRED_DOCUMENTS_STATUS) {
+      try {
+        resumedRequest = resumeFinanceOnRequesterAttachment(requestId, saved)
+      } catch (error) {
+        console.error("[finance-documents] Comment saved but the request could not resume", requestId, error)
+        warning = "Your comment was saved. Finance could not automatically resume this request."
+      }
+    }
+    if (!prior) await notifySavedComment(resumedRequest ?? request, saved, origin)
+    if (resumedRequest) {
+      await notifySavedRequest(request, resumedRequest, session.user, origin).catch(error => {
+        console.error("[finance-documents] Request resumed but status notification failed", requestId, error)
+      })
+    }
 
-    return NextResponse.json({ data: withAuthorPicture(comment) }, { status: 201 })
+    return NextResponse.json({ data: withAuthorPicture(saved), resumedRequest: resumedRequest ?? undefined, warning }, { status: prior ? 200 : 201 })
   } catch (error) {
     console.error('POST /api/requests/comments error:', error)
     return NextResponse.json(

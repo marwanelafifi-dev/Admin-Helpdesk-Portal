@@ -18,7 +18,10 @@ import { useCountUp } from "@/hooks/useCountUp"
 import { cn } from "@/lib/utils"
 import { useTheme } from "next-themes"
 import { CompanyFilter, matchesCompanyFilter, type CompanyFilterValue } from "@/components/ui/CompanyFilter"
-import { modulesVisibleToFunction } from "@/lib/functionRegistry"
+import { functionForModule, modulesVisibleToFunction } from "@/lib/functionRegistry"
+import { financeSlaExcludedDays, financeSlaStart } from "@/modules/finance/financeSla"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
+import { addWorkingDays, cairoDate, dateKey } from "@/lib/requestSlaCalendar"
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -28,6 +31,7 @@ const STATUS_COLORS: Record<string, string> = {
   on_hold:           "bg-blue-50 text-blue-700", // legacy alias
   in_customs:        "bg-amber-50 text-amber-700",
   awaiting_approval: "bg-amber-50 text-amber-700",
+  [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-50 text-orange-700",
   delivered:         "bg-emerald-50 text-emerald-700",
   completed:         "bg-emerald-50 text-emerald-700",
   cancelled:         "bg-red-50 text-red-600",
@@ -39,6 +43,7 @@ const STATUS_DOT: Record<string, string> = {
   on_hold:           "bg-blue-500",
   in_customs:        "bg-amber-500",
   awaiting_approval: "bg-amber-500",
+  [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-500",
   delivered:         "bg-emerald-500",
   completed:         "bg-emerald-500",
   cancelled:         "bg-red-500",
@@ -50,6 +55,7 @@ const STATUS_LABELS: Record<string, string> = {
   on_hold:           "In Progress", // legacy
   in_customs:        "In Customs",
   awaiting_approval: "Awaiting Approval",
+  [REQUIRED_DOCUMENTS_STATUS]: REQUIRED_DOCUMENTS_LABEL,
   delivered:         "Completed",
   completed:         "Completed",
   cancelled:         "Cancelled",
@@ -72,7 +78,7 @@ const MODULE_COLORS: Record<string, string> = {
 
 const MODULES = ["shipping", "maintenance", "purchase", "event", "travel", "hr", "general"] as const
 
-const ACTIVE_STATUSES = new Set(["new", "in_progress", "on_hold", "in_customs", "awaiting_approval"])
+const ACTIVE_STATUSES = new Set(["new", "in_progress", "on_hold", "in_customs", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS])
 const COMPLETED_STATUSES = new Set(["completed", "delivered"])
 
 type TimeRange = "7d" | "15d" | "30d" | "90d" | "1y" | "all" | "custom"
@@ -150,7 +156,12 @@ function completionDate(request: EngineRequest): Date | null {
   return COMPLETED_STATUSES.has(request.status) ? new Date(request.updatedAt) : null
 }
 
-function requestSlaDays(request: EngineRequest): number {
+type FinanceSlaTargets = { reimbursement: number; invoice: number }
+
+function requestSlaDays(request: EngineRequest, financeTargets?: FinanceSlaTargets): number {
+  if (financeTargets && functionForModule(request.module) === "finance") {
+    return request.module === "finance_invoice_payment" ? financeTargets.invoice : financeTargets.reimbursement
+  }
   if (request.module === "maintenance") {
     const priority = String((request.payload as Record<string, unknown>)?.priority ?? "").toLowerCase()
     if (priority === "critical") return 1
@@ -161,10 +172,19 @@ function requestSlaDays(request: EngineRequest): number {
   return MODULE_SLA_DAYS[request.module] ?? 7
 }
 
-function isWithinSla(request: EngineRequest): boolean {
+function isPastSla(request: EngineRequest, at: Date, financeTargets?: FinanceSlaTargets, legacyDays = requestSlaDays(request)) {
+  if (financeTargets && functionForModule(request.module) === "finance") {
+    const start = financeSlaStart(request)
+    if (!start || !Number.isFinite(Date.parse(start.at))) return null
+    const deadline = addWorkingDays(cairoDate(new Date(start.at)), requestSlaDays(request, financeTargets), financeSlaExcludedDays(request.statusHistory))
+    return dateKey(cairoDate(at)) > dateKey(deadline)
+  }
+  return daysBetween(new Date(request.createdAt), at) > legacyDays
+}
+
+function isWithinSla(request: EngineRequest, financeTargets?: FinanceSlaTargets): boolean {
   const closedAt = completionDate(request)
-  if (!closedAt) return false
-  return daysBetween(new Date(request.createdAt), closedAt) <= requestSlaDays(request)
+  return Boolean(closedAt && isPastSla(request, closedAt, financeTargets) === false)
 }
 
 function moduleCountDriver(
@@ -275,9 +295,10 @@ interface DashboardPageProps {
   detailBasePath?: string
   /** Per-module override for the "Module Workload" row link (e.g. { hr_general: "/departments/hr/general" }). Falls back to "/<module>". */
   moduleLinks?: Record<string, string>
+  financeSlaTargets?: FinanceSlaTargets
 }
 
-export default function DashboardPage({ moduleScope, title, detailBasePath = "/requests", moduleLinks }: DashboardPageProps = {}) {
+export default function DashboardPage({ moduleScope, title, detailBasePath = "/requests", moduleLinks, financeSlaTargets }: DashboardPageProps = {}) {
   const { resolvedTheme } = useTheme()
   const isDark = resolvedTheme === "dark"
   const chartAxisColor = isDark ? "#94a3b8" : "#64748b"
@@ -314,7 +335,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
       .then((data) => { if (active) setFinanceSlaReminderCount(Number(data?.count) || 0) })
       .catch(() => { if (active) setFinanceSlaReminderCount(0) })
     return () => { active = false }
-  }, [financeDashboard])
+  }, [financeDashboard, requests])
   useEffect(() => {
     if (!administrationDashboard) return
     let active = true
@@ -417,7 +438,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
     const now = Date.now()
     const overdue = administrationDashboard
       ? adminSlaReminderIds.length
-      : currentRequests.filter((r) => ACTIVE_STATUSES.has(r.status) && (now - new Date(r.createdAt).getTime()) > 7 * 24 * 60 * 60 * 1000).length
+      : currentRequests.filter((r) => ACTIVE_STATUSES.has(r.status) && isPastSla(r, new Date(now), financeSlaTargets, 7) === true).length
 
     const completionRate = pct(completed, total)
     const cancellationRate = pct(cancelled, total)
@@ -431,7 +452,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
     })
 
     return { total, active, completed, cancelled, overdue, completionRate, cancellationRate, avgDays, statusBreakdown }
-  }, [currentRequests, companyRequests, administrationDashboard, adminSlaReminderIds])
+  }, [currentRequests, companyRequests, administrationDashboard, adminSlaReminderIds, financeSlaTargets])
 
   const priorStats = useMemo(() => {
     const active = priorRequests.filter((r) => ACTIVE_STATUSES.has(r.status)).length
@@ -439,7 +460,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
     const total = priorRequests.length
     const now = Date.now()
     const overdue = priorRequests.filter((r) =>
-      ACTIVE_STATUSES.has(r.status) && (now - new Date(r.createdAt).getTime()) > 7 * 24 * 60 * 60 * 1000
+      ACTIVE_STATUSES.has(r.status) && isPastSla(r, new Date(now), financeSlaTargets, 7) === true
     ).length
     const avgDays = avgDaysToCompletion(priorRequests)
     return { total, active, completed, overdue, avgDays }
@@ -454,12 +475,12 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
       const completed = reqs.filter((r) => COMPLETED_STATUSES.has(r.status)).length
       const overdue = administrationDashboard
         ? reqs.filter((r) => adminSlaReminderIds.includes(r.id)).length
-        : reqs.filter((r) => ACTIVE_STATUSES.has(r.status) && (now - new Date(r.createdAt).getTime()) > 7 * 24 * 60 * 60 * 1000).length
+        : reqs.filter((r) => ACTIVE_STATUSES.has(r.status) && isPastSla(r, new Date(now), financeSlaTargets, 7) === true).length
       const avgDays = avgDaysToCompletion(reqs)
-      const closed = reqs.filter((request) => COMPLETED_STATUSES.has(request.status))
-      const slaCompliance = pct(closed.filter(isWithinSla).length, closed.length)
+      const closed = reqs.filter((request) => COMPLETED_STATUSES.has(request.status) && (!financeSlaTargets || financeSlaStart(request)))
+      const slaCompliance = pct(closed.filter(request => isWithinSla(request, financeSlaTargets)).length, closed.length)
       const slaExceptions = reqs.filter((request) =>
-        ACTIVE_STATUSES.has(request.status) && daysBetween(new Date(request.createdAt), new Date()) > requestSlaDays(request)
+        ACTIVE_STATUSES.has(request.status) && isPastSla(request, new Date(), financeSlaTargets) === true
       ).length
       return {
         module: mod,
@@ -473,7 +494,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
         slaExceptions,
       }
     })
-  }, [currentRequests, scopeModules, administrationDashboard, adminSlaReminderIds])
+  }, [currentRequests, scopeModules, administrationDashboard, adminSlaReminderIds, financeSlaTargets])
 
   const resolutionDriver = useMemo(() => {
     const candidates = scopeModules.map((module) => {
@@ -504,11 +525,11 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
     return moduleCountDriver(
       currentRequests,
       priorRequests,
-      (request) => ACTIVE_STATUSES.has(request.status) && (now - new Date(request.createdAt).getTime()) > 7 * 24 * 60 * 60 * 1000,
+      (request) => ACTIVE_STATUSES.has(request.status) && isPastSla(request, new Date(now), financeSlaTargets, 7) === true,
       "overdue",
       scopeModules,
     )
-  }, [currentRequests, priorRequests, scopeModules, administrationDashboard, adminSlaReminderIds])
+  }, [currentRequests, priorRequests, scopeModules, administrationDashboard, adminSlaReminderIds, financeSlaTargets])
 
   const teamWorkload = useMemo(() => {
     const members = new Map<string, {
@@ -538,7 +559,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
       member.assigned += 1
       if (ACTIVE_STATUSES.has(request.status)) {
         member.active += 1
-        if (administrationDashboard ? adminSlaReminderIds.includes(request.id) : (now - new Date(request.createdAt).getTime()) > 7 * 24 * 60 * 60 * 1000) member.overdue += 1
+        if (administrationDashboard ? adminSlaReminderIds.includes(request.id) : isPastSla(request, new Date(now), financeSlaTargets, 7) === true) member.overdue += 1
       }
       if (COMPLETED_STATUSES.has(request.status)) {
         member.completed += 1
@@ -569,7 +590,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
           .join(", "),
       }))
       .sort((a, b) => b.balancedScore - a.balancedScore || b.completed - a.completed)
-  }, [currentRequests, administrationDashboard, adminSlaReminderIds])
+  }, [currentRequests, administrationDashboard, adminSlaReminderIds, financeSlaTargets])
 
   const teamSummary = useMemo(() => {
     const activeRequests = currentRequests.filter((request) => ACTIVE_STATUSES.has(request.status))
@@ -583,12 +604,12 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
   }, [currentRequests, teamWorkload])
 
   const serviceMetrics = useMemo(() => {
-    const closed = currentRequests.filter((request) => COMPLETED_STATUSES.has(request.status))
-    const completedWithinSla = closed.filter(isWithinSla).length
+    const closed = currentRequests.filter((request) => COMPLETED_STATUSES.has(request.status) && (!financeSlaTargets || financeSlaStart(request)))
+    const completedWithinSla = closed.filter(request => isWithinSla(request, financeSlaTargets)).length
     const active = companyRequests.filter((request) => ACTIVE_STATUSES.has(request.status))
     const slaOverdue = administrationDashboard
       ? active.filter((request) => adminSlaReminderIds.includes(request.id))
-      : active.filter((request) => daysBetween(new Date(request.createdAt), new Date()) > requestSlaDays(request))
+      : active.filter((request) => isPastSla(request, new Date(), financeSlaTargets) === true)
     const missingAssignee = active.filter((request) => !request.assignedToEmail).length
     const missingCompany = companyRequests.filter((request) => !request.companyId && !request.requesterEmail).length
     const missingHistory = companyRequests.filter((request) => !request.statusHistory?.length).length
@@ -602,7 +623,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
       missingAssignee,
       dataIssues: missingCompany + missingHistory,
     }
-  }, [currentRequests, companyRequests, administrationDashboard, adminSlaReminderIds])
+  }, [currentRequests, companyRequests, administrationDashboard, adminSlaReminderIds, financeSlaTargets])
 
   // Top 5 oldest open requests (across full request set, not date-filtered —
   // the oldest backlog matters regardless of when it was filed)
@@ -648,7 +669,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
 
   // Chart data
   const statusChartData = useMemo(() => {
-    const order = ["new", "in_progress", "on_hold", "in_customs", "awaiting_approval", "completed", "cancelled"]
+    const order = ["new", "in_progress", "on_hold", "in_customs", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS, "completed", "cancelled"]
     return order
       .filter((s) => (stats.statusBreakdown[s] || 0) > 0)
       .map((s) => ({ status: STATUS_LABELS[s], count: stats.statusBreakdown[s] || 0 }))
@@ -756,7 +777,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
         />
         <KPICard
           index={1}
-          title={administrationDashboard ? "SLA Attention" : "Overdue (7d+)"}
+          title={administrationDashboard ? "SLA Attention" : financeDashboard ? "SLA Overdue" : "Overdue (7d+)"}
           numericValue={stats.overdue}
           subtitle={administrationDashboard ? "Internal reminders requiring action" : "Active for over 7 days"}
           insight={overdueDriver}
@@ -1055,7 +1076,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
                         <span className={cn("inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border", STATUS_COLORS[r.status] ?? "bg-gray-50 text-gray-700", "border-gray-200")}>
                           {STATUS_LABELS[r.status] ?? r.status}
                         </span>
-                        <span className={cn("text-xs font-medium tabular-nums", administrationDashboard ? (adminSlaReminderIds.includes(r.id) ? "text-rose-700" : "text-gray-500") : (r.ageDays > 7 ? "text-red-600" : "text-gray-500"))}>
+                        <span className={cn("text-xs font-medium tabular-nums", administrationDashboard ? (adminSlaReminderIds.includes(r.id) ? "text-rose-700" : "text-gray-500") : (isPastSla(r, new Date(), financeSlaTargets, 7) === true ? "text-red-600" : "text-gray-500"))}>
                           {r.ageDays}d old
                         </span>
                       </div>
@@ -1180,14 +1201,14 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
                   ) : (slaDetail === "compliance" ? serviceMetrics.closedRequests : serviceMetrics.slaExceptionRequests).map((request) => {
                     const closedAt = completionDate(request)
                     const actualDays = daysBetween(new Date(request.createdAt), closedAt ?? new Date())
-                    const compliant = closedAt ? isWithinSla(request) : false
+                    const compliant = closedAt ? isWithinSla(request, financeSlaTargets) : false
                     return (
                       <tr key={request.id} className="border-t border-gray-100 hover:bg-gray-50/70">
                         <td className="px-5 py-3"><Link href={`${detailBasePath}/${request.id}?source=dashboard`} className="font-semibold text-blue-700 hover:underline">{request.id}</Link><p className="mt-0.5 max-w-72 truncate text-xs text-gray-500">{request.title}</p></td>
                         <td className="px-3 py-3 capitalize text-gray-700">{request.module}</td>
                         <td className="px-3 py-3 text-gray-700">{request.companyName ?? (matchesCompanyFilter(request, "buchi") ? "BUCHI" : "Si-Ware Systems")}</td>
                         <td className="px-3 py-3 text-gray-700">{request.assignedToName || "Unassigned"}</td>
-                        <td className="px-3 py-3 text-right tabular-nums">{administrationDashboard && slaDetail === "exceptions" ? "Administration SLA" : `${requestSlaDays(request)}d`}</td>
+                        <td className="px-3 py-3 text-right tabular-nums">{administrationDashboard && slaDetail === "exceptions" ? "Administration SLA" : `${requestSlaDays(request, financeSlaTargets)}d`}</td>
                         <td className="px-3 py-3 text-right tabular-nums">{actualDays.toFixed(1)}d</td>
                         <td className="px-5 py-3 text-right"><span className={cn("inline-flex rounded-md px-2 py-1 text-xs font-semibold", closedAt ? (compliant ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700") : "bg-red-50 text-red-700")}>{closedAt ? (compliant ? "Within SLA" : "Completed late") : administrationDashboard && slaDetail === "exceptions" ? "Reminder raised" : "Active exception"}</span></td>
                       </tr>
@@ -1204,7 +1225,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" role="dialog" aria-modal="true" aria-labelledby="sla-policy-title">
           <div className="max-h-[85vh] w-full max-w-3xl overflow-auto rounded-xl border bg-white shadow-2xl">
             <div className="sticky top-0 flex items-start justify-between gap-4 border-b bg-white px-6 py-4">
-              <div><h2 id="sla-policy-title" className="text-lg font-semibold text-gray-900">{administrationDashboard ? "Administration SLA Reminder Policy" : "Service-Level Agreement Policy"}</h2><p className="mt-1 text-sm text-gray-500">{administrationDashboard ? "The Administration dashboard uses the centrally configured reminder rule instead of ageing all long-running operational work." : "Operational targets used by Dashboard reporting for Admin and Logistics requests."}</p></div>
+              <div><h2 id="sla-policy-title" className="text-lg font-semibold text-gray-900">{administrationDashboard ? "Administration SLA Reminder Policy" : "Service-Level Agreement Policy"}</h2><p className="mt-1 text-sm text-gray-500">{administrationDashboard ? "The Administration dashboard uses the centrally configured reminder rule instead of ageing all long-running operational work." : financeDashboard ? "Finance uses Cairo working days and pauses the SLA in Required Documents." : "Operational targets used by Dashboard reporting for Admin and Logistics requests."}</p></div>
               <button type="button" onClick={() => setShowSlaPolicy(false)} className="rounded-md p-2 text-gray-500 hover:bg-gray-100" aria-label="Close SLA policy"><X className="h-5 w-5" /></button>
             </div>
             <div className="space-y-5 p-6">
@@ -1231,11 +1252,11 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
               <div className="rounded-lg border border-blue-100 bg-blue-50/60 p-4 text-sm text-blue-950">
                 <p className="font-semibold">Measurement rules</p>
                 <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-5 text-blue-900">
-                  <li>The SLA clock starts at the request creation timestamp.</li>
+                  <li>{financeDashboard ? "The SLA starts at submission or manager approval, as applicable. Days waiting for documents are excluded." : "The SLA clock starts at the request creation timestamp."}</li>
                   <li>The clock stops at the first Completed or Delivered status-history timestamp; Delivered and Completed are treated as the same outcome.</li>
                   <li>Legacy completed records without a completion event use their last update timestamp.</li>
-                  <li>An active request becomes an SLA exception when its elapsed age exceeds its applicable module or Maintenance-priority target.</li>
-                  <li>Company and date filters apply to SLA reporting; Shipping always belongs to Si-Ware Systems.</li>
+                  <li>{financeDashboard ? "An active Finance request becomes an SLA exception when it passes its adjusted working-day deadline." : "An active request becomes an SLA exception when its elapsed age exceeds its applicable module or Maintenance-priority target."}</li>
+                  <li>{financeDashboard ? "Company and date filters apply to SLA reporting." : "Company and date filters apply to SLA reporting. Shipping always belongs to Si-Ware Systems."}</li>
                 </ul>
               </div>
             </div>

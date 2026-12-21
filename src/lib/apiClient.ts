@@ -115,7 +115,7 @@ export const commentsAPI = {
     }
 
     const result = await response.json()
-    return result.data || result
+    return result.data ? { ...result.data, resumedRequest: result.resumedRequest, warning: result.warning } : result
   },
 
   delete: (requestId: string, commentId: string) =>

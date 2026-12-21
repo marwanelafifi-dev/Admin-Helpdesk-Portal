@@ -16,6 +16,7 @@ export type RequestStatus =
   | "in_customs"
   | "in_transit"
   | "awaiting_approval"
+  | "required_documents"
   | "delivered"
   | "completed"
   | "cancelled"
@@ -39,6 +40,8 @@ export interface StatusChange {
   changedBy: string
   changedAt: string
   comment?: string
+  previousStatus?: RequestStatus
+  sourceCommentId?: string
 }
 
 export interface CommentActivity {

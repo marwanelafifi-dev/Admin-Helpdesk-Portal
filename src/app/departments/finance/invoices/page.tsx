@@ -27,6 +27,7 @@ import { CompanyBadge } from "@/components/ui/CompanyBadge"
 import { CcVisibilityToggle } from "@/components/ui/CcVisibilityToggle"
 import { CompanyFilter, matchesCompanyFilter, type CompanyFilterValue } from "@/components/ui/CompanyFilter"
 import { useCcVisibility } from "@/hooks/useCcVisibility"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { LABEL_COLORS, LABEL_DOTS } from "@/lib/statusPalette"
 import { OperationalStatusGrid } from "@/components/ui/OperationalPage"
 
@@ -35,7 +36,7 @@ const MODULE_ID = "finance_invoice_payment"
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const STATUS_LABELS: Record<string, string> = {
-  new: "New", awaiting_approval: "Awaiting Approval", in_progress: "In Progress", completed: "Completed", cancelled: "Cancelled",
+  new: "New", awaiting_approval: "Awaiting Approval", [REQUIRED_DOCUMENTS_STATUS]: REQUIRED_DOCUMENTS_LABEL, in_progress: "In Progress", completed: "Completed", cancelled: "Cancelled",
 }
 
 const STATUS_COLORS: Record<string, string> = Object.fromEntries(
@@ -48,6 +49,7 @@ const STATUS_DOT: Record<string, string> = Object.fromEntries(
 const STATUS_PILL_ACTIVE: Record<string, string> = {
   new: "bg-sky-500 border-sky-500 text-white",
   awaiting_approval: "bg-amber-600 border-amber-600 text-white",
+  [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-600 border-orange-600 text-white",
   in_progress: "bg-blue-600 border-blue-600 text-white",
   completed: "bg-emerald-600 border-emerald-600 text-white",
   cancelled: "bg-red-600 border-red-600 text-white",
@@ -56,8 +58,8 @@ const STATUS_PILL_ACTIVE: Record<string, string> = {
 // "Awaiting Approval" only applies to rows where Finance set an approver
 // (payload.directManagerEmail) — see the per-row `rowStatuses` computation
 // below, same pattern as General Reimbursement's PO/No-PO split.
-const STATUSES = ["new", "awaiting_approval", "in_progress", "completed", "cancelled"] as const
-const STATUSES_NO_APPROVAL = ["new", "in_progress", "completed", "cancelled"] as const
+const STATUSES = ["new", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS, "in_progress", "completed", "cancelled"] as const
+const STATUSES_NO_APPROVAL = ["new", REQUIRED_DOCUMENTS_STATUS, "in_progress", "completed", "cancelled"] as const
 
 type SortKey = "id" | "title" | "amount" | "supplier" | "priority" | "requesterName" | "createdAt" | "status" | "updatedAt"
 

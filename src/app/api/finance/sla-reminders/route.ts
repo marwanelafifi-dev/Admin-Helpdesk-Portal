@@ -3,10 +3,11 @@ import { auth } from "@/auth"
 import { readFinanceSlaReminders } from "@/lib/financeSlaReminderStore"
 import { roleToFunctionId } from "@/lib/functionRegistry"
 import { requestStore } from "@/lib/requestStore"
+import { REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 
 export const runtime = "nodejs"
 
-const TERMINAL = new Set(["completed", "cancelled", "delivered", "rejected"])
+const SLA_INACTIVE = new Set(["completed", "cancelled", "delivered", "rejected", REQUIRED_DOCUMENTS_STATUS])
 
 export async function GET() {
   const session = await auth()
@@ -17,7 +18,7 @@ export async function GET() {
 
   const requests = new Map(requestStore.getAll().map((request) => [request.id, request]))
   const reminders = readFinanceSlaReminders()
-    .filter((reminder) => !TERMINAL.has(String(requests.get(reminder.requestId)?.status ?? "")))
+    .filter((reminder) => !SLA_INACTIVE.has(String(requests.get(reminder.requestId)?.status ?? "")))
     .sort((a, b) => a.deadlineDate.localeCompare(b.deadlineDate))
 
   return NextResponse.json({ data: reminders, count: reminders.length })

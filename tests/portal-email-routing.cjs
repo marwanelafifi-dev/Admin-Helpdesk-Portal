@@ -1088,3 +1088,87 @@ test("Finance holds an outcome when its sender is unavailable and overlapping wo
   assert.equal(requestStore.decisionJobs(record.id)[0].recipients.find(r => r.email === ap).status, "accepted")
   assert.equal(requestStore.get(record.id).status, "cancelled")
 })
+
+test("Finance Required Documents notifies only the requester and resumes the SLA after their attachment or a Finance status change", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T08:00:00Z") })
+  const auth = require(requestAuthPath)
+  const originalSession = auth.session
+  const settings = fs.readFileSync("data/platform-settings.json", "utf8")
+  const users = JSON.parse(fs.readFileSync("data/users.json", "utf8"))
+  const routes = require("jiti")(__filename, { alias: { "@/auth": requestAuthPath, "@": src }, cache: false })
+  const { POST } = routes("@/app/api/requests/route")
+  const { POST: postComment } = routes("@/app/api/requests/comments/route")
+  const { requestStore } = routes("@/lib/requestStore")
+  const { runFinanceSlaReminderCheck } = routes("@/lib/financeSlaReminderScheduler")
+  const { readFinanceSlaReminders } = routes("@/lib/financeSlaReminderStore")
+  const record = requestStore.create({
+    ...request("finance_reimbursement"), requesterId: "documents-requester", status: "new",
+    createdAt: "2026-12-13T10:00:00Z", payload: { poOption: "has_po", ccEmails: [copy] },
+  })
+  const general = requestStore.create(request("general"))
+  t.after(() => {
+    requestStore.remove(record.id)
+    requestStore.remove(general.id)
+    fs.writeFileSync("data/platform-settings.json", settings)
+    write("users", users)
+    auth.session = originalSession
+  })
+  write("users", [...users, { id: "documents-requester", email: owner, name: "Requester", role: "Requester - Si-Ware", active: true }])
+  write("platform-settings", { ...JSON.parse(settings), financeSlaWorkingDays: 4, financeSlaReminderDay: 1 })
+  const financeActor = { id: "finance", email: staff.finance, role: "Full Access", permissions: ["*"] }
+  const requesterActor = { id: "documents-requester", name: "Requester", email: owner, role: "Requester - Si-Ware", permissions: ["read_own"] }
+  auth.session = { user: financeActor }
+  const transition = (id, previousStatus, status) => POST(new Request("https://example.test/api/requests", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operation: "update_status", transition: { id, previousStatus, status } }),
+  }))
+  const submission = "d48f29e5-b4b6-421a-878c-0e711024b114"
+  const comment = (content, file, submissionId) => {
+    const form = new FormData()
+    form.append("requestId", record.id)
+    form.append("authorId", auth.session.user.id)
+    form.append("content", content)
+    if (file) form.append("files", new File(["fixture"], file, { type: "text/plain" }))
+    if (submissionId) form.append("submissionId", submissionId)
+    return postComment(new Request("https://example.test/api/requests/comments", { method: "POST", body: form }))
+  }
+  assert.equal((await transition(general.id, "new", "required_documents")).status, 400)
+  const before = messages.length
+  assert.equal((await transition(record.id, "new", "required_documents")).status, 200)
+  assert.equal(requestStore.get(record.id).statusHistory.at(-1).comment, undefined)
+  const action = messages.slice(before).find(message => message.headers?.["X-ARP-Update-Type"] === "required_documents")
+  audience(action, [owner])
+  assert.match(action.subject, /Action required/)
+  assert.match(action.html, /Comments tab/)
+  assert.match(action.html, /\?tab=comments/)
+  const notices = JSON.parse(fs.readFileSync("data/notifications.json", "utf8")).filter(notice => notice.requestId === record.id && notice.title.startsWith("Action required: documents needed"))
+  assert.deepEqual(notices.map(notice => notice.userId), ["documents-requester"])
+
+  assert.equal((await comment("Please provide the signed invoice.", "finance-example.txt")).status, 201)
+  assert.equal(requestStore.get(record.id).status, "required_documents")
+  auth.session = { user: requesterActor }
+  assert.equal((await comment("I will send it shortly.")).status, 201)
+  assert.equal(requestStore.get(record.id).status, "required_documents")
+
+  t.mock.timers.setTime(Date.parse("2026-12-15T08:00:00Z"))
+  runFinanceSlaReminderCheck()
+  assert.equal(readFinanceSlaReminders().some(item => item.requestId === record.id), false)
+
+  t.mock.timers.setTime(Date.parse("2026-12-16T08:00:00Z"))
+  const upload = await comment("The document is attached.", "signed-invoice.txt", submission)
+  assert.equal(upload.status, 201)
+  assert.equal((await upload.json()).resumedRequest.status, "new")
+  runFinanceSlaReminderCheck()
+  await new Promise(resolve => setImmediate(resolve))
+  const reminder = readFinanceSlaReminders().find(item => item.requestId === record.id)
+  assert.equal(reminder.deadlineDate, "2026-12-21")
+  assert.ok(reminder.emailSentAt)
+  auth.session = { user: financeActor }
+  assert.equal((await transition(record.id, "new", "required_documents")).status, 200)
+  auth.session = { user: requesterActor }
+  assert.equal((await comment("The document is attached.", "signed-invoice.txt", submission)).status, 200)
+  assert.equal(requestStore.get(record.id).status, "required_documents")
+  auth.session = { user: financeActor }
+  assert.equal((await transition(record.id, "required_documents", "in_progress")).status, 200)
+  assert.equal(requestStore.get(record.id).status, "in_progress")
+})

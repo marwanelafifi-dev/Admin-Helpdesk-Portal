@@ -25,6 +25,7 @@ import { hasRecordedApproval } from "@/lib/approvalRules"
 import { RequestActionsMenu } from "@/components/ui/RequestActionsMenu"
 import { useNewRequestsAndTasks } from "@/hooks/useNewRequestsAndTasks"
 import { NewItemsAlert } from "@/components/ui/NewItemsAlert"
+import { REQUIRED_DOCUMENTS_LABEL, REQUIRED_DOCUMENTS_STATUS } from "@/modules/finance/requiredDocuments"
 import { LABEL_COLORS, LABEL_DOTS } from "@/lib/statusPalette"
 import { MarkdownDisplay } from "@/components/ui/MarkdownDisplay"
 import { CompanyBadge } from "@/components/ui/CompanyBadge"
@@ -105,11 +106,11 @@ export default function GeneralRequestPage({
 }: GeneralRequestPageProps = {}) {
   const { data: session } = useSession()
   const STATUSES = useMemo(
-    () => hasApprovalStep ? (["new", "awaiting_approval", "in_progress", "completed", "cancelled"] as const) : (["new", "in_progress", "completed", "cancelled"] as const),
+    () => hasApprovalStep ? (["new", "awaiting_approval", REQUIRED_DOCUMENTS_STATUS, "in_progress", "completed", "cancelled"] as const) : (["new", "in_progress", "completed", "cancelled"] as const),
     [hasApprovalStep],
   )
   const STATUS_LABELS: Record<string, string> = useMemo(
-    () => hasApprovalStep ? { new: "New", awaiting_approval: APPROVAL_STATUS_LABEL, ...BASE_STATUS_LABELS } : BASE_STATUS_LABELS,
+    () => hasApprovalStep ? { new: "New", awaiting_approval: APPROVAL_STATUS_LABEL, [REQUIRED_DOCUMENTS_STATUS]: REQUIRED_DOCUMENTS_LABEL, ...BASE_STATUS_LABELS } : BASE_STATUS_LABELS,
     [hasApprovalStep],
   )
   const STATUS_COLORS: Record<string, string> = useMemo(
@@ -121,7 +122,7 @@ export default function GeneralRequestPage({
     [STATUS_LABELS],
   )
   const STATUS_PILL_ACTIVE: Record<string, string> = useMemo(
-    () => hasApprovalStep ? { new: BASE_STATUS_PILL_ACTIVE.new, awaiting_approval: APPROVAL_STATUS_PILL_ACTIVE, ...BASE_STATUS_PILL_ACTIVE } : BASE_STATUS_PILL_ACTIVE,
+    () => hasApprovalStep ? { new: BASE_STATUS_PILL_ACTIVE.new, awaiting_approval: APPROVAL_STATUS_PILL_ACTIVE, [REQUIRED_DOCUMENTS_STATUS]: "bg-orange-600 border-orange-600 text-white", ...BASE_STATUS_PILL_ACTIVE } : BASE_STATUS_PILL_ACTIVE,
     [hasApprovalStep],
   )
   const { showCcRequests, toggleCcVisibility } = useCcVisibility()
