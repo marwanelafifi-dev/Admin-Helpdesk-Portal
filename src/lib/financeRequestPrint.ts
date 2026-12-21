@@ -177,6 +177,13 @@ function attachmentDataUrl(blob: Blob): Promise<string> {
   })
 }
 
+async function pngWithMissingMediaType(blob: Blob): Promise<Blob | undefined> {
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+  const header = new Uint8Array(await blob.slice(0, signature.length).arrayBuffer())
+  if (!signature.every((byte, index) => header[index] === byte)) return
+  return blob.slice(0, blob.size, "image/png")
+}
+
 // Browsers do not reliably print their built-in PDF viewer when it is nested
 // in an <object> inside a generated print window. Render PDF pages to images
 // before opening that window, so the attachment pages are normal printable DOM.
@@ -331,19 +338,23 @@ export async function printRequestAttachments(
       ? `<a href="${escapePrintHtml(url)}" target="_blank" rel="noopener noreferrer">Open attachment</a>`
       : ""
     const title = `<h2>${name}</h2><p>${heading}</p>`
-    const image = (src: string, caption: string) => `<section class="attachment-print-page">${title}<p>${caption}</p><img class="attachment-image" src="${escapePrintHtml(src)}" alt="${name}"></section>`
+    const fallback = `Print preview unavailable. ${link}`
+    const image = (src: string, caption?: string) => `<section class="attachment-print-page">${title}${caption ? `<p>${caption}</p>` : ""}<img class="attachment-image${caption ? "" : " attachment-photo"}" src="${escapePrintHtml(src)}" alt="${name}"><p class="attachment-preview-fallback" hidden>${fallback}</p></section>`
     if (link && url) {
       try {
         const blob = await fetchPrintAttachment(url)
-        const type = blob.type === "application/octet-stream" ? file.mimeType : blob.type || file.mimeType
+        const genericMediaType = !blob.type || blob.type === "application/octet-stream"
+        const type = genericMediaType ? file.mimeType : blob.type
         if (type === "application/pdf" || (!type && looksLikePdf(file))) {
           const pages = await renderPdfForPrint(blob, await getWorker())
           return pages.map((page, index) => image(page, `PDF page ${index + 1} of ${pages.length}`)).join("")
         }
-        if (type?.startsWith("image/")) return image(await attachmentDataUrl(blob), "")
+        const png = genericMediaType ? await pngWithMissingMediaType(blob) : undefined
+        const raster = png ?? (type?.startsWith("image/") ? blob : undefined)
+        if (raster) return image(await attachmentDataUrl(raster))
       } catch { /* Keep the filename and authenticated link in the packet. */ }
     }
-    return `<section class="attachment-print-page">${title}<p>Print preview unavailable. ${link}</p></section>`
+    return `<section class="attachment-print-page">${title}<p>${fallback}</p></section>`
   }
 
   const parts = new Array<string>(uniqueFiles.length)

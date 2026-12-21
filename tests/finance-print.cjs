@@ -53,6 +53,35 @@ test("printing prepares attachments concurrently while preserving their order an
   assert.match(packet, /href="\/api\/requests\/request-fixture\/attachments\/file-2"/)
 })
 
+test("print packets embed PNGs even with generic server metadata and identify an unavailable upload", async t => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRMsAAAAASUVORK5CYII=", "base64")
+  t.mock.method(globalThis, "fetch", async url => url.endsWith("/missing")
+    ? new Response(null, { status: 404 })
+    : new Response(png, { headers: { "Content-Type": "application/octet-stream" } }))
+  const originalFileReader = Object.getOwnPropertyDescriptor(globalThis, "FileReader")
+  Object.defineProperty(globalThis, "FileReader", {
+    configurable: true,
+    value: class {
+      async readAsDataURL(blob) {
+        this.result = `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`
+        this.onload()
+      }
+    },
+  })
+  t.after(() => {
+    if (originalFileReader) Object.defineProperty(globalThis, "FileReader", originalFileReader)
+    else delete globalThis.FileReader
+  })
+
+  const packet = await printRequestAttachments([
+    { id: "png", name: "TLS Appointment.png" },
+    { id: "missing", name: "Missing upload.png" },
+  ], "request-fixture", true)
+  assert.match(packet, /<img class="attachment-image attachment-photo" src="data:image\/png;base64,[^"]+" alt="TLS Appointment\.png">/)
+  assert.match(packet, /class="attachment-preview-fallback" hidden>Print preview unavailable\. <a href="\/api\/requests\/request-fixture\/attachments\/png"/)
+  assert.match(packet, /<h2>Missing upload\.png<\/h2><p>Request attachment<\/p><p>Print preview unavailable\. <a href="\/api\/requests\/request-fixture\/attachments\/missing"/)
+})
+
 test("reimbursement totals retain the invoice currency and distinct refund currency", () => {
   const html = buildFinanceExpensePrintTable("finance_reimbursement", {
     poOption: "no_po", expenseRows: [{ description: "Expense & tax", invoiceCurrency: "GBP", invoiceAmount: 10, refundCurrency: "EGP", refundAmount: 600 }],

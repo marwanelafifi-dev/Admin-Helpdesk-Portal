@@ -109,6 +109,7 @@ export function buildRequestPrintHtml(request: PrintableRequest, { statusLabel, 
       .finance-print-signatures i { flex: 1; border-bottom: 1px solid; }
       .attachment-print-page { break-before: page; }
       .attachment-image { display: block; max-width: 100%; max-height: 215mm; object-fit: contain; }
+      .attachment-photo { width: 100%; height: auto; object-position: top center; }
       @media print {
         .section.expense-section, .section.request-details { break-inside: auto; }
         tr { break-inside: avoid; }

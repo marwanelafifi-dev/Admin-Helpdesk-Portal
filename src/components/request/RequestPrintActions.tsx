@@ -56,7 +56,12 @@ export function RequestPrintActions({ request, attachments, statusLabel, role, d
       printWindow.document.write(html)
       printWindow.document.close()
 
-      await Promise.all(Array.from(printWindow.document.images, image => image.decode().catch(() => undefined)))
+      await Promise.all(Array.from(printWindow.document.images, image => image.decode().catch(() => {
+        const fallback = image.nextElementSibling
+        if (!fallback?.classList.contains("attachment-preview-fallback")) return
+        fallback.removeAttribute("hidden")
+        image.remove()
+      })))
       if (!printWindow.closed) printWindow.print()
     } catch {
       printWindow.close()
