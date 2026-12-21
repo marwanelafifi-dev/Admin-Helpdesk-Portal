@@ -3,6 +3,7 @@
 import { useRef, useState } from "react"
 import { Bold, Italic, List, ListOrdered, Link, Heading2, Minus } from "lucide-react"
 import { MarkdownDisplay } from "./MarkdownDisplay"
+import { applyMarkdownAction, type MarkdownAction } from "@/lib/requestMarkdown"
 
 interface Props {
   value: string
@@ -13,45 +14,41 @@ interface Props {
   id?: string
 }
 
-type ToolbarAction =
-  | { prefix: string; suffix: string; placeholder: string; block?: false }
-  | { prefix: string; suffix: string; placeholder: string; block: true }
-
-const TOOLBAR: { icon: React.ReactNode; title: string; action: ToolbarAction }[] = [
+const TOOLBAR: { icon: React.ReactNode; title: string; action: MarkdownAction }[] = [
   {
     icon: <Bold className="h-3.5 w-3.5" />,
     title: "Bold",
-    action: { prefix: "**", suffix: "**", placeholder: "bold text" },
+    action: "bold",
   },
   {
     icon: <Italic className="h-3.5 w-3.5" />,
     title: "Italic",
-    action: { prefix: "_", suffix: "_", placeholder: "italic text" },
+    action: "italic",
   },
   {
     icon: <Heading2 className="h-3.5 w-3.5" />,
     title: "Heading",
-    action: { prefix: "## ", suffix: "", placeholder: "Heading", block: true },
+    action: "heading",
   },
   {
     icon: <List className="h-3.5 w-3.5" />,
     title: "Bullet list",
-    action: { prefix: "- ", suffix: "", placeholder: "List item", block: true },
+    action: "bullets",
   },
   {
     icon: <ListOrdered className="h-3.5 w-3.5" />,
     title: "Numbered list",
-    action: { prefix: "1. ", suffix: "", placeholder: "List item", block: true },
+    action: "numbered",
   },
   {
     icon: <Link className="h-3.5 w-3.5" />,
     title: "Link",
-    action: { prefix: "[", suffix: "](url)", placeholder: "link text" },
+    action: "link",
   },
   {
     icon: <Minus className="h-3.5 w-3.5" />,
     title: "Divider",
-    action: { prefix: "\n---\n", suffix: "", placeholder: "", block: true },
+    action: "divider",
   },
 ]
 
@@ -59,34 +56,15 @@ export function MarkdownEditor({ value, onChange, placeholder, rows = 6, disable
   const [preview, setPreview] = useState(false)
   const ref = useRef<HTMLTextAreaElement>(null)
 
-  function applyAction(action: ToolbarAction) {
+  function applyAction(action: MarkdownAction) {
     const el = ref.current
     if (!el) return
-    const start = el.selectionStart
-    const end   = el.selectionEnd
-    const selected = value.slice(start, end) || action.placeholder
-
-    let inserted: string
-    let newCursor: number
-
-    if (action.block) {
-      // Block actions: insert on its own line
-      const before = value.slice(0, start)
-      const after  = value.slice(end)
-      const needsNewlineBefore = before.length > 0 && !before.endsWith("\n")
-      const prefix = (needsNewlineBefore ? "\n" : "") + action.prefix
-      inserted = before + prefix + selected + action.suffix + after
-      newCursor = before.length + prefix.length + selected.length + action.suffix.length
-    } else {
-      inserted = value.slice(0, start) + action.prefix + selected + action.suffix + value.slice(end)
-      newCursor = start + action.prefix.length + selected.length + action.suffix.length
-    }
-
-    onChange(inserted)
+    const result = applyMarkdownAction(value, el.selectionStart, el.selectionEnd, action)
+    onChange(result.value)
     // Restore focus + cursor after React re-render
     setTimeout(() => {
       el.focus()
-      el.setSelectionRange(newCursor, newCursor)
+      el.setSelectionRange(result.selectionStart, result.selectionEnd)
     }, 0)
   }
 

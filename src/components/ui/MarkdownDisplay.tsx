@@ -1,6 +1,7 @@
 "use client"
 
 import ReactMarkdown from "react-markdown"
+import { remarkRequestEmphasis } from "@/lib/requestMarkdown"
 
 interface Props {
   content: string
@@ -30,6 +31,7 @@ export function MarkdownDisplay({ content, className = "" }: Props) {
       ${className}`}
     >
       <ReactMarkdown
+        remarkPlugins={[remarkRequestEmphasis]}
         components={{
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline hover:text-blue-800 break-all">

@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict")
 const { test } = require("node:test")
 const { buildFinanceExpensePrintTable, canPrintFinanceSignatures, printRequestAttachments } = require("jiti")(__filename)("../src/lib/financeRequestPrint")
+const { buildRequestPrintHtml } = require("jiti")(__filename)("../src/lib/requestPrint")
 
 test("Finance Team and Full Access can include signature lines on all three Finance forms", () => {
   for (const module of ["finance_invoice_payment", "finance_reimbursement", "finance_travel_reimbursement"]) {
@@ -59,4 +60,51 @@ test("reimbursement totals retain the invoice currency and distinct refund curre
   assert.match(html, /Invoice GBP:<\/strong> 10\.00/)
   assert.match(html, /Refund EGP:<\/strong> 600\.00/)
   assert.match(html, /Expense &amp; tax/)
+})
+
+test("request printouts use the same summary before their tables and attachment pages in every portal", () => {
+  const note = "A".repeat(120) + " <complete note>"
+  const expenseRow = { description: "Workshop supplies", invoiceCurrency: "EGP", invoiceAmount: 70, refundCurrency: "EGP", refundAmount: 70 }
+  const fixtures = [
+    { module: "shipping" },
+    { module: "hr_general" },
+    { module: "hr_travel_letter" },
+    { module: "finance_invoice_payment", table: "Invoice Details", form: { invoiceRows: [{ supplier: "Workshop", amount: 70, currency: "EGP" }] } },
+    { module: "finance_reimbursement", table: "Expense Details", form: { poOption: "no_po", expenseRows: [expenseRow] } },
+    { module: "finance_travel_reimbursement", table: "Expense Details", form: { expenseRows: [expenseRow] } },
+  ]
+
+  for (const { module, table, form } of fixtures) {
+    for (const includeAttachments of [false, true]) {
+      const html = buildRequestPrintHtml({
+        id: "REQ-42", module, title: "Workshop request", status: "new", requesterName: "Requester", requesterEmail: "requester@example.com",
+        createdAt: "2026-12-21T09:00:00Z", updatedAt: "2026-12-21T09:00:00Z",
+        payload: { additionalNotes: note, supportingDocument: { name: "Receipt", url: "data:fixture" }, ...form },
+      }, {
+        origin: "https://portal.example.com", statusLabel: "New", includeSignatures: true, includeAttachments,
+        attachmentHtml: includeAttachments ? '<section class="attachment-print-page">Receipt</section>' : "<ul><li>Receipt</li></ul>",
+      })
+      const expected = ["siware-logo.png", "Workshop request</h1>", "REQ-42</div>", "Request Information", "requester@example.com", "Request Details", "additional Notes", "A".repeat(120) + " &lt;complete note&gt;"]
+      if (table) expected.push(table, "Reviewed by")
+      if (includeAttachments) expected.push("Printed on", '<section class="attachment-print-page">Receipt</section>')
+      else expected.push("<li>Receipt</li>")
+      let position = -1
+      for (const marker of expected) {
+        const next = html.indexOf(marker)
+        assert.ok(next > position, `${module}: expected ${marker} in order`)
+        position = next
+      }
+      assert.doesNotMatch(html, /data:fixture|invoice Rows|expense Rows/)
+      if (!table) assert.doesNotMatch(html, /Reviewed by/)
+    }
+  }
+})
+
+test("People portal print packets use the HR letter's authorized document route", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }))
+  const files = [{ id: "passport-id", name: "Passport.pdf", linkedLetterDocument: "passport" }]
+  const packet = await printRequestAttachments(files, "HR-LTR-42", true)
+  const url = "/api/requests/HR-LTR-42/hr-letter-documents/passport"
+  assert.equal(fetch.mock.calls[0].arguments[0], url)
+  assert.ok(packet.includes(`href="${url}"`))
 })

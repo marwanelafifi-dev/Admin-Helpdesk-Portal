@@ -1,15 +1,15 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useParams, useRouter } from "next/navigation"
 import Link from "next/link"
 import { useSession } from "next-auth/react"
-import { ArrowLeft, Calendar, User, FileText, Clock, CheckCircle2, AlertCircle, ChevronDown, Star, Send, Printer, Mail } from "lucide-react"
+import { ArrowLeft, Calendar, User, FileText, Clock, CheckCircle2, AlertCircle, ChevronDown, Star, Send, Mail } from "lucide-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { commentsAPI } from "@/lib/apiClient"
-import { buildFinanceExpensePrintTable, canPrintFinanceSignatures, escapePrintHtml, isPrintAttachmentField, preloadPrintPdf, printRequestAttachments } from "@/lib/financeRequestPrint"
+import { RequestPrintActions } from "@/components/request/RequestPrintActions"
 import { fetchAuthorizedRequest, updateStatus, updateAdminCc, recordCommentActivity, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
@@ -149,6 +149,7 @@ export default function RequestDetailPage() {
   const router = useRouter()
   const id = params.id as string
   const { data: session, status: sessionStatus } = useSession()
+  const descriptionRef = useRef<HTMLDivElement>(null)
 
   const [request, setRequest] = useState<RequestDetail | null>(null)
   const [savingStatus, setSavingStatus] = useState(false)
@@ -313,215 +314,6 @@ export default function RequestDetailPage() {
 
   const financeRequest = request && functionForModule(request.module) === "finance"
   const financeApprovalLocked = financeRequest && (request.approvalStarted || request.status === "awaiting_approval")
-  const canPrintSignatures = request && canPrintFinanceSignatures(request.module, session?.user?.role)
-  const hasReimbursementTable = request?.module === "finance_reimbursement"
-    && Array.isArray(request.payload.expenseRows) && request.payload.expenseRows.length > 0
-  const includeSignatures = signatureChoice ?? !hasReimbursementTable
-
-  const handlePrint = async (includeAttachments = false) => {
-    if (!request) return
-
-    const printWindow = window.open("", "_blank")
-    if (!printWindow) {
-      setPrintError("Allow pop-ups for the portal to print this request.")
-      return
-    }
-    printWindow.opener = null
-    setPrintError("")
-    setPreparingPrint(true)
-    try {
-      printWindow.document.body.textContent = "Preparing request for printing…"
-      const expenseTable = financeRequest ? buildFinanceExpensePrintTable(request.module, request.payload) : ""
-      const attachmentHtml = includeAttachments || (financeRequest && !hasReimbursementTable)
-        ? await printRequestAttachments(request.attachments, request.id, includeAttachments, (completed, total) => {
-          if (!printWindow.closed) printWindow.document.body.textContent = `Preparing attachments (${completed} of ${total})…`
-        }) : ""
-      const signatures = canPrintSignatures && includeSignatures ? '<div class="finance-print-signatures"><span>Reviewed by <i></i></span><span>Approved by <i></i></span></div>' : ""
-
-      const moduleLabel = request.module.charAt(0).toUpperCase() + request.module.slice(1)
-      const statusLabel = getStatusLabel(request.status, request.module)
-
-      const requesterInfo = request.requester
-        ? `${request.requester.name} (${request.requester.email})`
-        : "Not specified"
-
-      const assigneeInfo = request.assignedToName
-        ? `${request.assignedToName}${request.assignedToEmail ? ` (${request.assignedToEmail})` : ""}`
-        : "Unassigned"
-
-      const ccList = request.ccEmails && request.ccEmails.length > 0
-        ? request.ccEmails.join(", ")
-        : "None"
-
-      const adminCcList = request.adminCc && request.adminCc.length > 0
-        ? request.adminCc.join(", ")
-        : "None"
-
-      const html = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta charset="UTF-8">
-          <base href="${escapePrintHtml(window.location.origin)}/">
-          <title>${escapePrintHtml(request.title)} - ${escapePrintHtml(request.id)}</title>
-          <style>
-            * { margin: 0; padding: 0; box-sizing: border-box; }
-            html, body { height: 100%; }
-            body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1f2937; line-height: 1.5; }
-            .container { max-width: 900px; margin: 0 auto; padding: 30px 20px; display: flex; flex-direction: column; min-height: 100%; }
-            .logo-section { text-align: center; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 1px solid #e5e7eb; }
-            .logo-section img { height: 40px; width: auto; }
-            .header { border-bottom: 3px solid #2563eb; margin-bottom: 20px; padding-bottom: 15px; }
-            .header h1 { font-size: 24px; margin-bottom: 6px; }
-            .header .meta { display: flex; gap: 20px; flex-wrap: wrap; font-size: 13px; color: #6b7280; }
-            .badge { display: inline-block; padding: 3px 10px; border-radius: 20px; font-size: 11px; font-weight: 600; }
-            .badge.new { background-color: #dbeafe; color: #0c4a6e; }
-            .badge.in_progress { background-color: #bfdbfe; color: #1e40af; }
-            .badge.completed { background-color: #d1fae5; color: #065f46; }
-            .badge.cancelled { background-color: #fee2e2; color: #7f1d1d; }
-            .badge.delivered { background-color: #dcfce7; color: #166534; }
-            .badge.awaiting_approval { background-color: #fed7aa; color: #92400e; }
-            .content { flex: 1; }
-            .section { margin-bottom: 18px; page-break-inside: avoid; }
-            .section-title { font-size: 12px; font-weight: 700; color: #374151; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px; }
-            .details-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; }
-            .detail-item { page-break-inside: avoid; }
-            .detail-label { font-size: 11px; color: #6b7280; text-transform: uppercase; font-weight: 600; margin-bottom: 3px; }
-            .detail-value { font-size: 13px; color: #1f2937; font-weight: 500; }
-            .description-box { background-color: #f9fafb; padding: 12px; border-radius: 6px; border-left: 3px solid #2563eb; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
-            ul { padding-left: 18px; }
-            .expense-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-            .expense-table th, .expense-table td { padding: 6px; border: 1px solid #cbd5e1; text-align: left; }
-            .expense-table .amount-cell { text-align: right; }
-            .expense-table tfoot, .currency-totals { font-weight: 700; }
-            .currency-totals span { display: inline-block; margin-right: 1em; }
-            .finance-print-signatures { display: flex; gap: 32px; padding: 20px 0; break-inside: avoid; }
-            .finance-print-signatures span { flex: 1; display: flex; gap: 8px; font-weight: 600; }
-            .finance-print-signatures i { flex: 1; border-bottom: 1px solid; }
-            .attachment-print-page { break-before: page; }
-            .attachment-image { display: block; max-width: 100%; max-height: 215mm; object-fit: contain; }
-            .print-date { text-align: center; margin-top: auto; padding-top: 15px; border-top: 1px solid #e5e7eb; font-size: 11px; color: #9ca3af; }
-            @media print {
-              .expense-section { break-inside: auto !important; }
-              tr { break-inside: avoid; }
-              .container { display: block; }
-              html, body { margin: 0; padding: 0; }
-              body { background: white; }
-              .container { padding: 15px; margin: 0; }
-              .section { page-break-inside: avoid; }
-              .detail-item { page-break-inside: avoid; }
-            }
-          </style>
-        </head>
-        <body>
-          <div class="container">
-            ${hasReimbursementTable ? `${expenseTable}${signatures}${attachmentHtml}` : `
-            <div class="logo-section">
-              <img src="/siware-logo.png" alt="Si-Ware Systems" style="max-height: 50px;">
-            </div>
-
-            <div class="header">
-              <h1>${escapePrintHtml(request.title)}</h1>
-              <div class="meta">
-                <div><strong>Request ID:</strong> ${escapePrintHtml(request.id)}</div>
-                <div><strong>Module:</strong> ${escapePrintHtml(moduleLabel)}</div>
-                <div><strong>Status:</strong> <span class="badge ${escapePrintHtml(request.status)}">${escapePrintHtml(statusLabel)}</span></div>
-              </div>
-            </div>
-
-            <div class="content">
-            <div class="section">
-              <div class="section-title">Request Information</div>
-              <div class="details-grid">
-                <div class="detail-item">
-                  <div class="detail-label">Requester</div>
-                  <div class="detail-value">${escapePrintHtml(requesterInfo)}</div>
-                </div>
-                <div class="detail-item">
-                  <div class="detail-label">Created</div>
-                  <div class="detail-value">${fmtDateTime(request.createdAt)}</div>
-                </div>
-                <div class="detail-item">
-                  <div class="detail-label">Last Updated</div>
-                  <div class="detail-value">${fmtDateTime(request.updatedAt)}</div>
-                </div>
-                <div class="detail-item">
-                  <div class="detail-label">Assigned To</div>
-                  <div class="detail-value">${escapePrintHtml(assigneeInfo)}</div>
-                </div>
-                <div class="detail-item">
-                  <div class="detail-label">CC Recipients</div>
-                  <div class="detail-value">${escapePrintHtml(ccList)}</div>
-                </div>
-                <div class="detail-item">
-                  <div class="detail-label">Admin CC</div>
-                  <div class="detail-value">${escapePrintHtml(adminCcList)}</div>
-                </div>
-              </div>
-            </div>
-
-            ${request.description ? `
-              <div class="section">
-                <div class="section-title">Description</div>
-                <div class="description-box">${request.description.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>
-              </div>
-            ` : ""}
-
-            ${Object.keys(request.payload || {}).length > 0 ? `
-              <div class="section">
-                <div class="section-title">Request Details</div>
-                <div class="details-grid">
-                  ${Object.entries(request.payload || {})
-                    .filter(([key, value]) =>
-                      !["attachments", "ccEmails", "adminCc"].includes(key)
-                      && !((financeRequest || includeAttachments) && isPrintAttachmentField(key, value))
-                      && !(expenseTable && ["expenseRows", "invoiceRows", "totalsByCurrency", "invoiceTotalsByCurrency", "refundTotalsByCurrency"].includes(key))
-                    )
-                    .map(([key, value]) => {
-                      if (value === null || value === undefined || value === "") return ""
-                      const label = key.replace(/([A-Z])/g, " $1").trim()
-                      const displayValue = financeRequest && typeof value === "object" && !Array.isArray(value)
-                        ? JSON.stringify(value, null, 2)
-                        : Array.isArray(value) ? value.join(", ") : String(value)
-                      return `
-                        <div class="detail-item">
-                          <div class="detail-label">${escapePrintHtml(label)}</div>
-                          <div class="detail-value">${escapePrintHtml(financeRequest ? displayValue : displayValue.substring(0, 100))}</div>
-                        </div>
-                      `
-                    })
-                    .join("")}
-                </div>
-              </div>
-            ` : ""}
-            ${expenseTable}
-            ${signatures}
-            ${attachmentHtml}
-            </div>
-
-            <div class="print-date">
-              Printed on ${new Date().toLocaleString()}
-            </div>
-            `}
-          </div>
-        </body>
-        </html>
-      `
-
-      if (printWindow.closed) return
-      printWindow.document.open()
-      printWindow.document.write(html)
-      printWindow.document.close()
-
-      await Promise.all(Array.from(printWindow.document.images, img => img.decode().catch(() => undefined)))
-      if (!printWindow.closed) printWindow.print()
-    } catch {
-      printWindow.close()
-      setPrintError("Could not prepare this printout. Please try again.")
-    } finally {
-      setPreparingPrint(false)
-    }
-  }
 
   const getStatusesByModule = (request: RequestDetail): string[] => {
     const moduleStatuses: Record<string, string[]> = {
@@ -843,27 +635,14 @@ export default function RequestDetailPage() {
 
                   {/* Print and Edit Buttons */}
                   <div className="ml-auto flex flex-wrap items-center gap-2">
-                    {canPrintSignatures && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeSignatures} onChange={event => setIncludeSignatures(event.target.checked)} />Include signature lines</label>}
-                    <Button
-                      variant="outline"
-                      onClick={() => void handlePrint()}
-                      disabled={preparingPrint}
-                      title="Print request summary"
-                      className="gap-2"
-                    >
-                      <Printer className="h-4 w-4" />
-                      {preparingPrint ? "Preparing print…" : "Print"}
-                    </Button>
-                    {request.attachments.length > 0 && <Button
-                      variant="outline"
-                      disabled={preparingPrint}
-                      onPointerEnter={() => preloadPrintPdf(request.attachments)}
-                      onFocus={() => preloadPrintPdf(request.attachments)}
-                      onClick={() => void handlePrint(true)}
-                    >
-                      <Printer className="h-4 w-4" /> Print with Attachments
-                    </Button>}
-                    {printError && <p role="alert" className="text-sm text-destructive">{printError}</p>}
+                    <RequestPrintActions
+                      key={request.id}
+                      request={request}
+                      attachments={request.attachments}
+                      statusLabel={getStatusLabel(request.status, request.module)}
+                      role={session?.user?.role}
+                      descriptionRef={descriptionRef}
+                    />
                     {canEditRequest && !financeApprovalLocked && (
                       <Button
                         variant="outline"
@@ -883,7 +662,7 @@ export default function RequestDetailPage() {
             </div>
 
             {request.description && (
-              <div className="pt-4 border-t">
+              <div ref={descriptionRef} className="pt-4 border-t">
                 <MarkdownDisplay content={request.description} />
               </div>
             )}
@@ -1533,6 +1312,10 @@ function PayloadField({ fieldKey, value }: { fieldKey: string; value: unknown })
 }
 
 function PayloadValue({ fieldKey, value }: { fieldKey: string; value: unknown }) {
+  if (fieldKey === "description" && typeof value === "string") {
+    return <MarkdownDisplay content={value} />
+  }
+
   // Skip attachments — they have their own dedicated tab
   if (fieldKey === "attachments") {
     return <p className="text-sm text-gray-500 italic">See Attachments tab</p>

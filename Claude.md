@@ -1843,6 +1843,7 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 - [x] Preserved user-entered line breaks and spacing for every scalar request payload value shown by the shared Administration, HR, and Finance request-detail page, including nested and list values.
 - [x] Applied preserved whitespace to specialized HR Travel Letter details, HR request notes, and Finance Invoice Payment free-text fields shown in expanded list rows.
 - [x] Printed request summaries now preserve multiline formatting for every payload field, safely wrap long text, escape HTML, and no longer truncate values to 100 characters.
+- [x] The shared Markdown toolbar keeps selected spaces outside bold, italic, and link markers. It inserts headings, lists, and dividers as separate blocks. Preview, request details, and the shared print layout use the rendered description. Older descriptions with spaces inside emphasis markers display their formatting without a data migration.
 
 ## Phase 7u: Administration-Only Announcements (Completed — 19 Sep 2026)
 
@@ -2345,9 +2346,9 @@ Finance user with `readModules: ["travel", "maintenance"]` and `readAllModules: 
 
 ## Phase 31: Finance Printed Review Signatures (Implemented - 15 Oct 2026)
 
-- Finance request details offer **Print** for a summary and **Print with Attachments** for a packet including form and comment files. The packet renders images and PDF pages, with a named fallback for unsupported or unavailable files. Both actions support Pre Paid Invoice, General Reimbursement and Travel Reimbursement.
-- General Reimbursement requests with expense rows print just the Expense Details table by default. **Print with Attachments** appends the files. Older reimbursements with no expense rows use the request summary.
-- Finance Team and Full Access users can select **Include signature lines** to add blank **Reviewed by** and **Approved by** lines. It defaults off for the table-only reimbursement layout and on for other Finance print layouts.
+- Administration, Finance, and People request details, including HR Travel Letters, share **Print** and **Print with Attachments**. Both start with the Si-Ware header, request information, and request details. Pre Paid Invoice, General Reimbursement, and Travel Reimbursement include their invoice or expense table when applicable.
+- **Print** lists attached files in the summary. **Print with Attachments** places form and comment attachments on separate pages after the summary, including authorized HR Travel Letter documents. The packet renders images and PDF pages and provides a named fallback link for unsupported or unavailable files.
+- **Include signature lines** defaults on for Finance Team and Full Access users printing Finance requests. It adds blank **Reviewed by** and **Approved by** lines below the financial details.
 
 ## Phase 32: Secure Comment-Attachment Opening (Implemented - 15 Oct 2026)
 

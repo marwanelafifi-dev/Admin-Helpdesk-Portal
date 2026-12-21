@@ -247,7 +247,16 @@ async function renderPdfForPrint(blob: Blob, worker: PdfPrintWorker): Promise<st
   }
 }
 
-type PrintAttachment = { id?: string; name?: string; fileName?: string; url?: string; mimeType?: string; source?: string; commentAuthor?: string }
+export type PrintAttachment = {
+  id?: string
+  name?: string
+  fileName?: string
+  url?: string
+  mimeType?: string
+  source?: string
+  commentAuthor?: string
+  linkedLetterDocument?: "passport" | "invitation"
+}
 
 function looksLikePdf(file: PrintAttachment) {
   return file.mimeType === "application/pdf" || /\.pdf$/i.test(file.name || file.fileName || "")
@@ -310,12 +319,17 @@ export async function printRequestAttachments(
     const requestPath = `/api/requests/${encodeURIComponent(requestId)}`
     const root = `${requestPath}/attachments/`
     const storedPath = file.url?.startsWith(root) ? file.url.slice(root.length) : ""
-    const url = file.id
+    const attachmentUrl = file.id
       ? file.source === "comment"
         ? `${requestPath}/comments/attachments/${encodeURIComponent(file.id)}/open`
         : root + encodeURIComponent(file.id)
       : /^[\w-]+(?:\/download)?$/.test(storedPath) ? root + storedPath.replace(/\/download$/, "") : undefined
-    const link = url && !file.url?.startsWith("blob:") ? `<a href="${escapePrintHtml(url)}" target="_blank" rel="noopener noreferrer">Open attachment</a>` : ""
+    const url = file.linkedLetterDocument
+      ? `${requestPath}/hr-letter-documents/${file.linkedLetterDocument}`
+      : attachmentUrl
+    const link = url && (file.linkedLetterDocument || !file.url?.startsWith("blob:"))
+      ? `<a href="${escapePrintHtml(url)}" target="_blank" rel="noopener noreferrer">Open attachment</a>`
+      : ""
     const title = `<h2>${name}</h2><p>${heading}</p>`
     const image = (src: string, caption: string) => `<section class="attachment-print-page">${title}<p>${caption}</p><img class="attachment-image" src="${escapePrintHtml(src)}" alt="${name}"></section>`
     if (link && url) {

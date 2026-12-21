@@ -18,6 +18,7 @@ import { CommentsTab, type Comment } from '@/components/request/CommentsTab';
 import { RequestCcRecipients } from '@/components/request/CcPanel';
 import { InlineStatusSelect } from '@/components/ui/InlineStatusSelect';
 import { RequesterFeedbackCard } from '@/components/request/RequesterFeedbackCard';
+import { RequestPrintActions } from '@/components/request/RequestPrintActions';
 import { getRequestBackDestination } from '@/lib/requestNavigation';
 
 const HR_LETTER_STATUS_LABELS: Record<string, string> = {
@@ -237,6 +238,19 @@ function HrTravelLetterDetail({ initialRequest }: { initialRequest: EngineReques
         <div className="text-left text-sm text-gray-600 sm:text-right">
           <p>Request ID: <span className="font-mono font-semibold">{request.id}</span></p>
           <p>Created: {fmtDateTime(request.createdAt)}</p>
+          <div className="mt-3 flex flex-wrap gap-2 sm:justify-end">
+            <RequestPrintActions
+              request={{ ...request, ccEmails: payload.ccEmails }}
+              attachments={[
+                ...(payload.attachments ?? []).filter(file => file != null),
+                ...comments.flatMap(comment => (comment.attachments ?? []).map(file => ({
+                  ...file, source: 'comment', commentAuthor: comment.author.name,
+                }))),
+              ]}
+              statusLabel={HR_LETTER_STATUS_LABELS[request.status] ?? request.status}
+              role={session?.user?.role}
+            />
+          </div>
         </div>
       </div>
 
