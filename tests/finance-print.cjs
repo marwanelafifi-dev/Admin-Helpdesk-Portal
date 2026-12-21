@@ -84,9 +84,12 @@ test("request printouts use the same summary before their tables and attachment 
         origin: "https://portal.example.com", statusLabel: "New", includeSignatures: true, includeAttachments,
         attachmentHtml: includeAttachments ? '<section class="attachment-print-page">Receipt</section>' : "<ul><li>Receipt</li></ul>",
       })
-      const expected = ["siware-logo.png", "Workshop request</h1>", "REQ-42</div>", "Request Information", "requester@example.com", "Request Details", "additional Notes", "A".repeat(120) + " &lt;complete note&gt;"]
+      const expected = ["siware-logo.png", "Workshop request</h1>", "REQ-42</div>", "Printed on:", "Request Information", "requester@example.com", "Request Details", "additional Notes", "A".repeat(120) + " &lt;complete note&gt;"]
       if (table) expected.push(table, "Reviewed by")
-      if (includeAttachments) expected.push("Printed on", '<section class="attachment-print-page">Receipt</section>')
+      if (includeAttachments) {
+        expected.push('<section class="attachment-print-page">Receipt</section>')
+        assert.match(html, /<\/div>\s*<section class="attachment-print-page">Receipt<\/section>/)
+      }
       else expected.push("<li>Receipt</li>")
       let position = -1
       for (const marker of expected) {

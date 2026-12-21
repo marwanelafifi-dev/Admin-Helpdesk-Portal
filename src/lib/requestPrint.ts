@@ -78,7 +78,8 @@ export function buildRequestPrintHtml(request: PrintableRequest, { statusLabel, 
       .logo-section img { height: 40px; width: auto; }
       .header { border-bottom: 3px solid #2563eb; margin-bottom: 20px; padding-bottom: 15px; }
       .header h1 { font-size: 24px; margin-bottom: 6px; }
-      .header .meta { display: flex; gap: 20px; flex-wrap: wrap; font-size: 13px; color: #6b7280; }
+      .header .meta { display: flex; gap: 4px 20px; flex-wrap: wrap; font-size: 13px; color: #6b7280; }
+      .print-date { white-space: nowrap; }
       .badge { display: inline-block; padding: 3px 10px; border-radius: 20px; font-size: 11px; font-weight: 600; }
       .badge.new { background-color: #dbeafe; color: #0c4a6e; }
       .badge.in_progress { background-color: #bfdbfe; color: #1e40af; }
@@ -108,14 +109,13 @@ export function buildRequestPrintHtml(request: PrintableRequest, { statusLabel, 
       .finance-print-signatures i { flex: 1; border-bottom: 1px solid; }
       .attachment-print-page { break-before: page; }
       .attachment-image { display: block; max-width: 100%; max-height: 215mm; object-fit: contain; }
-      .print-date { text-align: center; margin-top: auto; padding-top: 15px; border-top: 1px solid #e5e7eb; font-size: 11px; color: #9ca3af; }
       @media print {
         .section.expense-section, .section.request-details { break-inside: auto; }
         tr { break-inside: avoid; }
-        .container { display: block; }
-        html, body { margin: 0; padding: 0; }
+        html, body { height: auto; margin: 0; padding: 0; }
         body { background: white; }
-        .container { padding: 15px; margin: 0; }
+        .container { display: block; min-height: 0; padding: 15px; margin: 0; }
+        .header { break-inside: avoid; }
         .section { page-break-inside: avoid; }
         .detail-item { page-break-inside: avoid; }
       }
@@ -133,6 +133,7 @@ export function buildRequestPrintHtml(request: PrintableRequest, { statusLabel, 
           <div><strong>Request ID:</strong> ${escapePrintHtml(request.id)}</div>
           <div><strong>Module:</strong> ${escapePrintHtml(moduleLabel)}</div>
           <div><strong>Status:</strong> <span class="badge ${escapePrintHtml(request.status)}">${escapePrintHtml(statusLabel)}</span></div>
+          <div class="print-date"><strong>Printed on:</strong> ${escapePrintHtml(fmtDateTime(new Date().toISOString()))}</div>
         </div>
       </div>
 
@@ -185,9 +186,6 @@ export function buildRequestPrintHtml(request: PrintableRequest, { statusLabel, 
       ${includeAttachments ? "" : attachmentHtml}
       </div>
 
-      <div class="print-date">
-        Printed on ${new Date().toLocaleString()}
-      </div>
       ${includeAttachments ? attachmentHtml : ""}
     </div>
   </body>
