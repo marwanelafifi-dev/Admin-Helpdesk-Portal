@@ -134,7 +134,7 @@ function HrTravelLetterDetail({ initialRequest }: { initialRequest: EngineReques
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const backDestination = getRequestBackDestination(pathname, searchParams.get('source'));
+  const backDestination = getRequestBackDestination(pathname, searchParams.get('source'), searchParams.get('returnTo'));
   const { data: session } = useSession();
 
   useEffect(() => {

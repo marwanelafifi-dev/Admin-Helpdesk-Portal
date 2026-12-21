@@ -522,7 +522,7 @@ export function InvoicePaymentForm({ onCancel, editingRequest, isEditing }: { on
           <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
             {submitError}
             {savedRequestId && (
-              <p className="mt-1">The request was created. Do not submit it again. <a className="underline" href={`/requests/${encodeURIComponent(savedRequestId)}`}>Open the request</a> to check its approval status.</p>
+              <p className="mt-1">The request was created. Do not submit it again. <a className="underline" href={`/departments/finance/requests/${encodeURIComponent(savedRequestId)}?source=invoices`}>Open the request</a> to check its approval status.</p>
             )}
           </div>
         )}

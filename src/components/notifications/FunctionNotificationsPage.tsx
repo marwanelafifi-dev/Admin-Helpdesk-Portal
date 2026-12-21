@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { useNotifications } from "@/hooks/useNotifications"
 import { deduplicateAnnouncementNotifications, markAllNotificationsAsRead, markNotificationAsRead, notificationActionUrl, type StoredNotification } from "@/lib/notificationStore"
 import type { FunctionId } from "@/lib/functionRegistry"
+import { withRequestReturnTo } from "@/lib/requestNavigation"
 import { fmtDateTime } from "@/lib/utils"
 
 const TYPE_COLORS: Record<string, string> = {
@@ -46,7 +47,10 @@ export function FunctionNotificationsPage({ functionId }: { functionId: Function
   function handleClick(notification: StoredNotification) {
     markNotificationAsRead(notification.id)
     const actionUrl = notificationActionUrl(notification, functionId)
-    if (actionUrl) router.push(actionUrl)
+    if (actionUrl) {
+      const { pathname, search, hash } = window.location
+      router.push(withRequestReturnTo(actionUrl, pathname + search + hash))
+    }
   }
 
   function handleMarkAll() {

@@ -1045,7 +1045,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
               <ul>
                 {oldestOpen.map((r) => (
                   <li key={r.id} className="border-b border-gray-50 last:border-b-0 hover:bg-gray-50/60 transition-colors">
-                    <Link href={`${detailBasePath}/${r.id}`} className="flex items-center gap-3 px-4 py-3">
+                    <Link href={`${detailBasePath}/${r.id}?source=dashboard`} className="flex items-center gap-3 px-4 py-3">
                       <span className={cn("h-2 w-2 rounded-full flex-shrink-0", STATUS_DOT[r.status] ?? "bg-gray-400")} />
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-gray-900 truncate">{r.title}</p>
@@ -1085,7 +1085,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
               <ul>
                 {recentActivity.map((r) => (
                   <li key={r.id} className="border-b border-gray-50 last:border-b-0 hover:bg-gray-50/60 transition-colors">
-                    <Link href={`${detailBasePath}/${r.id}`} className="flex items-center gap-3 px-4 py-3">
+                    <Link href={`${detailBasePath}/${r.id}?source=dashboard`} className="flex items-center gap-3 px-4 py-3">
                       <span className={cn("h-2 w-2 rounded-full flex-shrink-0", STATUS_DOT[r.status] ?? "bg-gray-400")} />
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-gray-900 truncate">{r.title}</p>
@@ -1183,7 +1183,7 @@ export default function DashboardPage({ moduleScope, title, detailBasePath = "/r
                     const compliant = closedAt ? isWithinSla(request) : false
                     return (
                       <tr key={request.id} className="border-t border-gray-100 hover:bg-gray-50/70">
-                        <td className="px-5 py-3"><Link href={`${detailBasePath}/${request.id}`} className="font-semibold text-blue-700 hover:underline">{request.id}</Link><p className="mt-0.5 max-w-72 truncate text-xs text-gray-500">{request.title}</p></td>
+                        <td className="px-5 py-3"><Link href={`${detailBasePath}/${request.id}?source=dashboard`} className="font-semibold text-blue-700 hover:underline">{request.id}</Link><p className="mt-0.5 max-w-72 truncate text-xs text-gray-500">{request.title}</p></td>
                         <td className="px-3 py-3 capitalize text-gray-700">{request.module}</td>
                         <td className="px-3 py-3 text-gray-700">{request.companyName ?? (matchesCompanyFilter(request, "buchi") ? "BUCHI" : "Si-Ware Systems")}</td>
                         <td className="px-3 py-3 text-gray-700">{request.assignedToName || "Unassigned"}</td>

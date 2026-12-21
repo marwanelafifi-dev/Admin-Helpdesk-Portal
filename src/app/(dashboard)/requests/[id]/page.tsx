@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { useParams, useRouter } from "next/navigation"
+import { useParams, usePathname, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { useSession } from "next-auth/react"
 import { ArrowLeft, Calendar, User, FileText, Clock, CheckCircle2, AlertCircle, ChevronDown, Star, Send, Mail } from "lucide-react"
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { commentsAPI } from "@/lib/apiClient"
 import { RequestPrintActions } from "@/components/request/RequestPrintActions"
+import { getRequestBackDestination } from "@/lib/requestNavigation"
 import { fetchAuthorizedRequest, updateStatus, updateAdminCc, recordCommentActivity, assignRequest, type EngineRequest, type RequestStatus } from "@/services/engineService"
 import { AssigneeSelect } from "@/components/ui/AssigneeSelect"
 import { hasPermission as hasPerm } from "@/lib/access"
@@ -146,7 +147,9 @@ type Tab = "details" | "activity" | "comments" | "attachments"
 
 export default function RequestDetailPage() {
   const params = useParams()
-  const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const backDestination = getRequestBackDestination(pathname, searchParams.get("source"), searchParams.get("returnTo"))
   const id = params.id as string
   const { data: session, status: sessionStatus } = useSession()
   const descriptionRef = useRef<HTMLDivElement>(null)
@@ -557,19 +560,19 @@ export default function RequestDetailPage() {
     return (
       <div className="space-y-6">
         <Link
-          href="/requests"
+          href={backDestination.href}
           className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
           <ArrowLeft className="h-4 w-4" />
-          Back to Requests
+          {backDestination.label}
         </Link>
         <Card>
           <CardContent className="py-12">
             <div className="flex flex-col items-center gap-3 text-center">
               <AlertCircle className="h-8 w-8 text-red-500" />
               <p className="font-medium text-red-700">{error || "Request not found"}</p>
-              <Button onClick={() => router.push("/requests")} variant="outline" className="mt-4">
-                Return to Requests
+              <Button asChild variant="outline" className="mt-4">
+                <Link href={backDestination.href}>{backDestination.label}</Link>
               </Button>
             </div>
           </CardContent>
@@ -581,11 +584,11 @@ export default function RequestDetailPage() {
   return (
     <div className="space-y-6">
       <Link
-        href="/requests"
+        href={backDestination.href}
         className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
       >
         <ArrowLeft className="h-4 w-4" />
-        Back to Requests
+        {backDestination.label}
       </Link>
 
       {/* Header Card */}

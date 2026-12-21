@@ -23,6 +23,7 @@ import { useNotifications } from "@/hooks/useNotifications"
 import { useAnnouncementNotifications } from "@/hooks/useAnnouncementNotifications"
 import { useNotificationSound } from "@/hooks/useNotificationSound"
 import { markNotificationAsRead } from "@/lib/notificationStore"
+import { withRequestReturnTo } from "@/lib/requestNavigation"
 import { fmtDateTime } from "@/lib/utils"
 
 function signOutFromPortal() {
@@ -90,7 +91,10 @@ export function TopBar() {
 
   function handleNotificationClick(actionUrl?: string) {
     setIsOpen(false)
-    if (actionUrl) router.push(actionUrl)
+    if (actionUrl) {
+      const { pathname, search, hash } = window.location
+      router.push(withRequestReturnTo(actionUrl, pathname + search + hash))
+    }
   }
 
   return (
