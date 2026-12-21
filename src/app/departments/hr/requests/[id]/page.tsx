@@ -2,8 +2,9 @@
 
 import { useState, useEffect } from 'react';
 import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { useSession } from 'next-auth/react';
-import { MapPin, AlertCircle, CheckCircle2, Download, Eye, Clock, MessageCircle, Paperclip } from 'lucide-react';
+import { ArrowLeft, MapPin, AlertCircle, CheckCircle2, Download, Eye, Clock, MessageCircle, Paperclip } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -219,6 +220,14 @@ function HrTravelLetterDetail({ initialRequest }: { initialRequest: EngineReques
 
   return (
     <div className="mx-auto max-w-4xl space-y-5 p-4 sm:space-y-6 sm:p-6">
+      <Link
+        href={backDestination.href}
+        className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        {backDestination.label}
+      </Link>
+
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
@@ -460,18 +469,6 @@ function HrTravelLetterDetail({ initialRequest }: { initialRequest: EngineReques
       </Card>
 
       <RequesterFeedbackCard request={request} />
-
-      {/* Status & Actions */}
-      <div className="flex gap-2 justify-between items-center p-4 bg-gray-50 rounded-lg border">
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            onClick={() => router.push(backDestination.href)}
-          >
-            {backDestination.label}
-          </Button>
-        </div>
-      </div>
       </>}
     </div>
   );
