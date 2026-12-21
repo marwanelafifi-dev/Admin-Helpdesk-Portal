@@ -1,5 +1,8 @@
 import fs from "fs"
 import path from "path"
+import { randomUUID } from "crypto"
+import { z } from "zod"
+import { DEFAULT_FINANCE_EMAIL_POLICY, FINANCE_EMAIL_EVENTS, type FinanceEmailPolicy } from "./financeEmailPolicy"
 
 const CONFIG_PATH = path.join(process.cwd(), "data", "email-config.json")
 
@@ -43,24 +46,45 @@ function normalizeEmailConfig(functionId: EmailFunctionId, config: EmailConfig):
 
 interface StoredShape {
   accounts?: Partial<Record<EmailFunctionId, EmailConfig>>
+  financeDelivery?: Partial<FinanceEmailPolicy>
   // Legacy single-account shape, from before per-function accounts existed.
   method?: string
   values?: Record<string, string>
 }
 
-function readStore(): StoredShape | null {
+function readStore(throwOnError = false): StoredShape | null {
   try {
     if (!fs.existsSync(CONFIG_PATH)) return null
     return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8"))
-  } catch {
+  } catch (error) {
+    if (throwOnError) throw error
     return null
   }
 }
 
 function writeStore(store: StoredShape): void {
   const dir = path.dirname(CONFIG_PATH)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(store, null, 2), "utf-8")
+  fs.mkdirSync(dir, { recursive: true })
+  const temporary = CONFIG_PATH + "." + randomUUID() + ".tmp"
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(store, null, 2), { encoding: "utf-8", mode: 0o600 })
+    fs.renameSync(temporary, CONFIG_PATH)
+  } finally {
+    fs.rmSync(temporary, { force: true })
+  }
+}
+
+const eventAudience = z.strictObject({ ap: z.boolean(), team: z.boolean() })
+export const financeEmailPolicySchema = z.record(z.enum(FINANCE_EMAIL_EVENTS), eventAudience)
+const storedFinancePolicySchema = z.partialRecord(z.enum(FINANCE_EMAIL_EVENTS), eventAudience)
+
+export function readFinanceEmailPolicy(): FinanceEmailPolicy {
+  const parsed = storedFinancePolicySchema.safeParse(readStore()?.financeDelivery)
+  return { ...DEFAULT_FINANCE_EMAIL_POLICY, ...parsed.data }
+}
+
+export function writeFinanceEmailPolicy(policy: FinanceEmailPolicy): void {
+  writeStore({ ...readStore(true), financeDelivery: policy })
 }
 
 /**
@@ -80,7 +104,7 @@ export function readEmailConfig(functionId: EmailFunctionId = "admin"): EmailCon
 }
 
 export function writeEmailConfig(functionId: EmailFunctionId, config: EmailConfig): void {
-  const store = readStore() ?? {}
+  const store = readStore(true) ?? {}
   const accounts = { ...(store.accounts ?? {}) }
   // Preserve and migrate the original single Administration account when
   // the first per-function configuration is saved.
@@ -88,7 +112,8 @@ export function writeEmailConfig(functionId: EmailFunctionId, config: EmailConfi
     accounts.admin = normalizeEmailConfig("admin", { method: store.method, values: store.values })
   }
   accounts[functionId] = normalizeEmailConfig(functionId, config)
-  writeStore({ accounts })
+  const { financeDelivery } = store
+  writeStore({ accounts, financeDelivery })
 }
 
 /** Validate one function's independent Gmail/Workspace app password before saving. */

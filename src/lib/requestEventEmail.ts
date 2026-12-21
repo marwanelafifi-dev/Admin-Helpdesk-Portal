@@ -2,7 +2,7 @@ import type { EngineRequest } from "@/services/engineService"
 import type { StoredComment } from "./commentsStore"
 import { commentsStore } from "./commentsStore"
 import { requestStore } from "./requestStore"
-import { requestEmailRecipients } from "./requestEmailRecipients"
+import { requestEmailRecipients, requestNotificationRecipients } from "./requestEmailRecipients"
 import { sendRequestUpdateEmail } from "./emailService"
 import { notifyRequestSubmission } from "./requestSubmissionNotification"
 import { functionForModule, requestDetailPathForModule, roleToFunctionId } from "./functionRegistry"
@@ -59,9 +59,9 @@ export async function notifySavedRequest(previous: EngineRequest | undefined, sa
   const deliveries: Promise<unknown>[] = []
   let statusNotificationFailed = false
   if (previous.status !== saved.status) {
-    const recipients = requestEmailRecipients(saved, "status")
     try {
       const owner = functionForModule(saved.module)
+      const recipients = requestNotificationRecipients(saved, "status")
       const audience = new Set([...recipients.to, ...recipients.cc])
       const candidates = readUsers().filter(user => user.active && user.id !== actor.id && (
         audience.has(user.email.trim().toLowerCase()) || roleToFunctionId(user.role) === owner || user.role === "Full Access"
@@ -90,7 +90,7 @@ export async function notifySavedRequest(previous: EngineRequest | undefined, sa
       statusNotificationFailed = true
     }
     deliveries.push(deliver(saved.id, () => sendRequestUpdateEmail({
-      ...common, ...recipients, updateType: "status",
+      ...common, ...requestEmailRecipients(saved, "status"), updateType: "status",
       previousStatus: previous.status, newStatus: saved.status,
     })).then(sent => { if (!sent) statusNotificationFailed = true }))
     if (saved.module === "hr_travel_letter" && saved.status === "completed") {

@@ -503,7 +503,7 @@ export async function sendRequestUpdateEmail(params: {
   }>
 }) {
   const recipients = Array.from(new Set(params.to.filter(Boolean)))
-  if (!recipients.length && !(params.onOutcomeAttempt && params.cc?.length)) return
+  if (!recipients.length && !params.cc?.some(Boolean)) return
 
   const emailFn = functionForModule(params.module)
   const functionIdentity = functionEmailIdentity(emailFn)
@@ -629,7 +629,7 @@ export function sendFinanceSlaReminderEmail(params: RequestSlaReminderEmail) {
   return sendRequestSlaReminderEmail("finance", params)
 }
 
-export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", params: RequestSlaReminderEmail) {
+export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", params: RequestSlaReminderEmail, recipients = [FUNCTION_EMAILS[portal]]) {
   if (functionForModule(params.module) !== portal) throw new Error("SLA sender must own the request module")
   const team = portal === "finance" ? "Finance Team" : "People Team"
   const label = portal === "finance" ? "Finance" : "People Team"
@@ -669,7 +669,7 @@ export async function sendRequestSlaReminderEmail(portal: "finance" | "hr", para
 
   await sendMailWithRetry(transporter, {
     from: resolveFromAddress(`Si-Ware ${team}`, portal),
-    to: FUNCTION_EMAILS[portal],
+    to: recipients,
     subject: `[Action required] ${label} SLA reminder — ${params.requestId}`,
     html,
     headers: {

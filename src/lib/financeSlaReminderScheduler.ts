@@ -7,6 +7,8 @@ import { canAccessRequest } from "@/lib/requestAccess"
 import { findRoleByName } from "@/lib/rolesStore"
 import { commentsStore } from "@/lib/commentsStore"
 import { sendRequestSlaReminderEmail } from "@/lib/emailService"
+import { financeSlaEmailRecipients } from "@/lib/requestEmailRecipients"
+import { SmtpDeliveryError } from "@/lib/smtpDelivery"
 import { requestStore } from "@/lib/requestStore"
 import { serverNotificationStore, type ServerNotification } from "@/lib/serverNotificationStore"
 import { loadSettingsServer } from "@/lib/settingsServer"
@@ -52,6 +54,17 @@ function queueReminderEmail(params: ReminderContext) {
   const stored = store.read().find((item) => item.id === params.reminderId)
   if (!stored || stored.emailSentAt) return
 
+  const recipients = params.portal === "finance" ? financeSlaEmailRecipients(params.request) : [FUNCTION_EMAILS.hr]
+  if (!recipients.length) return
+  const pending = recipients.filter(email => !stored.emailDeliveredTo?.includes(email))
+  const recordDelivery = (delivered: string[]) => {
+    if (store.recordEmailDelivery(params.reminderId, delivered, recipients, new Date().toISOString())) recordSlaAudit(params)
+  }
+  if (!pending.length) {
+    recordDelivery([])
+    return
+  }
+
   sendingReminderEmails.add(params.reminderId)
   void sendRequestSlaReminderEmail(params.portal, {
     requestId: params.request.id,
@@ -64,15 +77,16 @@ function queueReminderEmail(params: ReminderContext) {
     reminderWorkingDay: params.reminderDay,
     slaWorkingDays: params.slaDays,
     deadline: formatDeadline(params.deadlineDate),
-  })
+  }, pending)
     .then(() => {
-      store.markSent(params.reminderId, new Date().toISOString())
-      recordSlaAudit(params)
-      console.log(`[${params.portal}-sla-reminder] Email sent to ${FUNCTION_EMAILS[params.portal]} for ${params.request.id}`)
+      recordDelivery(pending)
+      console.log(`[${params.portal}-sla-reminder] Email sent to ${pending.join(", ")} for ${params.request.id}`)
     })
     .catch((error) => {
-      // Leave emailSentAt unset so the next hourly check can retry a failed
-      // delivery. The in-memory set only prevents concurrent sends this run.
+      if (error instanceof SmtpDeliveryError) {
+        const delivered = error.results.filter(result => result.status === "accepted").map(result => result.email)
+        if (delivered.length) recordDelivery(delivered)
+      }
       console.error(`[${params.portal}-sla-reminder] Email failed for ${params.request.id}:`, error)
     })
     .finally(() => sendingReminderEmails.delete(params.reminderId))
@@ -104,7 +118,7 @@ function recordSlaAudit(params: ReminderContext) {
       actor: `${team} SLA Monitor`, actorEmail: "system@si-ware.com",
       action: `${params.portal}_sla_email_delivered`, targetId: params.request.id,
       targetTitle: `${team} SLA reminder email delivered`,
-      details: `Delivered to ${FUNCTION_EMAILS[params.portal]} for ${params.request.title}; SLA deadline ${deadline}.`,
+      details: `Delivered to ${stored.emailDeliveredTo?.join(", ") || FUNCTION_EMAILS[params.portal]} for ${params.request.title}; SLA deadline ${deadline}.`,
       category: "email", outcome: "success", functionName: team,
     })
     store.markAudited(params.reminderId, "email", new Date().toISOString())

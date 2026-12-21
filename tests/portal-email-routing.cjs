@@ -92,6 +92,75 @@ test("Travel keeps AP on approval and copies HR when a letter is requested", () 
   audience(requestEmailRecipients(record, "decision"), [help, ap, owner, copy, manager])
 })
 
+test("Finance delivery settings are admin-only and change automatic copies without removing the requester, manager, or CC", async t => {
+  const config = JSON.parse(fs.readFileSync("data/email-config.json", "utf8"))
+  const users = JSON.parse(fs.readFileSync("data/users.json", "utf8"))
+  const originalRoles = fs.readFileSync("data/roles.json", "utf8")
+  const auth = require(requestAuthPath)
+  const originalSession = auth.session
+  t.after(() => {
+    write("email-config", config)
+    write("users", users)
+    fs.writeFileSync("data/roles.json", originalRoles)
+    auth.session = originalSession
+  })
+
+  const adminRoutes = require("jiti")(__filename, { alias: { "@/auth": requestAuthPath, "@": src }, cache: false })
+  const { GET, PUT } = adminRoutes("@/app/api/notifications/finance-delivery/route")
+  const { writeEmailConfig, readFinanceEmailPolicy } = load("@/lib/emailConfig")
+  const { requestNotificationRecipients, financeSlaEmailRecipients } = load("@/lib/requestEmailRecipients")
+  const { FINANCE_EMAIL_EVENTS, DEFAULT_FINANCE_EMAIL_POLICY } = load("@/lib/financeEmailPolicy")
+  const save = policy => PUT(new Request("https://example.test/api/notifications/finance-delivery", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(policy),
+  }))
+  const disabled = Object.fromEntries(FINANCE_EMAIL_EVENTS.map(event => [event, { ap: false, team: false }]))
+
+  auth.session = { user: { role: roles.finance, permissions: ["read"] } }
+  assert.equal((await GET()).status, 403)
+  assert.equal((await save(disabled)).status, 403)
+  auth.session = { user: { role: "Full Access", email: staff.admin, permissions: ["*"] } }
+  assert.deepEqual((await (await GET()).json()).policy, DEFAULT_FINANCE_EMAIL_POLICY)
+  assert.equal((await save({ status: { ap: "false", team: false } })).status, 400)
+  assert.equal((await save(disabled)).status, 200)
+  assert.deepEqual(JSON.parse(fs.readFileSync("data/email-config.json", "utf8")).accounts, config.accounts)
+  writeEmailConfig("finance", config.accounts.finance)
+  assert.deepEqual(readFinanceEmailPolicy(), disabled)
+
+  const record = request("finance_reimbursement")
+  for (const event of ["comment", "decision", "status"]) audience(requestEmailRecipients(record, event), [owner, copy, manager])
+  audience(requestEmailRecipients(record, "approval"), [manager], [owner, copy])
+  audience(requestEmailRecipients(record, "submission"), [owner], [copy, manager])
+  audience(requestNotificationRecipients(record, "submission"), [ap, staff.finance, owner], [copy, manager])
+  audience(requestEmailRecipients(request("purchase"), "status"), [help, owner, copy, manager])
+  assert.deepEqual(financeSlaEmailRecipients(record), [])
+
+  record.payload.ccEmails = [copy, staff.finance]
+  audience(requestEmailRecipients(record, "submission"), [owner], [copy, staff.finance, manager])
+  audience(requestEmailRecipients(record, "approval", staff.finance), [staff.finance], [owner, copy])
+  const assigned = { ...record, payload: request(record.module).payload, assignedToId: "finance", assignedToEmail: staff.finance }
+  audience(requestEmailRecipients(assigned, "assignment"), [])
+  audience(requestEmailRecipients({ ...assigned, assignedToId: undefined, assignedToEmail: manager }, "assignment"), [manager])
+
+  const scopedRole = "Finance Team - Limited"
+  write("roles", [{ id: "finance", name: roles.finance, permissions: ["read"] }, { id: "limited", name: scopedRole, permissions: ["read_own"] }])
+  write("users", [
+    ...users,
+    { id: "restricted", email: "limited@example.test", role: scopedRole, active: true },
+    { id: "inactive", email: "inactive@example.test", role: roles.finance, active: false },
+  ])
+  const enabled = { ...disabled, comment: { ap: true, team: true }, approval: { ap: false, team: true }, sla: { ap: false, team: true } }
+  assert.equal((await save(enabled)).status, 200)
+  const reopened = request(record.module)
+  audience(requestEmailRecipients(reopened, "comment"), [owner, copy, manager, ap, staff.finance])
+  audience(requestEmailRecipients(reopened, "approval"), [manager], [owner, copy, staff.finance])
+  audience(requestEmailRecipients(reopened, "status"), [owner, copy, manager])
+  assert.deepEqual(financeSlaEmailRecipients(reopened), [staff.finance])
+  const before = messages.length
+  await load("@/lib/requestEventEmail").notifySavedComment(reopened, { content: "Fixture comment", author: { name: "Fixture" } }, "https://example.test")
+  assert.equal(messages.length, before + 1)
+  audience(messages.at(-1), [owner, copy, manager, ap, staff.finance])
+})
+
 test("only the selected manager receives actionable Travel approval links", async () => {
   const { to, cc } = requestEmailRecipients(request("travel", true), "approval")
   const approveUrl = "https://example.test/manager-action/approve"
@@ -507,6 +576,8 @@ test("an open Finance SLA reminder waits for a dedicated sender and retries on a
   const { requestStore } = load("@/lib/requestStore")
   const config = JSON.parse(fs.readFileSync("data/email-config.json", "utf8"))
   const { finance, ...otherAccounts } = config.accounts
+  const originalRoles = fs.readFileSync("data/roles.json", "utf8")
+  const originalSmtpReply = smtpReply
   const before = messages.length
   const run = async date => {
     t.mock.timers.setTime(Date.parse(date + "T10:00:00Z"))
@@ -516,6 +587,12 @@ test("an open Finance SLA reminder waits for a dedicated sender and retries on a
   write("platform-settings", { feedbackSurveyEnabled: true, financeSlaWorkingDays: 4, financeSlaReminderDay: 1 })
   requestStore.create({ ...request("finance_reimbursement"), createdAt: "2026-12-09T10:00:00Z", requesterId: "requester" })
   try {
+    const { DEFAULT_FINANCE_EMAIL_POLICY } = load("@/lib/financeEmailPolicy")
+    write("email-config", { ...config, financeDelivery: { ...DEFAULT_FINANCE_EMAIL_POLICY, sla: { ap: false, team: false } } })
+    await run("2026-12-10")
+    assert.equal(messages.length, before)
+    assert.equal(readFinanceSlaReminders()[0].emailSentAt, undefined)
+
     write("email-config", { accounts: otherAccounts })
     await run("2026-12-10")
     assert.equal(messages.length, before)
@@ -534,8 +611,24 @@ test("an open Finance SLA reminder waits for a dedicated sender and retries on a
     audience(messages.at(-1), [ap])
     assert.equal(messages.at(-1).smtpUser, financeSender)
     assert.ok(readFinanceSlaReminders()[0].emailSentAt)
+
+    write("roles", [{ id: "finance", name: roles.finance, permissions: ["read"] }])
+    write("email-config", { ...config, financeDelivery: { ...DEFAULT_FINANCE_EMAIL_POLICY, sla: { ap: true, team: true } } })
+    const next = requestStore.create({ ...request("finance_reimbursement"), createdAt: "2026-12-14T08:00:00Z", requesterId: "requester" })
+    smtpReply = () => ({ accepted: [ap], rejected: [staff.finance], rejectedErrors: [{ recipient: staff.finance, responseCode: 550 }] })
+    await run("2026-12-15")
+    audience(messages.at(-1), [ap, staff.finance])
+    const reminder = () => readFinanceSlaReminders().find(item => item.requestId === next.id)
+    assert.deepEqual(reminder().emailDeliveredTo, [ap])
+    assert.equal(reminder().emailSentAt, undefined)
+    smtpReply = originalSmtpReply
+    await run("2026-12-16")
+    audience(messages.at(-1), [staff.finance])
+    assert.ok(reminder().emailSentAt)
   } finally {
     write("email-config", config)
+    fs.writeFileSync("data/roles.json", originalRoles)
+    smtpReply = originalSmtpReply
   }
 })
 

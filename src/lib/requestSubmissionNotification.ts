@@ -1,12 +1,12 @@
 import type { EngineRequest } from "@/services/engineService"
 import { sendRequestUpdateEmail } from "./emailService"
 import { functionForModule, requestDetailPathForModule, requestModuleLabel } from "./functionRegistry"
-import { requestEmailRecipients } from "./requestEmailRecipients"
+import { requestEmailRecipients, requestNotificationRecipients } from "./requestEmailRecipients"
 import { serverNotificationStore } from "./serverNotificationStore"
 import { readUsers } from "./userStore"
 
 export async function notifyRequestSubmission(request: EngineRequest) {
-  const { to, cc } = requestEmailRecipients(request, "submission")
+  const { to, cc } = requestNotificationRecipients(request, "submission")
   const audience = new Set([...to, ...cc])
   const owner = functionForModule(request.module)
   const label = requestModuleLabel(request.module)
@@ -20,7 +20,7 @@ export async function notifyRequestSubmission(request: EngineRequest) {
       functionIds: [owner], createdAt, read: false,
     })))
   await sendRequestUpdateEmail({
-    to, cc, requestId: request.id, requestTitle: request.title, module: request.module,
+    ...requestEmailRecipients(request, "submission"), requestId: request.id, requestTitle: request.title, module: request.module,
     updateType: "request_updated", actorName: request.requesterName,
     preview: `New ${label} request submitted by ${request.requesterName}`,
   })

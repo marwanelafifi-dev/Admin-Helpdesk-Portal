@@ -15,6 +15,7 @@ export interface RequestSlaReminderRecord {
   reminderWorkingDay?: number
   /** Set only after the destination mailbox accepts the SLA reminder email. */
   emailSentAt?: string
+  emailDeliveredTo?: string[]
   /** Durable audit markers prevent duplicate automatic audit records. */
   auditLoggedAt?: string
   emailAuditLoggedAt?: string
@@ -48,15 +49,15 @@ function createReminderStore(portal: SlaPortal) {
     return true
   }
 
-  /** Mark one reminder as delivered to the destination mailbox. Keeping this with
-   * the reminder record makes email delivery durable across scheduler restarts. */
-  function markSent(reminderId: string, sentAt: string): boolean {
+  function recordEmailDelivery(reminderId: string, delivered: string[], recipients: string[], sentAt: string): boolean {
     const all = read()
     const reminder = all.find((item) => item.id === reminderId)
     if (!reminder || reminder.emailSentAt) return false
-    reminder.emailSentAt = sentAt
+    const accepted = new Set([...(reminder.emailDeliveredTo ?? []), ...delivered])
+    reminder.emailDeliveredTo = [...accepted]
+    if (recipients.length && recipients.every(email => accepted.has(email))) reminder.emailSentAt = sentAt
     fs.writeFileSync(file, JSON.stringify(all, null, 2), "utf-8")
-    return true
+    return Boolean(reminder.emailSentAt)
   }
 
   function markAudited(reminderId: string, kind: "reminder" | "email", loggedAt: string): boolean {
@@ -69,7 +70,7 @@ function createReminderStore(portal: SlaPortal) {
     return true
   }
 
-  return { read, add, markSent, markAudited }
+  return { read, add, recordEmailDelivery, markAudited }
 }
 
 export const slaReminderStores = { finance: createReminderStore("finance"), hr: createReminderStore("hr") }

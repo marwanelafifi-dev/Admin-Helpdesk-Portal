@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
+import { FINANCE_EMAIL_EVENTS, FINANCE_EMAIL_LABELS, type FinanceEmailPolicy } from "@/lib/financeEmailPolicy"
 import { cn } from "@/lib/utils"
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -257,12 +258,125 @@ export default function NotificationConfigPage() {
         })}
       </div>
 
+      {activeAccount === "finance" && <FinanceDeliveryPanel />}
+
       <AccountPanel
         key={activeAccount}
         functionId={activeAccount}
         onSavedEmailChange={(email) => setSenderEmails((current) => ({ ...current, [activeAccount]: email }))}
       />
     </div>
+  )
+}
+
+function FinanceDeliveryPanel() {
+  const [policy, setPolicy] = useState<FinanceEmailPolicy | null>(null)
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [status, setStatus] = useState("")
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch("/api/notifications/finance-delivery", { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("Could not load Finance email delivery settings.")
+        const data = await response.json()
+        setPolicy(data.policy)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError("Could not load Finance email delivery settings.")
+      })
+    return () => controller.abort()
+  }, [])
+
+  async function save() {
+    setSaving(true)
+    setStatus("")
+    setError("")
+    try {
+      const response = await fetch("/api/notifications/finance-delivery", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(policy),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || "Could not save Finance email delivery settings.")
+      setPolicy(data.policy)
+      setDirty(false)
+      setStatus("Delivery settings saved.")
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not save Finance email delivery settings.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const groups = [
+    { id: "ap", label: "AP mailbox", detail: FUNCTION_EMAILS.finance },
+    { id: "team", label: "Finance Team members" },
+  ] as const
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Finance email delivery</CardTitle>
+        <p className="text-sm text-muted-foreground">Control automatic copies for Finance portal requests. Requesters, approvers, and people listed on CC keep their usual emails.</p>
+      </CardHeader>
+      <CardContent>
+        {policy ? (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b">
+                  <tr>
+                    <th scope="col" className="py-2 text-left font-medium">Email event</th>
+                    {groups.map(group => (
+                      <th key={group.id} scope="col" className="px-3 py-2 text-center font-medium">
+                        {group.label}
+                        {"detail" in group && <span className="block text-xs font-normal text-muted-foreground">{group.detail}</span>}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {FINANCE_EMAIL_EVENTS.map(event => (
+                    <tr key={event} className="border-b">
+                      <th scope="row" className="py-3 pr-2 text-left font-normal">{FINANCE_EMAIL_LABELS[event]}</th>
+                      {groups.map(group => (
+                        <td key={group.id} className="px-3 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`${FINANCE_EMAIL_LABELS[event]} for ${group.label}`}
+                            checked={policy[event][group.id]}
+                            disabled={saving}
+                            className="h-4 w-4 cursor-pointer accent-primary"
+                            onChange={(eventInput) => {
+                              const checked = eventInput.currentTarget.checked
+                              setPolicy({ ...policy, [event]: { ...policy[event], [group.id]: checked } })
+                              setDirty(true)
+                              setStatus("")
+                            }}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="my-3 text-xs text-muted-foreground">For assignments, the Finance Team option applies to the assigned team member.</p>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="button" onClick={() => void save()} disabled={!dirty || saving}>
+                {saving ? "Saving…" : "Save delivery settings"}
+              </Button>
+              {status && <p role="status" className="text-sm text-green-700">{status}</p>}
+            </div>
+          </>
+        ) : !error && <p role="status" className="text-sm text-muted-foreground">Loading delivery settings…</p>}
+        {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+      </CardContent>
+    </Card>
   )
 }
 
