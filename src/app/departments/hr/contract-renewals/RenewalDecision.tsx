@@ -16,6 +16,8 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
   const [closureDate, setClosureDate] = useState("")
   if (!cycle.decision) return null
   const approved = cycle.decision === "renew"
+  const pendingDate = cycle.pendingRenewalDate || cycle.newRenewalDate
+  const feedback = error || (approved && !busy && cycle.googleWritebackStatus !== "completed" ? cycle.googleWritebackError : undefined)
   async function save(action: "set_last_renewal_date" | "retry_outcome" | "close_rejected") {
     setBusy(true)
     setError("")
@@ -24,7 +26,7 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: personal ? action === "close_rejected" ? "close_test_rejected" : "complete_test_renewal" : action,
-          cycleId: cycle.id, finalAction, date: action === "close_rejected" ? closureDate : cycle.pendingRenewalDate || cycle.newRenewalDate || date,
+          cycleId: cycle.id, finalAction, date: action === "close_rejected" ? closureDate : pendingDate || date,
         }),
       })
       const result = await res.json()
@@ -59,20 +61,19 @@ export function RenewalDecision({ cycle, employeeName, outcome, writeback, reloa
       <p className="break-words text-xs">{cycle.closedBy}</p>
       <p className="text-xs">{personal ? "Simulation saved to your personal test." : "Google Directory and portal updated."}</p>
     </> : <>
-      <p className="text-sm">{personal ? "Try the contract signing step" : "Awaiting signed contract"}</p>
+      <p className="text-sm">{personal ? "Try the contract signing step" : pendingDate ? "Awaiting Google Directory confirmation" : "Awaiting signed contract"}</p>
       {personal && <p className="text-xs">This simulates completion. Live signing updates Google Directory and the portal.</p>}
       {!personal && !writeback && <p className="text-xs">Google Directory write access must be enabled to complete this step.</p>}
-      {cycle.googleWritebackError && <p className="text-xs text-red-700">{cycle.googleWritebackError}</p>}
-      {canManage && ((editing || cycle.pendingRenewalDate || cycle.newRenewalDate) ? <form onSubmit={event => { event.preventDefault(); void save("set_last_renewal_date") }} className="space-y-2">
+      {canManage && ((editing || pendingDate) ? <form onSubmit={event => { event.preventDefault(); void save("set_last_renewal_date") }} className="space-y-2">
         <label htmlFor={`renewal-date-${cycle.id}`}>Contract signing / renewal date</label>
         <Input type="date" required id={`renewal-date-${cycle.id}`} aria-label={`Contract signing or renewal date for ${employeeName}`}
-          disabled={busy || Boolean(cycle.pendingRenewalDate || cycle.newRenewalDate)} value={cycle.pendingRenewalDate || cycle.newRenewalDate || date} onChange={e => setDate(e.target.value)} />
+          disabled={busy || Boolean(pendingDate)} value={pendingDate || date} onChange={e => setDate(e.target.value)} />
         <p className="text-xs">{personal ? "The date and completion timestamp are saved to this test." : "This date becomes Last Renewal Date in Google Directory and the portal."}</p>
-        <Button size="sm" disabled={busy || (!personal && !writeback) || !(cycle.pendingRenewalDate || cycle.newRenewalDate || date)}>
-          {busy ? "Saving…" : personal ? "Confirm test signing" : cycle.pendingRenewalDate || cycle.newRenewalDate ? "Retry and complete renewal" : "Confirm signed contract"}
+        <Button size="sm" disabled={busy || (!personal && !writeback) || !(pendingDate || date)}>
+          {busy ? "Saving…" : personal ? "Confirm test signing" : pendingDate ? "Retry and complete renewal" : "Confirm signed contract"}
         </Button>
       </form> : <Button size="sm" variant="outline" disabled={busy || (!personal && !writeback)} onClick={() => setEditing(true)}>{personal ? "Test contract signed / renewed" : "Contract signed / renewed"}</Button>)}
     </>)}
-    {error && <p role="alert">{error}</p>}
+    {feedback && <p role="alert" className="text-xs text-red-700">{feedback}</p>}
   </div>
 }

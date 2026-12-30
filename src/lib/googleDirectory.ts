@@ -34,8 +34,18 @@ export async function listDirectoryUsers() {
 }
 export async function updateDirectoryOrganizationInfo(email: string, changes: Record<string, unknown>) {
   if (process.env.GOOGLE_WRITEBACK_ENABLED !== "true") throw new Error("Google write-back is disabled.")
-  const schema = process.env.GOOGLE_SCHEMA_NAME || "Organization_Info"; const current = await directory(`/users/${encodeURIComponent(email)}?projection=custom&customFieldMask=${encodeURIComponent(schema)}`)
-  const customSchemas = { ...(current.customSchemas ?? {}), [schema]: { ...(current.customSchemas?.[schema] ?? {}), ...changes } }
-  await directory(`/users/${encodeURIComponent(email)}`, { method: "PATCH", body: JSON.stringify({ customSchemas }) }, true)
-  return directory(`/users/${encodeURIComponent(email)}?projection=custom&customFieldMask=${encodeURIComponent(schema)}`)
+  const schema = process.env.GOOGLE_SCHEMA_NAME || "Organization_Info"
+  const path = `/users/${encodeURIComponent(email)}`
+  const readPath = `${path}?projection=custom&customFieldMask=${encodeURIComponent(schema)}`
+  let failureMessage = "The portal could not read the employee’s Google Directory record. Check Directory access and retry."
+  try {
+    const current = await directory(readPath)
+    const customSchemas = { ...(current.customSchemas ?? {}), [schema]: { ...(current.customSchemas?.[schema] ?? {}), ...changes } }
+    failureMessage = "The portal could not write the renewal date to Google Directory. Check write access and the configured renewal field, then retry."
+    await directory(path, { method: "PATCH", body: JSON.stringify({ customSchemas }) }, true)
+    failureMessage = "The portal could not read back the renewal date from Google Directory. The date may already be saved in Google. Retry to confirm it."
+    return await directory(readPath)
+  } catch {
+    throw new Error(failureMessage)
+  }
 }

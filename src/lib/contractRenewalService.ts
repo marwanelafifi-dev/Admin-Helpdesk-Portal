@@ -53,11 +53,11 @@ export async function saveLastRenewalDate(cycleId: string, date: string, actor: 
       try {
         const field = process.env.GOOGLE_FIELD_LAST_RENEWAL || "Last_Renewal_Date"
         const user = await updateDirectoryOrganizationInfo(cycle.employeeEmail, { [field]: date })
-        if (user.customSchemas?.[process.env.GOOGLE_SCHEMA_NAME || "Organization_Info"]?.[field] !== date) {
-          throw new Error("Google Directory did not confirm the renewal date.")
+        if (user?.customSchemas?.[process.env.GOOGLE_SCHEMA_NAME || "Organization_Info"]?.[field] !== date) {
+          throw new Error("Google Directory returned a different or missing renewal date. Check the configured renewal field and retry.")
         }
-      } catch {
-        const message = "Google Directory could not confirm the renewal date. Check the service account write permissions and retry."
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "The portal could not confirm the renewal date in Google Directory. Retry to confirm it."
         finishSignedRenewal(cycleId, date, actor, message)
         throw new Error(message)
       }

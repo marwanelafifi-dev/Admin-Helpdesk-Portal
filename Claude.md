@@ -2503,3 +2503,8 @@ Request and task comments stage dropped files until the user posts the comment. 
 - **Awaiting Approval** appears in a request’s status menu only when that request requires approval. The server applies the same eligibility rule to manual status changes and approval emails.
 - **General Reimbursement** without a PO goes to the Direct Manager. **Travel Reimbursement** goes to the Authorized Manager.
 - **Pre Paid Invoice** requests of type **Contract** or **Other** go to the Direct Manager. A **PO** invoice goes to its Selected Approver when a valid approver email is present.
+
+## Contract renewal confirmation (30 December 2026)
+
+- After HR submits the signing date, the decision shows **Awaiting Google Directory confirmation** until the portal reads back the same date. HR can retry with the saved date.
+- The decision shows one error identifying the failed step. The portal distinguishes an employee record read failure, a write failure, a read-back failure, and a different or missing date in the read-back.
